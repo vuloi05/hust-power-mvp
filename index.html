@@ -1,0 +1,2045 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HUST Nguồn điện học tập</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #F5F4F0;
+      --bg-surface: #FFFFFF;
+      --ink-primary: #18181B;
+      --ink-muted: #52525B;
+      --line-border: #D4D4D8;
+      --line-strong: #A1A1AA;
+      --signal-green: #15803D;
+      --signal-green-soft: #DCFCE7;
+      --signal-red: #B91C1C;
+      --signal-red-soft: #FEE2E2;
+      --signal-blue: #1D4ED8;
+      --signal-blue-soft: #DBEAFE;
+      --desk-plain: #F4F4F5;
+      --font-sans: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, select, input {
+      font-family: inherit;
+    }
+
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--signal-blue);
+      outline-offset: 2px;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Header */
+    .topbar {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--line-border);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-mark {
+      background: var(--signal-red);
+      color: #FFFFFF;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      padding: 4px 8px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0;
+      color: var(--ink-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .mode-switch {
+      display: inline-flex;
+      background: var(--bg-canvas);
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      font-size: 14px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 3px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .mode-btn:hover {
+      color: var(--ink-primary);
+    }
+
+    .mode-btn.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      box-shadow: 0 1px 2px rgba(24, 24, 27, 0.08);
+    }
+
+    .mode-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .mode-dot.blue { background: var(--signal-blue); }
+    .mode-dot.green { background: var(--signal-green); }
+    .mode-dot.red { background: var(--signal-red); }
+
+    /* Main Container */
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 20px 88px;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* Filter Bar */
+    .filter-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .filter-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .segmented-group {
+      display: inline-flex;
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .seg-btn {
+      border: none;
+      background: var(--bg-surface);
+      color: var(--ink-muted);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 13px;
+      cursor: pointer;
+      border-right: 1px solid var(--line-border);
+    }
+
+    .seg-btn:last-child {
+      border-right: none;
+    }
+
+    .seg-btn.active {
+      background: var(--ink-primary);
+      color: #FFFFFF;
+    }
+
+    .select-field {
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 10px;
+      min-width: 210px;
+      cursor: pointer;
+    }
+
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox-label input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--ink-primary);
+      cursor: pointer;
+    }
+
+    .room-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid #E4E4E7;
+    }
+
+    .room-tab {
+      border: 1px solid var(--line-border);
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      padding: 7px 12px;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .room-tab:hover {
+      border-color: var(--line-strong);
+    }
+
+    .room-tab.active {
+      background: var(--bg-surface);
+      border-color: var(--ink-primary);
+      box-shadow: inset 0 0 0 1px var(--ink-primary);
+    }
+
+    .room-count {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 3px;
+    }
+
+    .room-count.has-free {
+      background: var(--signal-green-soft);
+      color: var(--signal-green);
+    }
+
+    .room-count.full {
+      background: var(--signal-red-soft);
+      color: var(--signal-red);
+    }
+
+    /* Workspace Layout */
+    .blueprint-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.85fr) minmax(290px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 880px) {
+      .blueprint-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Architectural Floor Plan */
+    .blueprint-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 16px;
+    }
+
+    .blueprint-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .blueprint-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .blueprint-meta {
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .floorplan-shell {
+      border: 2px solid var(--ink-primary);
+      background-color: #FAF9F6;
+      background-image:
+        linear-gradient(to right, rgba(24, 24, 27, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(24, 24, 27, 0.035) 1px, transparent 1px);
+      background-size: 24px 24px;
+      display: grid;
+      grid-template-columns: 32px 1fr 32px;
+      grid-template-rows: auto 1fr;
+      position: relative;
+    }
+
+    .wall-top {
+      grid-column: 1 / 4;
+      border-bottom: 1px solid var(--line-strong);
+      background: #EFECE6;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .wall-top-spacer {
+      width: 68px;
+      flex-shrink: 0;
+    }
+
+    .podium-fixture {
+      margin: 0 auto;
+      padding: 4px 20px;
+      border: 1px solid var(--ink-primary);
+      background: var(--bg-surface);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--ink-primary);
+      white-space: nowrap;
+    }
+
+    .door-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 3px 6px;
+      border: 1px dashed var(--ink-primary);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .wall-left {
+      border-right: 2px solid #D97706;
+      background: rgba(254, 243, 199, 0.32);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 2px;
+    }
+
+    .wall-right {
+      border-left: 3px double #94A3B8;
+      background: rgba(226, 232, 240, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 2px;
+    }
+
+    .vertical-label {
+      writing-mode: vertical-rl;
+      transform: rotate(180deg);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .wall-left .vertical-label {
+      color: #92400E;
+    }
+
+    .desks-area {
+      padding: 18px 14px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 580px) {
+      .floorplan-shell {
+        grid-template-columns: 24px 1fr 24px;
+      }
+      .wall-top-spacer {
+        display: none;
+      }
+      .podium-fixture {
+        margin: 0;
+        padding: 4px 10px;
+        font-size: 10px;
+      }
+      .desks-area {
+        padding: 12px 8px;
+        gap: 8px;
+      }
+      .desk-top {
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+    }
+
+    .desk-node {
+      border-radius: 3px;
+      padding: 10px 10px 9px;
+      text-align: left;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 92px;
+      background: var(--bg-surface);
+      border: 1px solid var(--line-border);
+      position: relative;
+    }
+
+    .desk-node:hover {
+      border-color: var(--ink-primary);
+    }
+
+    .desk-node.is-selected {
+      box-shadow: 0 0 0 2px var(--ink-primary);
+    }
+
+    .desk-node.is-plain {
+      background: var(--desk-plain);
+      border: 1px dashed var(--line-strong);
+      color: var(--ink-muted);
+    }
+
+    .desk-node.is-free {
+      background: var(--bg-surface);
+      border: 1.5px solid var(--signal-green);
+    }
+
+    .desk-node.is-full {
+      background: #FFFBFB;
+      border: 1.5px solid var(--signal-red);
+    }
+
+    .desk-node.is-mine {
+      background: var(--signal-blue-soft);
+      border: 2px solid var(--signal-blue);
+    }
+
+    .desk-node.is-dimmed {
+      opacity: 0.28;
+    }
+
+    .desk-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .desk-code {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    .desk-ratio {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 2px;
+      white-space: nowrap;
+    }
+
+    .desk-ratio.free {
+      background: var(--signal-green-soft);
+      color: var(--signal-green);
+    }
+
+    .desk-ratio.full {
+      background: var(--signal-red-soft);
+      color: var(--signal-red);
+    }
+
+    .desk-ratio.mine {
+      background: var(--signal-blue);
+      color: #FFFFFF;
+    }
+
+    .desk-loc {
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.3;
+      margin-bottom: 8px;
+    }
+
+    .plug-strip {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .plug-sq {
+      width: 11px;
+      height: 11px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .plug-sq.occupied {
+      background: var(--signal-red);
+      border: 1px solid var(--signal-red);
+    }
+
+    .plug-sq.mine {
+      background: var(--signal-blue);
+      border: 1px solid var(--signal-blue);
+    }
+
+    .plug-sq.free {
+      background: var(--signal-green-soft);
+      border: 1.5px solid var(--signal-green);
+    }
+
+    .floorplan-legend {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .room-notice {
+      margin-top: 10px;
+      padding: 8px 12px;
+      border: 1px solid #FECACA;
+      background: #FEF2F2;
+      color: var(--signal-red);
+      font-size: 13px;
+      border-radius: 3px;
+    }
+
+    /* Inspector Panel */
+    .inspector-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 18px;
+    }
+
+    .inspector-heading {
+      margin: 0 0 12px 0;
+      font-size: 15px;
+      font-weight: 700;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #E4E4E7;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .detail-list {
+      margin: 0 0 16px 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 13px;
+    }
+
+    .detail-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .detail-label {
+      color: var(--ink-muted);
+    }
+
+    .detail-val {
+      font-weight: 600;
+      text-align: right;
+      color: var(--ink-primary);
+    }
+
+    .slot-preview-box {
+      background: var(--bg-canvas);
+      border: 1px solid var(--line-border);
+      border-radius: 3px;
+      padding: 10px 12px;
+      margin-bottom: 16px;
+    }
+
+    .slot-preview-title {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-bottom: 8px;
+    }
+
+    .slot-items {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .slot-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 7px;
+      border-radius: 3px;
+      border: 1px solid;
+    }
+
+    .slot-pill.free {
+      background: var(--signal-green-soft);
+      border-color: var(--signal-green);
+      color: var(--signal-green);
+    }
+
+    .slot-pill.occupied {
+      background: var(--signal-red-soft);
+      border-color: #FCA5A5;
+      color: var(--signal-red);
+    }
+
+    .slot-pill.mine {
+      background: var(--signal-blue);
+      border-color: var(--signal-blue);
+      color: #FFFFFF;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 4px;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 10px 14px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-block {
+      width: 100%;
+    }
+
+    .btn-primary {
+      background: var(--ink-primary);
+      color: #FFFFFF;
+    }
+
+    .btn-primary:hover {
+      background: #27272A;
+    }
+
+    .btn-green {
+      background: var(--signal-green);
+      color: #FFFFFF;
+    }
+
+    .btn-green:hover {
+      background: #166534;
+    }
+
+    .btn-blue {
+      background: var(--signal-blue);
+      color: #FFFFFF;
+    }
+
+    .btn-blue:hover {
+      background: #1E40AF;
+    }
+
+    .btn-outline {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      border-color: var(--line-strong);
+    }
+
+    .btn-outline:hover {
+      background: var(--bg-canvas);
+    }
+
+    .btn-danger-outline {
+      background: var(--bg-surface);
+      color: var(--signal-red);
+      border-color: #FCA5A5;
+    }
+
+    .btn-danger-outline:hover {
+      background: var(--signal-red-soft);
+    }
+
+    .btn:disabled {
+      background: #E4E4E7;
+      color: #71717A;
+      border-color: #D4D4D8;
+      cursor: not-allowed;
+    }
+
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 13px;
+    }
+
+    /* Battery Loan Mode */
+    .battery-layout {
+      display: grid;
+      grid-template-columns: minmax(300px, 1fr) minmax(0, 1.55fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 880px) {
+      .battery-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .panel-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 18px;
+    }
+
+    .panel-card.alert-red {
+      border: 2px solid var(--signal-red);
+      background: #FFFDFD;
+    }
+
+    .panel-title {
+      margin: 0 0 4px 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .panel-sub {
+      margin: 0 0 14px 0;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .student-badge {
+      background: var(--bg-canvas);
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .status-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 7px;
+      border-radius: 3px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .status-tag.idle {
+      background: #E4E4E7;
+      color: var(--ink-muted);
+    }
+
+    .status-tag.reserved {
+      background: var(--signal-blue-soft);
+      color: var(--signal-blue);
+    }
+
+    .status-tag.borrowed {
+      background: var(--signal-green-soft);
+      color: var(--signal-green);
+    }
+
+    .status-tag.warning {
+      background: var(--signal-red-soft);
+      color: var(--signal-red);
+    }
+
+    .voucher-box {
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 16px;
+      background: var(--bg-canvas);
+      text-align: center;
+      margin-bottom: 14px;
+    }
+
+    .timer-display {
+      font-family: var(--font-mono);
+      font-size: 36px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: var(--ink-primary);
+      margin: 6px 0;
+    }
+
+    .timer-display.warning {
+      color: var(--signal-red);
+    }
+
+    .qr-frame {
+      width: 148px;
+      height: 148px;
+      margin: 12px auto 8px;
+      padding: 10px;
+      background: #FFFFFF;
+      border: 1px solid var(--line-strong);
+      border-radius: 4px;
+    }
+
+    .expiry-alert {
+      background: var(--signal-red-soft);
+      border: 1px solid var(--signal-red);
+      color: var(--signal-red);
+      padding: 10px 12px;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+
+    .action-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .timer-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sim-link-btn {
+      border: 1px solid var(--line-border);
+      background: var(--bg-surface);
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 8px;
+      border-radius: 3px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .sim-link-btn:hover {
+      color: var(--ink-primary);
+      border-color: var(--line-strong);
+    }
+
+    /* Station Inventory Table */
+    .station-table-wrap {
+      overflow-x: auto;
+    }
+
+    .station-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .station-row {
+      border: 1px solid var(--line-border);
+      border-radius: 4px;
+      padding: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--bg-surface);
+    }
+
+    .station-row.active-station {
+      border-color: var(--signal-blue);
+      background: #F8FAFF;
+    }
+
+    .station-info {
+      flex: 1 1 230px;
+    }
+
+    .station-info h3 {
+      margin: 0 0 3px 0;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .station-specs {
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .station-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .stock-pill {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 3px;
+    }
+
+    .stock-pill.ok {
+      background: var(--signal-green-soft);
+      color: var(--signal-green);
+    }
+
+    .stock-pill.empty {
+      background: var(--signal-red-soft);
+      color: var(--signal-red);
+    }
+
+    .station-actions {
+      display: flex;
+      gap: 6px;
+    }
+
+    /* Sticky Bottom Bar for Active Seat (1-tap release) */
+    .sticky-seat-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--ink-primary);
+      color: #FFFFFF;
+      border-top: 2px solid var(--signal-blue);
+      z-index: 50;
+    }
+
+    .sticky-seat-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .sticky-seat-text {
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .sticky-release-btn {
+      background: #FFFFFF;
+      color: var(--ink-primary);
+      border: none;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 8px 14px;
+      cursor: pointer;
+    }
+
+    .sticky-release-btn:hover {
+      background: #E4E4E7;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 72px;
+      right: 20px;
+      background: var(--ink-primary);
+      color: #FFFFFF;
+      padding: 10px 14px;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 500;
+      z-index: 60;
+      border-left: 3px solid var(--signal-green);
+      max-width: 340px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark">HUST</span>
+        <h1 class="brand-title">Nguồn điện học tập</h1>
+      </div>
+
+      <nav class="mode-switch" aria-label="Chế độ tiện ích">
+        <button id="tab-outlets" class="mode-btn active" onclick="switchMode('outlets')">
+          <span>Mặt bằng ổ cắm</span>
+          <span id="dot-outlets" class="mode-dot blue hidden" title="Đang cắm sạc"></span>
+        </button>
+        <button id="tab-battery" class="mode-btn" onclick="switchMode('battery')">
+          <span>Mượn pin 100W</span>
+          <span id="dot-battery" class="mode-dot green hidden"></span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- ===================================================================== -->
+    <!-- CHẾ ĐỘ 1: MẶT BẰNG Ổ CẮM                                             -->
+    <!-- ===================================================================== -->
+    <section id="view-outlets">
+      <div class="filter-panel">
+        <div class="filter-row">
+          <div class="filter-controls">
+            <div class="segmented-group" role="group" aria-label="Chọn khu vực">
+              <button id="area-d9" class="seg-btn active" onclick="selectArea('d9')">Giảng đường D9</button>
+              <button id="area-library" class="seg-btn" onclick="selectArea('library')">Thư viện Tạ Quang Bửu</button>
+            </div>
+
+            <select id="shift-select" class="select-field" aria-label="Chọn ca học" onchange="selectShift(this.value)">
+              <option value="ca1">Ca 1 (06:45 - 09:10)</option>
+              <option value="ca2" selected>Ca 2 (09:20 - 11:45)</option>
+              <option value="ca3">Ca 3 (12:30 - 14:55)</option>
+              <option value="ca4">Ca 4 (15:05 - 17:30)</option>
+            </select>
+          </div>
+
+          <label class="checkbox-label">
+            <input type="checkbox" id="only-free-check" onchange="toggleOnlyFree(this.checked)" />
+            <span>Chỉ hiện bàn có lỗ cắm trống</span>
+          </label>
+        </div>
+
+        <div id="room-tabs-container" class="room-tabs" role="tablist" aria-label="Danh sách phòng"></div>
+      </div>
+
+      <div class="blueprint-grid">
+        <!-- Floor Plan Canvas -->
+        <div class="blueprint-card">
+          <div class="blueprint-header">
+            <h2 id="floorplan-room-title" class="blueprint-title">Giảng đường D9-401</h2>
+            <span id="floorplan-room-summary" class="blueprint-meta mono"></span>
+          </div>
+
+          <div class="floorplan-shell">
+            <div class="wall-top">
+              <span class="wall-top-spacer"></span>
+              <div id="front-fixture-label" class="podium-fixture">BỤC GIẢNG / BẢNG</div>
+              <div class="door-tag">CỬA RA VÀO</div>
+            </div>
+
+            <div class="wall-left">
+              <span class="vertical-label">TƯỜNG HÀNH LANG (ĐƯỜNG ĐIỆN ÂM TƯỜNG)</span>
+            </div>
+
+            <div id="desks-grid" class="desks-area"></div>
+
+            <div class="wall-right">
+              <span class="vertical-label">TƯỜNG CỬA SỔ</span>
+            </div>
+          </div>
+
+          <div class="floorplan-legend">
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: var(--signal-green-soft); border: 1.5px solid var(--signal-green);"></span>
+              Lỗ cắm trống
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: var(--signal-red);"></span>
+              Đang có người cắm
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: var(--signal-blue);"></span>
+              Vị trí bạn đang ngồi
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: var(--desk-plain); border: 1px dashed var(--line-strong);"></span>
+              Bàn không có ổ điện
+            </span>
+          </div>
+
+          <div id="room-empty-notice" class="room-notice hidden">
+            Phòng này hiện đã kín toàn bộ lỗ cắm trong ca đã chọn. Bạn có thể chuyển sang phòng khác hoặc sử dụng mục Mượn pin 100W.
+          </div>
+        </div>
+
+        <!-- Desk Inspector Panel -->
+        <aside id="inspector-panel" class="inspector-card"></aside>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- CHẾ ĐỘ 2: MƯỢN PIN 100W                                                -->
+    <!-- ===================================================================== -->
+    <section id="view-battery" class="hidden">
+      <div class="battery-layout">
+        <!-- Left: Active Session / Student Card & State Machine -->
+        <div id="loan-state-panel" class="panel-card"></div>
+
+        <!-- Right: Station Real-time Inventory -->
+        <div class="panel-card">
+          <h2 class="panel-title">Tồn kho pin dự phòng Laptop tại các quầy</h2>
+          <p class="panel-sub">Chuẩn sạc nhanh 100W Type-C tương thích mọi dòng máy. Thời gian mượn tối đa 2 giờ.</p>
+
+          <div id="station-list" class="station-list"></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Sticky Bottom Bar when user occupies a socket -->
+  <div id="sticky-seat-bar" class="sticky-seat-bar hidden">
+    <div class="sticky-seat-inner">
+      <div class="sticky-seat-text">
+        <span class="mode-dot blue" style="width: 9px; height: 9px; background: #60A5FA;"></span>
+        <span id="sticky-seat-label">Đang sử dụng ổ cắm: D9-401 · Bàn A1</span>
+      </div>
+      <button class="sticky-release-btn" onclick="releaseCurrentSeat()">
+        Rời chỗ (Báo ổ cắm trống)
+      </button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script>
+    // =========================================================================
+    // DỮ LIỆU GIẢ ĐỊNH (KHÔNG DÙNG DATABASE)
+    // =========================================================================
+    const SHIFTS = {
+      ca1: 'Ca 1 (06:45 - 09:10)',
+      ca2: 'Ca 2 (09:20 - 11:45)',
+      ca3: 'Ca 3 (12:30 - 14:55)',
+      ca4: 'Ca 4 (15:05 - 17:30)'
+    };
+
+    const AREAS = {
+      d9: {
+        label: 'Giảng đường D9',
+        frontLabel: 'BỤC GIẢNG / BẢNG',
+        rooms: ['D9-401', 'D9-501', 'D9-306']
+      },
+      library: {
+        label: 'Thư viện Tạ Quang Bửu',
+        frontLabel: 'KHU THỦ THƯ',
+        rooms: ['LIB-F3', 'LIB-F4', 'LIB-F5']
+      }
+    };
+
+    const ROOMS = {
+      'D9-401': {
+        area: 'd9',
+        code: 'D9-401',
+        tabName: 'D9-401',
+        title: 'Giảng đường D9-401',
+        desks: [
+          { code: 'A1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ chia 4 chấu', totalPlugs: 4, freeByShift: { ca1: 3, ca2: 2, ca3: 1, ca4: 3 } },
+          { code: 'A2', pos: 'Giữa dãy 1', hasOutlet: false },
+          { code: 'A3', pos: 'Cạnh cửa sổ', hasOutlet: false },
+          { code: 'B1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 1, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: 'B2', pos: 'Giữa dãy 2', hasOutlet: true, outletType: 'Ổ chia 4 chấu', totalPlugs: 4, freeByShift: { ca1: 2, ca2: 1, ca3: 0, ca4: 2 } },
+          { code: 'B3', pos: 'Cạnh cửa sổ', hasOutlet: false },
+          { code: 'C1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ chia 4 chấu', totalPlugs: 4, freeByShift: { ca1: 4, ca2: 2, ca3: 2, ca4: 3 } },
+          { code: 'C2', pos: 'Giữa dãy 3', hasOutlet: false },
+          { code: 'C3', pos: 'Góc cuối cửa sổ', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 2, ca2: 1, ca3: 0, ca4: 2 } }
+        ]
+      },
+      'D9-501': {
+        area: 'd9',
+        code: 'D9-501',
+        tabName: 'D9-501',
+        title: 'Giảng đường D9-501',
+        desks: [
+          { code: 'A1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 1, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: 'A2', pos: 'Giữa dãy 1', hasOutlet: false },
+          { code: 'A3', pos: 'Cạnh cửa sổ', hasOutlet: false },
+          { code: 'B1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ chia 4 chấu', totalPlugs: 4, freeByShift: { ca1: 2, ca2: 1, ca3: 0, ca4: 2 } },
+          { code: 'B2', pos: 'Giữa dãy 2', hasOutlet: false },
+          { code: 'B3', pos: 'Cạnh cửa sổ', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 1, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: 'C1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ chia 3 chấu', totalPlugs: 3, freeByShift: { ca1: 2, ca2: 1, ca3: 1, ca4: 2 } },
+          { code: 'C2', pos: 'Giữa dãy 3', hasOutlet: false },
+          { code: 'C3', pos: 'Góc cuối cửa sổ', hasOutlet: false }
+        ]
+      },
+      'D9-306': {
+        area: 'd9',
+        code: 'D9-306',
+        tabName: 'D9-306',
+        title: 'Phòng D9-306',
+        desks: [
+          { code: 'A1', pos: 'Đầu dãy sát bục giảng', hasOutlet: true, outletType: 'Ổ tường đôi (bục giảng)', totalPlugs: 2, freeByShift: { ca1: 1, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: 'A2', pos: 'Giữa dãy 1', hasOutlet: false },
+          { code: 'A3', pos: 'Cạnh cửa sổ', hasOutlet: false },
+          { code: 'B1', pos: 'Sát tường trái', hasOutlet: false },
+          { code: 'B2', pos: 'Giữa dãy 2', hasOutlet: false },
+          { code: 'B3', pos: 'Cạnh cửa sổ', hasOutlet: false },
+          { code: 'C1', pos: 'Sát tường trái', hasOutlet: false },
+          { code: 'C2', pos: 'Giữa dãy 3', hasOutlet: false },
+          { code: 'C3', pos: 'Góc cuối cửa sổ', hasOutlet: false }
+        ]
+      },
+      'LIB-F3': {
+        area: 'library',
+        code: 'LIB-F3',
+        tabName: 'Tầng 3 · Tự học',
+        title: 'Thư viện Tầng 3 · Khu tự học',
+        desks: [
+          { code: '3A1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ âm bàn 4 chấu', totalPlugs: 4, freeByShift: { ca1: 3, ca2: 2, ca3: 1, ca4: 2 } },
+          { code: '3A2', pos: 'Bàn trung tâm', hasOutlet: false },
+          { code: '3A3', pos: 'Sát vách kính', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 2, ca2: 1, ca3: 0, ca4: 1 } },
+          { code: '3B1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ âm bàn 6 chấu', totalPlugs: 6, freeByShift: { ca1: 4, ca2: 2, ca3: 1, ca4: 3 } },
+          { code: '3B2', pos: 'Bàn trung tâm', hasOutlet: true, outletType: 'Ổ âm bàn 4 chấu', totalPlugs: 4, freeByShift: { ca1: 2, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: '3B3', pos: 'Sát vách kính', hasOutlet: false },
+          { code: '3C1', pos: 'Góc cuối trái', hasOutlet: true, outletType: 'Ổ âm bàn 4 chấu', totalPlugs: 4, freeByShift: { ca1: 3, ca2: 2, ca3: 1, ca4: 3 } },
+          { code: '3C2', pos: 'Bàn đọc cuối', hasOutlet: false },
+          { code: '3C3', pos: 'Góc cửa sổ', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 1, ca2: 0, ca3: 0, ca4: 1 } }
+        ]
+      },
+      'LIB-F4': {
+        area: 'library',
+        code: 'LIB-F4',
+        tabName: 'Tầng 4 · Học nhóm',
+        title: 'Thư viện Tầng 4 · Khu học nhóm',
+        desks: [
+          { code: '4A1', pos: 'Bàn nhóm 1', hasOutlet: true, outletType: 'Ổ âm bàn 6 chấu', totalPlugs: 6, freeByShift: { ca1: 4, ca2: 2, ca3: 0, ca4: 2 } },
+          { code: '4A2', pos: 'Bàn nhóm 2', hasOutlet: true, outletType: 'Ổ âm bàn 6 chấu', totalPlugs: 6, freeByShift: { ca1: 3, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: '4A3', pos: 'Bàn đơn cửa kính', hasOutlet: false },
+          { code: '4B1', pos: 'Bàn nhóm 3', hasOutlet: true, outletType: 'Ổ chia 4 chấu', totalPlugs: 4, freeByShift: { ca1: 2, ca2: 1, ca3: 0, ca4: 2 } },
+          { code: '4B2', pos: 'Bàn nhóm 4', hasOutlet: true, outletType: 'Ổ âm bàn 6 chấu', totalPlugs: 6, freeByShift: { ca1: 4, ca2: 0, ca3: 0, ca4: 2 } },
+          { code: '4B3', pos: 'Bàn đơn cửa kính', hasOutlet: false },
+          { code: '4C1', pos: 'Góc tường trái', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 2, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: '4C2', pos: 'Bàn tra cứu', hasOutlet: false },
+          { code: '4C3', pos: 'Góc cuối phải', hasOutlet: false }
+        ]
+      },
+      'LIB-F5': {
+        area: 'library',
+        code: 'LIB-F5',
+        tabName: 'Tầng 5 · Đọc yên tĩnh',
+        title: 'Thư viện Tầng 5 · Đọc yên tĩnh',
+        desks: [
+          { code: '5A1', pos: 'Sát cửa ra vào', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 1, ca2: 1, ca3: 0, ca4: 1 } },
+          { code: '5A2', pos: 'Dãy đọc 1', hasOutlet: false },
+          { code: '5A3', pos: 'Cạnh cửa sổ', hasOutlet: false },
+          { code: '5B1', pos: 'Sát tường trái', hasOutlet: true, outletType: 'Ổ tường đôi', totalPlugs: 2, freeByShift: { ca1: 2, ca2: 0, ca3: 0, ca4: 1 } },
+          { code: '5B2', pos: 'Dãy đọc 2', hasOutlet: false },
+          { code: '5B3', pos: 'Cạnh cửa sổ', hasOutlet: false },
+          { code: '5C1', pos: 'Góc tường trái', hasOutlet: true, outletType: 'Ổ chia 3 chấu', totalPlugs: 3, freeByShift: { ca1: 2, ca2: 1, ca3: 1, ca4: 2 } },
+          { code: '5C2', pos: 'Dãy đọc 3', hasOutlet: false },
+          { code: '5C3', pos: 'Góc cuối phải', hasOutlet: false }
+        ]
+      }
+    };
+
+    const STATIONS = [
+      { id: 'd9-f1', name: 'Quầy trực tầng 1 - Tòa D9', location: 'Sảnh cầu thang bộ', spec: '100W Type-C', available: 5, total: 15, deviceCode: 'D9-05' },
+      { id: 'lib-f3', name: 'Quầy thiết bị tầng 3 - Thư viện Tạ Quang Bửu', location: 'Cạnh phòng 302', spec: '100W Type-C', available: 3, total: 20, deviceCode: 'TV3-12' },
+      { id: 'tc-f1', name: 'Quầy trực tầng 1 - Tòa TC', location: 'Sảnh chính', spec: '100W Type-C', available: 2, total: 10, deviceCode: 'TC-04' },
+      { id: 'lib-f4', name: 'Quầy tầng 4 - Thư viện Tạ Quang Bửu', location: 'Khu học nhóm', spec: '100W Type-C', available: 0, total: 10, deviceCode: 'TV4-01' }
+    ];
+
+    // =========================================================================
+    // STATE MANAGEMENT
+    // =========================================================================
+    let currentMode = 'outlets'; // 'outlets' | 'battery'
+    let currentArea = 'd9';
+    let currentShift = 'ca2';
+    let currentRoomKey = 'D9-401';
+    let selectedDeskCode = 'A1';
+    let onlyFree = false;
+
+    // { roomKey, shiftKey, deskCode } | null
+    let activeSeat = null;
+
+    // Battery State Machine: 'idle' | 'reserved' | 'borrowed'
+    let loanState = 'idle';
+    let loanStationId = null;
+    let reserveSeconds = 300; // 5 minutes
+    let borrowSeconds = 7200; // 2 hours
+    let loanTimerId = null;
+
+    // =========================================================================
+    // MODE SWITCHING
+    // =========================================================================
+    function switchMode(mode) {
+      currentMode = mode;
+      document.getElementById('view-outlets').classList.toggle('hidden', mode !== 'outlets');
+      document.getElementById('view-battery').classList.toggle('hidden', mode !== 'battery');
+      document.getElementById('tab-outlets').classList.toggle('active', mode === 'outlets');
+      document.getElementById('tab-battery').classList.toggle('active', mode === 'battery');
+      updateHeaderDots();
+    }
+
+    function updateHeaderDots() {
+      const dotOutlets = document.getElementById('dot-outlets');
+      dotOutlets.classList.toggle('hidden', activeSeat === null);
+
+      const dotBattery = document.getElementById('dot-battery');
+      if (loanState === 'idle') {
+        dotBattery.className = 'mode-dot hidden';
+      } else if (loanState === 'reserved') {
+        dotBattery.className = 'mode-dot blue';
+      } else if (loanState === 'borrowed') {
+        dotBattery.className = borrowSeconds <= 600 ? 'mode-dot red' : 'mode-dot green';
+      }
+    }
+
+    // =========================================================================
+    // OUTLETS FLOOR PLAN LOGIC
+    // =========================================================================
+    function getRoomFreeCount(roomKey, shiftKey) {
+      const room = ROOMS[roomKey];
+      return room.desks.reduce((sum, d) => {
+        if (!d.hasOutlet) return sum;
+        return sum + (d.freeByShift[shiftKey] || 0);
+      }, 0);
+    }
+
+    function getDefaultDeskForRoom(roomKey) {
+      const room = ROOMS[roomKey];
+      const withFree = room.desks.find(d => d.hasOutlet && d.freeByShift[currentShift] > 0);
+      if (withFree) return withFree.code;
+      const withOutlet = room.desks.find(d => d.hasOutlet);
+      return withOutlet ? withOutlet.code : room.desks[0].code;
+    }
+
+    function selectArea(areaKey) {
+      currentArea = areaKey;
+      document.getElementById('area-d9').classList.toggle('active', areaKey === 'd9');
+      document.getElementById('area-library').classList.toggle('active', areaKey === 'library');
+      currentRoomKey = AREAS[areaKey].rooms[0];
+      selectedDeskCode = getDefaultDeskForRoom(currentRoomKey);
+      renderOutletsView();
+    }
+
+    function selectShift(shiftKey) {
+      currentShift = shiftKey;
+      renderOutletsView();
+    }
+
+    function selectRoom(roomKey) {
+      currentRoomKey = roomKey;
+      selectedDeskCode = getDefaultDeskForRoom(roomKey);
+      renderOutletsView();
+    }
+
+    function toggleOnlyFree(checked) {
+      onlyFree = checked;
+      renderDesksGrid();
+    }
+
+    function selectDesk(deskCode) {
+      selectedDeskCode = deskCode;
+      renderDesksGrid();
+      renderInspector();
+    }
+
+    function occupyDesk(deskCode) {
+      const room = ROOMS[currentRoomKey];
+      const desk = room.desks.find(d => d.code === deskCode);
+      if (!desk || !desk.hasOutlet) return;
+
+      const freeCount = desk.freeByShift[currentShift] || 0;
+      if (freeCount <= 0) return;
+
+      // Auto-release previous seat if student moves to another desk
+      if (activeSeat) {
+        const prevRoom = ROOMS[activeSeat.roomKey];
+        const prevDesk = prevRoom.desks.find(d => d.code === activeSeat.deskCode);
+        if (prevDesk && prevDesk.hasOutlet) {
+          prevDesk.freeByShift[activeSeat.shiftKey] = Math.min(
+            prevDesk.totalPlugs,
+            (prevDesk.freeByShift[activeSeat.shiftKey] || 0) + 1
+          );
+        }
+      }
+
+      desk.freeByShift[currentShift] = freeCount - 1;
+      activeSeat = {
+        roomKey: currentRoomKey,
+        shiftKey: currentShift,
+        deskCode: desk.code
+      };
+
+      renderOutletsView();
+      renderStickySeatBar();
+      updateHeaderDots();
+      showToast(`Đã xác nhận cắm sạc tại ${room.tabName} · Bàn ${desk.code}`);
+    }
+
+    function releaseCurrentSeat() {
+      if (!activeSeat) return;
+      const prevRoom = ROOMS[activeSeat.roomKey];
+      const prevDesk = prevRoom.desks.find(d => d.code === activeSeat.deskCode);
+      if (prevDesk && prevDesk.hasOutlet) {
+        prevDesk.freeByShift[activeSeat.shiftKey] = Math.min(
+          prevDesk.totalPlugs,
+          (prevDesk.freeByShift[activeSeat.shiftKey] || 0) + 1
+        );
+      }
+      const releasedLabel = `${prevRoom.tabName} · Bàn ${activeSeat.deskCode}`;
+      activeSeat = null;
+
+      renderOutletsView();
+      renderStickySeatBar();
+      updateHeaderDots();
+      showToast(`Đã báo trống ổ cắm tại ${releasedLabel}`);
+    }
+
+    function renderRoomTabs() {
+      const container = document.getElementById('room-tabs-container');
+      const roomKeys = AREAS[currentArea].rooms;
+      container.innerHTML = roomKeys.map(key => {
+        const room = ROOMS[key];
+        const free = getRoomFreeCount(key, currentShift);
+        const isActive = key === currentRoomKey;
+        return `
+          <button
+            class="room-tab ${isActive ? 'active' : ''}"
+            role="tab"
+            aria-selected="${isActive}"
+            onclick="selectRoom('${key}')">
+            <span>${room.tabName}</span>
+            <span class="room-count ${free > 0 ? 'has-free' : 'full'}">${free > 0 ? `${free} trống` : '0 trống'}</span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function renderDesksGrid() {
+      const room = ROOMS[currentRoomKey];
+      const freeTotal = getRoomFreeCount(currentRoomKey, currentShift);
+
+      document.getElementById('floorplan-room-title').textContent = room.title;
+      document.getElementById('floorplan-room-summary').textContent =
+        freeTotal > 0 ? `Còn ${freeTotal} lỗ cắm trống` : 'Đã kín chỗ cắm';
+      document.getElementById('front-fixture-label').textContent = AREAS[currentArea].frontLabel;
+      document.getElementById('room-empty-notice').classList.toggle('hidden', freeTotal > 0);
+
+      const grid = document.getElementById('desks-grid');
+      grid.innerHTML = room.desks.map(desk => {
+        const isSelected = desk.code === selectedDeskCode;
+        const isMine = activeSeat &&
+          activeSeat.roomKey === currentRoomKey &&
+          activeSeat.shiftKey === currentShift &&
+          activeSeat.deskCode === desk.code;
+
+        if (!desk.hasOutlet) {
+          const dimmed = onlyFree ? 'is-dimmed' : '';
+          return `
+            <button
+              type="button"
+              onclick="selectDesk('${desk.code}')"
+              class="desk-node is-plain ${isSelected ? 'is-selected' : ''} ${dimmed}">
+              <div class="desk-top">
+                <span class="desk-code">${desk.code}</span>
+              </div>
+              <div class="desk-loc">${desk.pos}</div>
+              <div style="font-size: 11px; color: #71717A;">Không có ổ điện</div>
+            </button>
+          `;
+        }
+
+        const free = desk.freeByShift[currentShift] || 0;
+        const total = desk.totalPlugs;
+        const occupiedOthers = Math.max(0, total - free - (isMine ? 1 : 0));
+
+        let statusClass = free > 0 ? 'is-free' : 'is-full';
+        let ratioClass = free > 0 ? 'free' : 'full';
+        let ratioText = free > 0 ? `${free}/${total} trống` : `0/${total} kín`;
+
+        if (isMine) {
+          statusClass = 'is-mine';
+          ratioClass = 'mine';
+          ratioText = free > 0 ? `Đang ngồi · +${free}` : 'Đang ngồi';
+        }
+
+        const dimmed = (onlyFree && free === 0 && !isMine) ? 'is-dimmed' : '';
+
+        // Build plug squares: mine (blue), occupied (red), free (green)
+        let plugsHtml = '';
+        if (isMine) {
+          plugsHtml += '<span class="plug-sq mine" title="Lỗ bạn đang cắm"></span>';
+        }
+        for (let i = 0; i < occupiedOthers; i++) {
+          plugsHtml += '<span class="plug-sq occupied" title="Đang có người cắm"></span>';
+        }
+        for (let i = 0; i < free; i++) {
+          plugsHtml += '<span class="plug-sq free" title="Còn trống"></span>';
+        }
+
+        return `
+          <button
+            type="button"
+            onclick="selectDesk('${desk.code}')"
+            class="desk-node ${statusClass} ${isSelected ? 'is-selected' : ''} ${dimmed}">
+            <div>
+              <div class="desk-top">
+                <span class="desk-code">${desk.code}</span>
+                <span class="desk-ratio ${ratioClass}">${ratioText}</span>
+              </div>
+              <div class="desk-loc">${desk.pos}</div>
+            </div>
+            <div class="plug-strip" aria-label="Trạng thái từng lỗ cắm">${plugsHtml}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function renderInspector() {
+      const room = ROOMS[currentRoomKey];
+      const desk = room.desks.find(d => d.code === selectedDeskCode) || room.desks[0];
+      const panel = document.getElementById('inspector-panel');
+
+      const isMine = activeSeat &&
+        activeSeat.roomKey === currentRoomKey &&
+        activeSeat.shiftKey === currentShift &&
+        activeSeat.deskCode === desk.code;
+
+      if (!desk.hasOutlet) {
+        panel.innerHTML = `
+          <h3 class="inspector-heading">
+            <span>Bàn <span class="mono">${desk.code}</span></span>
+            <span class="status-tag idle">Không có ổ</span>
+          </h3>
+          <ul class="detail-list">
+            <li class="detail-row">
+              <span class="detail-label">Phòng</span>
+              <span class="detail-val">${room.title}</span>
+            </li>
+            <li class="detail-row">
+              <span class="detail-label">Vị trí</span>
+              <span class="detail-val">${desk.pos}</span>
+            </li>
+            <li class="detail-row">
+              <span class="detail-label">Nguồn điện</span>
+              <span class="detail-val">Bàn tiêu chuẩn không có ổ cắm</span>
+            </li>
+          </ul>
+          <button class="btn btn-outline btn-block" disabled>Không có ổ cắm để chọn</button>
+        `;
+        return;
+      }
+
+      const free = desk.freeByShift[currentShift] || 0;
+      const total = desk.totalPlugs;
+      const occupiedOthers = Math.max(0, total - free - (isMine ? 1 : 0));
+
+      let tagHtml = '<span class="status-tag warning">Đã kín</span>';
+      if (isMine) {
+        tagHtml = '<span class="status-tag reserved">Vị trí của bạn</span>';
+      } else if (free > 0) {
+        tagHtml = `<span class="status-tag borrowed">Trống ${free}/${total} lỗ</span>`;
+      }
+
+      const slots = [];
+      let slotIdx = 1;
+      if (isMine) {
+        slots.push(`<span class="slot-pill mine">Lỗ ${slotIdx++}: Bạn đang cắm</span>`);
+      }
+      for (let i = 0; i < occupiedOthers; i++) {
+        slots.push(`<span class="slot-pill occupied">Lỗ ${slotIdx++}: Đang dùng</span>`);
+      }
+      for (let i = 0; i < free; i++) {
+        slots.push(`<span class="slot-pill free">Lỗ ${slotIdx++}: Trống</span>`);
+      }
+
+      let actionBtnHtml = '';
+      if (isMine) {
+        actionBtnHtml = `
+          <button class="btn btn-outline btn-block" onclick="releaseCurrentSeat()">
+            Rời chỗ — Trả lại ổ cắm
+          </button>
+        `;
+      } else if (free > 0) {
+        actionBtnHtml = `
+          <button class="btn btn-green btn-block" onclick="occupyDesk('${desk.code}')">
+            Cắm sạc tại bàn này
+          </button>
+        `;
+      } else {
+        actionBtnHtml = `
+          <button class="btn btn-outline btn-block" disabled>
+            Đã kín toàn bộ lỗ cắm
+          </button>
+        `;
+      }
+
+      panel.innerHTML = `
+        <h3 class="inspector-heading">
+          <span>Bàn <span class="mono">${desk.code}</span></span>
+          ${tagHtml}
+        </h3>
+        <ul class="detail-list">
+          <li class="detail-row">
+            <span class="detail-label">Phòng</span>
+            <span class="detail-val">${room.title}</span>
+          </li>
+          <li class="detail-row">
+            <span class="detail-label">Ca học</span>
+            <span class="detail-val">${SHIFTS[currentShift]}</span>
+          </li>
+          <li class="detail-row">
+            <span class="detail-label">Vị trí</span>
+            <span class="detail-val">${desk.pos}</span>
+          </li>
+          <li class="detail-row">
+            <span class="detail-label">Thiết bị điện</span>
+            <span class="detail-val">${desk.outletType}</span>
+          </li>
+        </ul>
+        <div class="slot-preview-box">
+          <div class="slot-preview-title">Chi tiết từng lỗ cắm trên ổ</div>
+          <div class="slot-items">${slots.join('')}</div>
+        </div>
+        ${actionBtnHtml}
+      `;
+    }
+
+    function renderStickySeatBar() {
+      const bar = document.getElementById('sticky-seat-bar');
+      if (!activeSeat) {
+        bar.classList.add('hidden');
+        return;
+      }
+      const room = ROOMS[activeSeat.roomKey];
+      document.getElementById('sticky-seat-label').textContent =
+        `Đang sử dụng ổ cắm: ${room.tabName} · Bàn ${activeSeat.deskCode} (${SHIFTS[activeSeat.shiftKey]})`;
+      bar.classList.remove('hidden');
+    }
+
+    function renderOutletsView() {
+      renderRoomTabs();
+      renderDesksGrid();
+      renderInspector();
+    }
+
+    // =========================================================================
+    // BATTERY LOAN LOGIC (STATE MACHINE)
+    // =========================================================================
+    function formatMMSS(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    function formatHHMMSS(sec) {
+      const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${h}:${m}:${s}`;
+    }
+
+    function getQrSvg() {
+      return `
+        <svg viewBox="0 0 100 100" width="100%" height="100%" fill="#18181B" aria-label="Mã QR Thẻ sinh viên 20235768">
+          <rect x="4" y="4" width="28" height="28" fill="none" stroke="#18181B" stroke-width="6"/>
+          <rect x="12" y="12" width="12" height="12"/>
+          <rect x="68" y="4" width="28" height="28" fill="none" stroke="#18181B" stroke-width="6"/>
+          <rect x="76" y="12" width="12" height="12"/>
+          <rect x="4" y="68" width="28" height="28" fill="none" stroke="#18181B" stroke-width="6"/>
+          <rect x="12" y="76" width="12" height="12"/>
+          <rect x="40" y="6" width="6" height="6"/><rect x="52" y="6" width="6" height="12"/>
+          <rect x="40" y="18" width="12" height="6"/><rect x="58" y="24" width="6" height="6"/>
+          <rect x="40" y="30" width="12" height="6"/><rect x="6" y="40" width="12" height="6"/>
+          <rect x="24" y="40" width="12" height="6"/><rect x="42" y="42" width="16" height="6"/>
+          <rect x="64" y="40" width="12" height="6"/><rect x="84" y="40" width="12" height="6"/>
+          <rect x="12" y="52" width="12" height="6"/><rect x="30" y="52" width="6" height="12"/>
+          <rect x="46" y="52" width="12" height="12"/><rect x="64" y="52" width="12" height="6"/>
+          <rect x="82" y="52" width="12" height="12"/><rect x="40" y="70" width="12" height="6"/>
+          <rect x="58" y="68" width="6" height="14"/><rect x="70" y="70" width="14" height="6"/>
+          <rect x="40" y="84" width="16" height="10"/><rect x="66" y="82" width="12" height="12"/>
+          <rect x="84" y="80" width="12" height="14"/>
+        </svg>
+      `;
+    }
+
+    function stopLoanTimer() {
+      if (loanTimerId) {
+        clearInterval(loanTimerId);
+        loanTimerId = null;
+      }
+    }
+
+    function reserveAtStation(stationId) {
+      if (loanState !== 'idle') return;
+      const station = STATIONS.find(s => s.id === stationId);
+      if (!station || station.available <= 0) return;
+
+      station.available -= 1;
+      loanStationId = stationId;
+      loanState = 'reserved';
+      reserveSeconds = 300;
+
+      stopLoanTimer();
+      loanTimerId = setInterval(() => {
+        reserveSeconds -= 1;
+        if (reserveSeconds <= 0) {
+          cancelReservation(true);
+          return;
+        }
+        const timerEl = document.getElementById('active-timer-value');
+        if (timerEl) timerEl.textContent = formatMMSS(reserveSeconds);
+      }, 1000);
+
+      renderBatteryView();
+      updateHeaderDots();
+      showToast(`Đã giữ 1 pin tại ${station.name} trong 5 phút`);
+    }
+
+    function cancelReservation(expired = false) {
+      if (loanState !== 'reserved') return;
+      stopLoanTimer();
+      const station = STATIONS.find(s => s.id === loanStationId);
+      if (station) station.available = Math.min(station.total, station.available + 1);
+
+      loanState = 'idle';
+      loanStationId = null;
+      renderBatteryView();
+      updateHeaderDots();
+      showToast(expired ? 'Đã hết 5 phút giữ chỗ. Phiếu giữ pin đã tự hủy.' : 'Đã hủy giữ chỗ pin dự phòng.');
+    }
+
+    function borrowDirectAtStation(stationId) {
+      if (loanState !== 'idle') return;
+      const station = STATIONS.find(s => s.id === stationId);
+      if (!station || station.available <= 0) return;
+
+      station.available -= 1;
+      loanStationId = stationId;
+      activateBorrowedState();
+      showToast(`Đã quét nhận pin tại ${station.name}`);
+    }
+
+    function confirmScanAtCounter() {
+      if (loanState !== 'reserved') return;
+      const station = STATIONS.find(s => s.id === loanStationId);
+      activateBorrowedState();
+      showToast(`Đã quét mã thẻ SV nhận pin tại ${station ? station.name : 'quầy'}`);
+    }
+
+    function activateBorrowedState() {
+      stopLoanTimer();
+      loanState = 'borrowed';
+      borrowSeconds = 7200; // 2 hours
+
+      loanTimerId = setInterval(() => {
+        borrowSeconds = Math.max(0, borrowSeconds - 1);
+        const timerEl = document.getElementById('active-timer-value');
+        if (timerEl) timerEl.textContent = formatHHMMSS(borrowSeconds);
+
+        // Auto switch into red warning state when hitting <= 10 minutes
+        if (borrowSeconds === 600) {
+          renderBatteryView();
+          updateHeaderDots();
+        }
+      }, 1000);
+
+      renderBatteryView();
+      updateHeaderDots();
+    }
+
+    function simulateTenMinutesLeft() {
+      if (loanState !== 'borrowed') return;
+      borrowSeconds = 598; // 00:09:58
+      renderBatteryView();
+      updateHeaderDots();
+      showToast('Nhắc trả pin: Thời gian mượn còn dưới 10 phút.');
+    }
+
+    function returnBatteryAtCounter() {
+      if (loanState !== 'borrowed') return;
+      stopLoanTimer();
+      const station = STATIONS.find(s => s.id === loanStationId);
+      if (station) station.available = Math.min(station.total, station.available + 1);
+
+      loanState = 'idle';
+      loanStationId = null;
+      renderBatteryView();
+      updateHeaderDots();
+      showToast('Đã quét mã trả pin tại quầy thành công.');
+    }
+
+    function renderLoanStatePanel() {
+      const panel = document.getElementById('loan-state-panel');
+      const station = STATIONS.find(s => s.id === loanStationId);
+
+      if (loanState === 'idle') {
+        panel.className = 'panel-card';
+        panel.innerHTML = `
+          <div class="student-badge">
+            <div>
+              <div style="font-size: 12px; color: var(--ink-muted);">Thẻ sinh viên</div>
+              <div class="mono" style="font-size: 15px; font-weight: 700;">MSSV: 20235768</div>
+            </div>
+            <span class="status-tag idle">Chưa mượn pin</span>
+          </div>
+
+          <div class="voucher-box">
+            <div class="qr-frame">${getQrSvg()}</div>
+            <div style="font-size: 13px; color: var(--ink-muted); margin-top: 8px;">
+              Chọn một quầy ở danh sách bên cạnh để giữ pin trước 5 phút hoặc quét mã mượn trực tiếp tại quầy.
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (loanState === 'reserved') {
+        panel.className = 'panel-card';
+        panel.innerHTML = `
+          <div class="student-badge">
+            <div>
+              <div style="font-size: 12px; color: var(--ink-muted);">Mã giữ chỗ</div>
+              <div class="mono" style="font-size: 15px; font-weight: 700;">#HOLD-5768</div>
+            </div>
+            <span class="status-tag reserved">Đang giữ 5 phút</span>
+          </div>
+
+          <div class="voucher-box">
+            <div style="font-size: 13px; font-weight: 600; color: var(--ink-primary);">
+              ${station ? station.name : ''}
+            </div>
+            <div id="active-timer-value" class="timer-display">${formatMMSS(reserveSeconds)}</div>
+            <div style="font-size: 12px; color: var(--ink-muted);">
+              Đưa mã QR thẻ sinh viên cho nhân viên quầy trước khi hết giờ
+            </div>
+            <div class="qr-frame">${getQrSvg()}</div>
+            <div class="mono" style="font-size: 12px; color: var(--ink-muted);">MSSV: 20235768</div>
+          </div>
+
+          <div class="action-stack">
+            <button class="btn btn-primary btn-block" onclick="confirmScanAtCounter()">
+              Quét mã tại quầy — Nhận pin (10 giây)
+            </button>
+            <button class="btn btn-outline btn-block" onclick="cancelReservation(false)">
+              Hủy giữ chỗ
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      // loanState === 'borrowed'
+      const isNearExpiry = borrowSeconds <= 600;
+      panel.className = `panel-card ${isNearExpiry ? 'alert-red' : ''}`;
+      panel.innerHTML = `
+        <div class="student-badge">
+          <div>
+            <div style="font-size: 12px; color: var(--ink-muted);">Thiết bị đang mượn</div>
+            <div class="mono" style="font-size: 13px; font-weight: 700;">
+              Pin #${station ? station.deviceCode : 'D9-05'} (100W Type-C)
+            </div>
+          </div>
+          <span class="status-tag ${isNearExpiry ? 'warning' : 'borrowed'}">
+            ${isNearExpiry ? 'Sắp hết hạn' : 'Đang mượn'}
+          </span>
+        </div>
+
+        ${isNearExpiry ? `
+          <div class="expiry-alert" role="alert">
+            Còn dưới 10 phút mượn pin. Vui lòng lưu công việc trên máy và chuẩn bị mang trả tại quầy.
+          </div>
+        ` : ''}
+
+        <div class="voucher-box">
+          <div class="timer-header-row">
+            <span style="font-size: 12px; color: var(--ink-muted);">Thời gian mượn còn lại (tối đa 2 giờ)</span>
+            <button type="button" class="sim-link-btn" onclick="simulateTenMinutesLeft()">
+              Thử mốc còn 10 phút
+            </button>
+          </div>
+          <div id="active-timer-value" class="timer-display ${isNearExpiry ? 'warning' : ''}">
+            ${formatHHMMSS(borrowSeconds)}
+          </div>
+          <div style="font-size: 12px; color: var(--ink-muted);">
+            Quầy nhận: ${station ? station.name : ''}
+          </div>
+        </div>
+
+        <div class="action-stack">
+          <button class="btn btn-green btn-block" onclick="returnBatteryAtCounter()">
+            Quét mã trả pin tại quầy
+          </button>
+        </div>
+      `;
+    }
+
+    function renderStationList() {
+      const list = document.getElementById('station-list');
+      list.innerHTML = STATIONS.map(st => {
+        const isOut = st.available === 0;
+        const isActiveStation = loanStationId === st.id;
+        const canAct = loanState === 'idle' && !isOut;
+
+        return `
+          <div class="station-row ${isActiveStation ? 'active-station' : ''}">
+            <div class="station-info">
+              <h3>${st.name}</h3>
+              <div class="station-specs">${st.location} · ${st.spec}</div>
+            </div>
+            <div class="station-right">
+              <span class="stock-pill ${isOut ? 'empty' : 'ok'}">
+                ${isOut ? `0 / ${st.total} (Tạm hết)` : `${st.available} / ${st.total} sẵn có`}
+              </span>
+              <div class="station-actions">
+                <button
+                  class="btn btn-outline btn-sm"
+                  ${canAct ? '' : 'disabled'}
+                  onclick="reserveAtStation('${st.id}')">
+                  Giữ 5 phút
+                </button>
+                <button
+                  class="btn btn-primary btn-sm"
+                  ${canAct ? '' : 'disabled'}
+                  onclick="borrowDirectAtStation('${st.id}')">
+                  Quét mượn ngay
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderBatteryView() {
+      renderLoanStatePanel();
+      renderStationList();
+    }
+
+    // =========================================================================
+    // TOAST NOTIFICATION
+    // =========================================================================
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.classList.remove('hidden');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => {
+        toast.classList.add('hidden');
+      }, 3500);
+    }
+
+    // Initialize App
+    renderOutletsView();
+    renderBatteryView();
+    renderStickySeatBar();
+  </script>
+</body>
+</html>
