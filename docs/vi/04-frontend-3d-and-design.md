@@ -1,0 +1,205 @@
+# 04 — Kiến trúc Giao diện Kép 2D/3D, Bộ định tuyến, Design Tokens & Hệ thống SVG 2 Tầng (`docs/vi/04-frontend-3d-and-design.md`)
+
+**Điều hướng**: [README](../../README.md) | [01. Đặc tả Sản phẩm](01-product-specification.md) | [02. Kiến trúc & Backend](02-architecture-and-backend.md) | [03. API & Cơ sở dữ liệu](03-api-and-database.md) | **04. Giao diện 3D & Thiết kế** | [05. Hướng dẫn Docker & Demo](05-docker-demo-runbook.md)
+
+---
+
+## 1. Bản sắc "Bản vẽ Kỹ thuật HUST" & Hiến chương Anti-AI-Slop
+
+**Hust Power** từ chối các mẫu giao diện SaaS/AI đại trà và mọi nền kẻ caro/lưới/chấm để theo đuổi **Direction A ("HUST Technical Blueprint")** (`docs/DESIGN_DIRECTION.md`), được lựa chọn thay cho Warm Editorial (Direction B) và Dark-First Neon Console (Direction C) nhằm đảm bảo độ rõ nét trong giảng đường đầy nắng (`D9`/`TC`/`D4`) và phân tách trạng thái rành mạch.
+
+### Quy tắc Bắt buộc Chống giao diện AI Đại trà & Cấm Nền Caro Toàn cục
+
+1. **Không dùng gradient SaaS tím/xanh/cyan và CẤM TUYỆT ĐỐI nền kẻ caro / lưới ô vuông / bàn cờ / chấm bi / giấy kẻ ô trên toàn ứng dụng** — bao gồm mọi trang, `BrandIntroSplash`, thẻ, modal, hình vẽ `ComplexSvg.tsx` và cảnh 3D (được khóa tự động bởi `antiCaroGuard.test.ts`; vẫn giữ nguyên vân gạch chéo `45deg` hỗ trợ mù màu, khung nan cửa sổ 3D, nét đứt trục biểu đồ SVG và thuộc tính bố cục CSS `display: grid`). Mọi bề mặt dùng nền kiến trúc sạch (`--pl-bg-canvas`, `--pl-bg-surface`, `--pl-bg-subtle`) kèm viền cấu trúc `1px`.
+2. **Không dùng thẻ shadcn/Tailwind mặc định hay `backdrop-blur` tràn lan** — dùng các bảng điều khiển kỹ thuật đặc để giữ nguyên độ tương phản khi đặt đè lên lớp bản đồ 2D/3D.
+3. **Không dùng lưới 3 thẻ hero đều nhau, mảng màu blob trang trí hay bố cục căn giữa mọi thứ** — sử dụng không gian làm việc vận hành bất đối xứng tối ưu cho thao tác quét nhanh 5 giây giữa hai ca học.
+4. **Tuyệt đối không emoji và không thư viện biểu tượng ngoài** — nghiêm cấm import Lucide, Heroicons, Font Awesome, Material, Feather, Phosphor hoặc Tabler.
+5. **Không dùng mã màu hex cứng hay khoảng cách tùy tiện** — mọi giá trị thị giác đều đi qua CSS custom properties `--pl-*` dẫn xuất từ W3C DTCG `v2.0.0`.
+
+---
+
+## 2. Design Tokens (`v2.0.0`, Round 3) & Ma trận Tương phản WCAG 2.2 AA
+
+### 2.1 Đồng bộ Token Round 3 (`frontend/src/styles/tokens.css`)
+
+| Chỉ số / Token | Nền tảng Round 1–2 | Đồng bộ Round 3 (`tokens.css` & `DESIGN_DIRECTION.md`) |
+| --- | --- | --- |
+| **Bề mặt & Viền Chế độ Sáng** | `#F6F7F9` / `#EAEEF3` / `#D0D7E2` / `#647284` | `--pl-bg-canvas: #F6F6F3`, `--pl-bg-subtle: #EFEFE9`, `--pl-bg-grid: #E3E3DC`, `--pl-border-subtle: #E2E2DA`, `--pl-border-control: #6B7280` |
+| **Bề mặt & Viền Chế độ Tối** | `#0D131A` / `#151E29` / `#1E2938` / `#2A374A` | `--pl-bg-canvas: #0B0F17`, `--pl-bg-surface: #111827`, `--pl-bg-subtle: #1A2232`, `--pl-bg-grid: #243044`, `--pl-border-subtle: #243044` |
+| **Nhấn Thương hiệu & Độ rộng Tối đa** | `--pl-max-workspace: 1680px` | Bổ sung `--pl-brand-accent` (`#B45309` Sáng / `#FBBF24` Tối) cho `HustPowerLogo`, 4 token Google `--pl-brand-google-{blue,green,yellow,red}` (`#4285f4` / `#34a853` / `#fbbc05` / `#ea4335`) ở cả Sáng & Tối cho `GoogleBrandMark`; mở rộng `--pl-max-workspace: 1840px` cho màn hình `1920x1080` |
+| **Chuỗi Font Tự lưu trữ** | `@fontsource/*` | `@fontsource/be-vietnam-pro`, `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@fontsource-variable/noto-sans-jp` (`build.assetsInlineLimit: 0`) |
+
+### 2.2 Ma trận 26 Cặp màu Đạt chuẩn WCAG 2.2 AA (`>= 4.5:1` Chữ, `>= 3.0:1` Đồ họa/UI)
+
+| Cặp Token | Hex Chế độ Sáng | Tỷ lệ Sáng | Hex Chế độ Tối | Tỷ lệ Tối |
+| --- | --- | --- | --- | --- |
+| `text.primary` / `bg.canvas` | `#111827` / `#F6F6F3` | `16.38:1` | `#F1F5F9` / `#0B0F17` | `17.51:1` |
+| `text.primary` / `bg.surface` | `#111827` / `#FFFFFF` | `17.74:1` | `#F1F5F9` / `#111827` | `16.19:1` |
+| `text.secondary` / `bg.surface` | `#475569` / `#FFFFFF` | `7.58:1` | `#CBD5E1` / `#111827` | `11.95:1` |
+| `text.muted` / `bg.subtle` | `#556275` / `#EFEFE9` | `5.37:1` | `#9BA9BD` / `#1A2232` | `6.68:1` |
+| `border.control` / `bg.surface` | `#6B7280` / `#FFFFFF` | `4.83:1` | `#7E8FA6` / `#111827` | `5.38:1` |
+| `border.control` / `bg.subtle` | `#6B7280` / `#EFEFE9` | `4.19:1` | `#7E8FA6` / `#1A2232` | `4.83:1` |
+| `brand.primary` / `bg.surface` | `#A6192E` / `#FFFFFF` | `7.50:1` | `#F27484` / `#111827` | `6.43:1` |
+| `brand.accent` / `bg.surface` | `#B45309` / `#FFFFFF` | `5.02:1` | `#FBBF24` / `#111827` | `10.63:1` |
+| `brand.subtleFg` / `brand.subtle` | `#871324` / `#FCEEEF` | `8.66:1` | `#FCA5B0` / `#3A161E` | `8.49:1` |
+| `text.inverse` / `brand.primary` | `#FFFFFF` / `#A6192E` | `7.50:1` | `#0B0F17` / `#F27484` | `6.95:1` |
+| `focus.ring` / `bg.canvas` | `#005FCC` / `#F6F6F3` | `5.53:1` | `#60A5FA` / `#0B0F17` | `7.54:1` |
+| `outletAvailable.fg` / `bg` chip | `#046C4E` / `#E3F7F0` | `5.78:1` | `#34D399` / `#0C2E24` | `7.63:1` |
+| `outletAvailable.solid` / `canvas` | `#046C4E` / `#F6F6F3` | `5.95:1` | `#34D399` / `#0B0F17` | `9.98:1` |
+| `outletAvailable.solidInk` / `solid` | `#FFFFFF` / `#046C4E` | `6.44:1` | `#062118` / `#34D399` | `8.82:1` |
+| `outletInUse.fg` / `bg` chip | `#8A4B00` / `#FEF3DC` | `6.18:1` | `#FBBF24` / `#332208` | `9.16:1` |
+| `outletInUse.solid` / `canvas` | `#9A4700` / `#F6F6F3` | `5.92:1` | `#FBBF24` / `#0B0F17` | `11.49:1` |
+| `outletInUse.solidInk` / `solid` | `#FFFFFF` / `#9A4700` | `6.41:1` | `#1A1102` / `#FBBF24` | `11.18:1` |
+| `noOutlet.fg` / `bg` chip | `#475569` / `#EBEEF2` | `6.51:1` | `#CBD5E1` / `#1E293B` | `9.85:1` |
+| `noOutlet.solid` / `canvas` | `#526071` / `#F6F6F3` | `5.93:1` | `#94A3B8` / `#0B0F17` | `7.48:1` |
+| `noOutlet.solidInk` / `solid` | `#FFFFFF` / `#526071` | `6.42:1` | `#0D131A` / `#94A3B8` | `7.28:1` |
+| `maintenance.fg` / `bg` chip | `#B82914` / `#FDECE8` | `5.45:1` | `#FF8E72` / `#3B150D` | `7.21:1` |
+| `maintenance.solid` / `canvas` | `#C23616` / `#F6F6F3` | `5.06:1` | `#FF6B4A` / `#0B0F17` | `6.81:1` |
+| `maintenance.solidInk` / `solid` | `#FFFFFF` / `#C23616` | `5.48:1` | `#0D131A` / `#FF6B4A` | `6.62:1` |
+| `powerbankReady.fg` / `bg` chip | `#0B5394` / `#E6F1FC` | `6.85:1` | `#7DD3FC` / `#0C283B` | `9.11:1` |
+| `powerbankReady.solid` / `canvas` | `#0D5DA3` / `#F6F6F3` | `6.23:1` | `#38BDF8` / `#0B0F17` | `8.95:1` |
+| `powerbankReady.solidInk` / `solid` | `#FFFFFF` / `#0D5DA3` | `6.75:1` | `#071D2B` / `#38BDF8` | `8.04:1` |
+
+---
+
+## 3. An toàn Mù màu 4 Kênh & Hệ thống SVG Custom 2 Tầng
+
+### 3.1 Mã hóa Trạng thái 4 Kênh (WCAG 2.2 SC 1.4.1)
+
+Mọi ký hiệu trên bản đồ và nhãn chú giải đều kết hợp 4 kênh độc lập (màu sắc + hình khối + nét/vân + nhãn chữ) giúp người dùng mù màu đỏ-lục (Protanopia/Deuteranopia), mù màu lam-vàng (Tritanopia) hoặc màn hình đơn sắc không bao giờ nhầm lẫn giữa **"Đang dùng"** và **"Không có ổ"**:
+
+| Trạng thái | Kênh 1: Màu (Sáng / Tối) | Kênh 2: Hình khối | Kênh 3: Viền / Vân phủ | Kênh 4: Nhãn (`vi` / `en` / `ja`) |
+| --- | --- | --- | --- | --- |
+| `outlet-available` | `#046C4E` / `#34D399` | Hình tròn đặc + 2 lỗ ổ cắm | Viền liền `2px` + lõi đặc | `Còn ổ trống` / `Available` / `空きあり` |
+| `outlet-in-use` | `#9A4700` / `#FBBF24` | Hình thoi bo góc xoay | Viền `2px` + vân gạch chéo `45deg` | `Đang dùng` / `In Use` / `使用中` |
+| `no-outlet` | `#526071` / `#94A3B8` | Hình vuông rỗng + gạch ngang | Viền nét đứt `1.5px` (`3 2`) | `Không có ổ` / `No Outlet` / `電源なし` |
+| `maintenance` | `#C23616` / `#FF6B4A` | Tam giác cảnh báo + dấu chéo `X` | Viền ngoài `2px` + dấu `X` sắc nét | `Hỏng / Bảo trì` / `Maintenance` / `点検中` |
+| `powerbank-ready` | `#0D5DA3` / `#38BDF8` | Khối pin dọc dạng viên nang | Viền `2px` + vạch mức pin 3 thanh | `Pin 100W sẵn sàng` / `100W Ready` / `100W貸出可` |
+
+### 3.2 Quy trình SVG Custom Tier 1 (`24x24`), Tier 2 (`>= 32px`) & `HustPowerLogo`
+
+- **Tier 1 (`Icon.tsx` + `svgo.config.mjs`)**: `viewBox="0 0 24 24"`, vùng đệm an toàn `2px`, nét vẽ `1.75px`, chỉ dùng `currentColor`, `focusable="false"`, không chứa thẻ `<title>`, bao gồm **`43` biểu tượng** (`pl-outlet`, `pl-power-bank`, `pl-desk`, `pl-building`, `pl-laptop-low-battery`, `pl-extension-cord`, `pl-refresh` cùng cặp `pl-zoom-in` / `pl-zoom-out` và biểu tượng điều hướng). `StatusMarker.tsx` sử dụng `React.useId()` cho các `<pattern>` lặp lại.
+- **Tier 2 (`HustPowerLogo.tsx`, `GoogleBrandMark.tsx`, `public/favicon.svg`, `ComplexSvg.tsx`, `svgo.tier2.config.mjs`)**:
+  - **Biểu tượng Thương hiệu Thủ công (`HustPowerLogo.tsx`)**: Hỗ trợ `'mark'`/`'lockup'` (`viewBox="0 0 64 64"`, kết hợp cổng Parabol đặc trưng của HUST với mạch dẫn nguồn `100W` qua 4 lớp `<g>` ngữ nghĩa và `useId()` `hp-arch-*`, `hp-bolt-*`, `hp-ring-*`, `hp-clip-*`) VÀ biến thể **`'splash'` (`128x128` SVG, không thẻ `<rect>`, dùng `m.path`/`m.circle` + `useId()` `hp-splash-*`)** cho `BrandIntroSplash` động học 3 pha, đi kèm `frontend/public/favicon.svg` tự thích ứng Sáng/Tối (`@media (prefers-color-scheme: dark)`).
+  - **Biểu tượng Google 4 Màu Chính thức (`GoogleBrandMark.tsx`)**: Render 4 phần tử `<path>` chuẩn của chữ `"G"` Google (`viewBox="0 0 24 24"`, `stroke="none"`, `focusable="false"`, `aria-hidden="true"`, không `<title>`) tham chiếu `fill="var(--pl-brand-google-{blue,green,yellow,red})"` (không mã hex cứng trong TSX, vượt kiểm thử SVGO Tier 2), thay thế icon đơn sắc `pl-google` trước đây trên `LoginPage.tsx` và `GoogleSandboxModal.tsx`.
+  - **Mặt cắt Phần cứng & Kiến trúc (`ComplexSvg.tsx`)**: Cấu tạo pin `100W PD`, đầu chuyển cổng tròn, dây nối dài 3 ổ và hình khối HUST (`D9`, `TQB`, `C7` hình chữ E, `Cổng Parabol`) trên nền sạch `--pl-bg-subtle`/`--pl-bg-canvas` (tuyệt đối không chứa `<pattern>` giấy kẻ ô).
+  - **SVGO cho Tier 2 (`svgo.tier2.config.mjs`)**: Thiết lập `cleanupIds: false` và `removeUselessDefs: false` để bảo toàn `<defs>` trong khi vẫn loại bỏ `<title>` và metadata trình chỉnh sửa.
+
+---
+
+## 4. Bộ định tuyến Tường minh, Giao diện Auth/Admin & Không gian Kép 2D/3D HUST
+
+### 4.1 Bộ định tuyến Native History API, UX Tối giản (`F9`–`F11`) & Luồng Auth/Admin (`src/router/`, `features/auth/`, `features/workspace/`, `features/admin/`)
+
+- **Không thêm Thư viện Định tuyến Ngoài**: Bộ định tuyến History API tự xây dựng (`RouterContext.tsx`, `Routes.tsx`, `RoleGuard.tsx`, `Link.tsx`, `matchRoute.ts`, `sanitizeNextPath`) đồng bộ nút Back/Forward qua `popstate`, chặn open-redirect trên `?next=` (bao gồm `/forgot-password`), khôi phục phiên qua `GET /api/v1/auth/me` và tự động làm mới token đơn luồng (`POST /api/v1/auth/refresh` trong `api/client.ts`, bỏ qua `NON_REFRESHABLE_AUTH_PATHS` gồm `/v1/auth/forgot-password` & `/v1/auth/reset-password`) khi gặp `401`.
+- **Header Tối giản & Tinh gọn Bố cục (`F9`, `F11`)**:
+  - `LanguageSwitcher`: Dropdown listbox gọn (`VI`/`EN`/`JA` + `Tiếng Việt`/`English`/`日本語`, hỗ trợ điều hướng phím Arrow/Home/End/Escape).
+  - `ThemeToggle`: Công tắc icon gọn (`role="switch"`, `aria-checked`, icon mặt trời/mặt trăng không lặp văn bản dài).
+  - `HeaderBar` & Nút thao tác Đáp ứng: Gom hồ sơ cá nhân, `HealthBadge`, Hướng dẫn, Chú giải 4 kênh và Đăng xuất vào Menu Tài khoản/Tiện ích (`HealthBadge` chỉ nổi khi `down`). Các nút tìm kiếm/lọc/thao tác hiển thị Icon + chữ 1 dòng `white-space: nowrap` ở `>= 768px` và thu gọn thành chỉ-Icon `.pl-btn-icon-mobile` (`>= 44x44px`, đầy đủ `aria-label` + `title`) ở `< 768px`.
+  - Tinh gọn luồng tác vụ (`F11`): `DeskInspectorDrawer` thu gọn form báo cáo sau `isReportOpen`; `QuickHoldPanel` để trống giá trị pin mặc định (`''`) thay vì điền `'12'`; `StaffTerminalPanel` giữ 1 dropdown quầy duy nhất, khởi tạo `StaffLoginCard` rỗng (`''`) và dùng nút Đăng xuất ở Header; `AdminUsersPage` chuyển form tạo người dùng mới vào modal `isCreateOpen`.
+- **17 Route Đường dẫn Tường minh (+ `*` wildcard)**:
+  - `/` (`RootRedirect` -> `/login` hoặc trang chủ theo vai trò: `STUDENT -> /map`, `STAFF -> /staff`, `ADMIN -> /admin`)
+  - `/login` (công khai; thẻ đơn trung tâm chuẩn production `pl-auth-main--centered` với tab `[Đăng nhập | Đăng ký nhanh]`, nút Google dùng `GoogleBrandMark` 4 màu qua `oauth2` hoặc `GoogleSandboxModal`, liên kết `"Quên mật khẩu?"` cạnh nhãn Mật khẩu dẫn tới `/forgot-password`, placeholder sạch chỉ hướng dẫn sinh viên trên cả `vi`/`en`/`ja` với 0 khối tự điền tài khoản mẫu hoặc mã nội bộ, và popup bắt buộc `PasswordSetupModal` không thể đóng khi `mustSetPassword: true`)
+  - `/forgot-password` (công khai; `ForgotPasswordPage.tsx` luồng 2 bước gửi mã -> đặt mật khẩu mới, chỉ hiện `sandboxPreviewCode` khi backend trả về ở chế độ `sandbox` cục bộ, đếm ngược `429 Retry-After` tự dọn dẹp khi unmount, giữ nguyên khoảng trắng đầu/cuối của `newPassword`, xử lý `INVALID_RESET_CODE` / `MAIL_DELIVERY_FAILED`)
+  - `/map`, `/map/:buildingCode`, `/map/:buildingCode/:roomCode` (`STUDENT`, `ADMIN`)
+  - `/lending` (`STUDENT`, `ADMIN`)
+  - `/staff`, `/staff/terminal` (`STAFF`, `ADMIN`)
+  - `/admin`, `/admin/overview`, `/admin/buildings`, `/admin/users`, `/admin/reports`, `/admin/ai` (`ADMIN` duy nhất; `AdminLayout`, `AdminOverviewPage`, `AdminBuildingsPage`, `AdminUsersPage`, `AdminReportsPage`, `AdminAiPage`)
+  - `/403` (`ForbiddenPage`), `/404` & `*` (`NotFoundPage`) kèm nút quay về trang chủ đúng vai trò trong 1 chạm. Lần truy cập đầu mở `BrandIntroSplash` động học 3 pha (`components/BrandSplash/`, `z-index: 95`, `HustPowerLogo variant="splash"`, `2.7s-3.02s`, không nền caro/thanh tiến độ/ngoặc góc/nhãn). `AiRobotTrigger` (robot 3D R3F điêu khắc `createCurvedVisorShape` / dự phòng `AiRobotSvg2D`) + popup nổi `AiAssistantDrawer` gọn kiểu Big-Tech (header 1 dòng `52–56px`, khung chat `>=72%` chiều cao, 3 gợi ý nhanh, `pl-ai-history-popover`, thanh soạn thảo pill `rows=1` tắt Grammarly, `z-index: 55`) **chỉ hiển thị trên các route workspace đã đăng nhập** (`/map*`, `/lending`, `/staff*`, `/admin*`) và ẩn hoàn toàn trên `/`, `/login`, `/forgot-password`, `/403`, `/404` hoặc khi chưa xác thực.
+
+### 4.2 Bố cục Không gian HUST Xác thực (`~26 ha`, `1 unit ≈ 4.2m`, `1 tầng ≈ 1.0 unit`)
+
+Hệ tọa độ tay phải: `X` Tây -> Đông (`-62..+62`), `Z` Bắc -> Nam (`-62..+62`):
+
+- **5 Trục đường**: `Đại Cồ Việt` (`NORTH`), `Giải Phóng` (`WEST`), `Trần Đại Nghĩa` (`EAST`), `Tạ Quang Bửu` (`INTERNAL_SOUTH`), `Lê Thanh Nghị` (`SOUTH`).
+- **3 Cổng & 3 Cảnh quan**: `Cổng Parabol` (`[-50, -34]` lùi ~20m), `Cổng Chính Số 1` (`[-12, -53]`), `Cổng Trần Đại Nghĩa` (`[53, -8]`), `Quảng trường C1` (`[-16, -34]`, đặt `y <= 0.02` bên dưới bệ tòa `C1` để tránh Z-fighting), `Hồ Tiền` (`[-10, -8]`), `Sân vận động Bách Khoa` (`[-8, 40]`).
+- **14 Tòa nhà**: **4 tòa kích hoạt (`powerLinkEnabled: true`)** (`D9`, `TQB`, `D4`, `TC`) + **10 tòa ngữ cảnh (`powerLinkEnabled: false`)** (`C1`, `C2`, `C7` hình chữ E 9 tầng, `D3`, `D3-5`, `D5`, `D6`, `D8` 11 tầng, `D7`, `B1` 10 tầng SoICT) — nhấn vào tòa ngữ cảnh hiển thị thông tin kiến trúc đã bản địa hóa kèm nút nhảy 1 chạm tới tòa nhà hoạt động gần nhất (`C7 -> D9` tự xóa `searchQuery` để lọc lại danh sách phòng chuẩn xác).
+
+### 4.3 Bản vẽ Kiến trúc 2D + 3D HUST Thực tế & Dự phòng WebGL về `'2d'`
+
+- **Bộ chuyển Đôi `'2d'` / `'3d'` (`OutletMapWorkspace.tsx` -> `SpatialStage.tsx`)**: `OutletMapWorkspace.tsx` (`SPATIAL_VIEW_MODE_STORAGE_KEY`) lưu tùy chọn `'powerlink.spatial.viewMode'` vào `localStorage` (mặc định `'3d'`, chỉ ghi khi người dùng chủ động chuyển) rồi truyền `viewMode` / `onViewModeChange` xuống `SpatialStage.tsx`.
+- **Bản vẽ Kiến trúc 2D (`CampusBlueprint2D`, `BuildingBlueprint2D`, `RoomBlueprint2D`)**: Phát triển từ bản thiết kế nguyên mẫu Phase 1 (commit `0fe2f51`, đã thay thế bởi `frontend/index.html` + `frontend/src/features/spatial/`) — sơ đồ khuôn viên `800x800` kèm la bàn, 5 trục đường, 3 cổng và 14 tòa nhà; mặt cắt tầng tòa nhà phân biệt tầng quầy pin (`T1`/`T3`/`T4`) với tầng phòng học; và mặt bằng phòng với `wall-top` (bục giảng/khu thủ thư + cửa), `wall-left` (nguồn hành lang), `wall-right` (cửa sổ), lưới bàn gắn `.pl-plug-strip` và chú giải 4 kênh `FB No.7`.
+- **3D HUST Thực tế (`CampusScene3D`, `BuildingCutaway3D`, `RoomBlueprint3D`)**: Không dùng `<gridHelper>`; dựng cây xanh, vỉa hè, đường phố 5 trục có biển tên, mặt đứng nhiều vật liệu có cửa sổ/mái và nội thất chi tiết cho 4 `roomProfile` (`LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
+- **Tải lười & Phục hồi WebGL**: `@react-three/fiber@9.8.2` + `three@0.187.0` tải lười qua `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups`. Khi thiếu WebGL, gặp `ErrorBoundary` hoặc `webglcontextlost` (`event.preventDefault()`), hệ thống chuyển thẳng sang chế độ **`'2d'`** kèm banner `.pl-spatial-notice` và nút `Retry 3D`. Chủ động `.dispose()` toàn bộ geometry, material và renderer khi unmount (tương thích React 19 `StrictMode`).
+
+### 4.4 Luồng Component Frontend, Drill-Down 2D/3D & Dự phòng WebGL 4 Lớp
+
+```mermaid
+flowchart TD
+  AppRoot["Gốc Ứng dụng - MotionConfig + LazyMotion + RouterContext"] --> Guard["RoleGuard + AuthContext /api/v1/auth/me"]
+  Guard --> Stage["SpatialStage - localStorage viewMode mặc định 3d"]
+  Stage --> Probe["Lớp 1: probeWebGLSupport()"]
+  Probe -->|"Thiếu WebGL"| Blueprint2D["Dự phòng Bản vẽ 2D - Campus / Tòa nhà / Phòng"]
+  Probe -->|"Hỗ trợ"| ErrBound["Lớp 2: ErrorBoundary"]
+  ErrBound -->|"Lỗi Render"| Blueprint2D
+  ErrBound -->|"OK"| Lazy3D["Lớp 3: React.lazy + Suspense SpatialCanvas3D"]
+  Lazy3D --> Watchdog["Lớp 4: Watchdog 4000ms & webglcontextlost"]
+  Watchdog -->|"Mất Context / Timeout"| Blueprint2D
+  Watchdog -->|"Sẵn sàng"| L1["Cấp 1: CampusScene3D - 14 Tòa nhà & 5 Trục đường"]
+  L1 -->|"Chọn D9/TC/D4/TQB"| L2["Cấp 2: BuildingCutaway3D - Tầng & Quầy Pin"]
+  L1 -->|"Chọn Tòa Ngữ cảnh C1..B1"| Jump["Thẻ Kiến trúc + Nhảy 1 Chạm"]
+  L2 -->|"Chọn Phòng"| L3["Cấp 3: RoomBlueprint3D - Bàn & Ổ cắm"]
+  Blueprint2D -->|"Retry 3D"| Probe
+```
+
+---
+
+## 5. Chuyển động Choreography (`motion@14.14.0`)
+
+- Bọc gốc ứng dụng bằng `<MotionConfig reducedMotion="user">` và `<LazyMotion features={domAnimation}>` (dùng component `m` chỉ `~5 KB` thay vì `~43 KB` trọn gói).
+- Chỉ animate các thuộc tính chạy trên GPU compositor (`transform`, `opacity`, `stroke-dashoffset` gọn nhẹ), hướng tới `60fps` và `CLS <= 0.05`. Tuyệt đối không animate `width`, `height`, `top`, `left`, `margin` hay `padding`.
+- Tôn trọng `useReducedMotion()` bên trong cảnh R3F bằng cách dừng chuyển động `useFrame` khi người dùng bật chế độ giảm chuyển động.
+
+### 5.1 Máy Trạng thái Splash Động học 3 Pha (`2.7s-3.02s`), Robot 3D Chỉ cho Phiên Đăng nhập & Popup Gọn
+
+```mermaid
+stateDiagram-v2
+  [*] --> SplashGate: "Kiểm tra sessionStorage hust_power.intro_splash.seen"
+  SplashGate --> SplashActive: "Chưa xem & không mở PasswordSetupModal"
+  SplashGate --> RouteGate: "Đã xem hoặc bị tắt"
+  SplashActive --> SplashExit: "2700ms hiệu ứng động hoặc bấm Bỏ qua / Escape"
+  SplashExit --> RouteGate: "Thoát mượt 320ms hoặc 160ms khi bỏ qua"
+  RouteGate --> NoAiWidget: "Chưa đăng nhập hoặc /login /forgot-password /403 /404"
+  RouteGate --> AuthWorkspace: "Đã đăng nhập + /map /lending /staff /admin"
+  state AuthWorkspace {
+    [*] --> RobotLauncher
+    RobotLauncher --> Robot3D: "Lazy AiRobotCanvas3D điêu khắc OK <= 4000ms"
+    RobotLauncher --> Robot2D: "Thiếu WebGL / mất context -> AiRobotSvg2D"
+    Robot3D --> FloatingPopup: "Bấm AiRobotTrigger (popup z-55 góc dưới-phải)"
+    Robot2D --> FloatingPopup: "Bấm AiRobotTrigger (popup z-55 góc dưới-phải)"
+    FloatingPopup --> HistoryPopover: "Bấm icon pl-clock trên header"
+    HistoryPopover --> FloatingPopup: "Chọn hội thoại cũ hoặc tạo mới"
+    FloatingPopup --> SSEStream: "POST /api/v1/ai/chat + Thẻ hành động"
+    SSEStream --> FloatingPopup: "Xong luồng / xác nhận hành động"
+    FloatingPopup --> RobotLauncher: "Nút Đóng / Escape / Bấm ra ngoài"
+  }
+```
+
+---
+
+## 6. Kiểu chữ Tự lưu trữ (`assetsInlineLimit: 0`) & Đa ngôn ngữ (`vi` / `en` / `ja`)
+
+- **`vite.config.ts` `build.assetsInlineLimit: 0`**: Ép Vite xuất toàn bộ `182` tệp `.woff2` tĩnh cho `@fontsource/be-vietnam-pro@5.3.0`, `@fontsource/inter@5.3.0`, `@fontsource/jetbrains-mono@5.3.0` và `@fontsource-variable/noto-sans-jp@5.3.0` dưới `/assets/` (0 `data:font/` URI), đạt `0` lỗi console `CSP font-src 'self'` và không cần thẻ Google Fonts CDN.
+- Ràng buộc schema TypeScript `TranslationDictionary` chặt chẽ cho `src/i18n/{index.tsx,vi.ts,en.ts,ja.ts}` (`vi` làm mặc định với đầy đủ dấu tiếng Việt, bản địa hóa đầy đủ chuỗi kiến trúc tòa nhà, tách ngưỡng khẩn cấp Hold `< 60 giây` so với Loan `<= 10 phút`, sửa nhãn `"sau"` / `"Làm mới"` và định dạng ngày giờ thân thiện), đồng bộ `<html lang>`, căn chỉnh `tabular-nums` và dịch mã lỗi `ProblemDetail.code`.
+
+---
+
+## 7. Kiến trúc Responsive 4 Nhóm Thiết bị (`1920x1080` & Tối ưu `375x812`)
+
+| Nhóm thiết bị | Kích thước Viewport | Quy chuẩn Bố cục |
+| --- | --- | --- |
+| **Mobile** | `375x812` (`375–430px`) | Header 1 dòng gọn (`<= 56px`), thanh ghim `PinnedActiveBar` gọn `44px` kèm nút **"Rời chỗ"**, thanh điều hướng `MobileBottomNav` gọn `<= 54px`, bộ lọc thu gọn, ngăn kéo bottom-sheet, vùng chạm `>= 44x44px`, `scrollWidth <= innerWidth`. |
+| **Tablet** | `768–1023px` | Bố cục chia 2 khung giữ sân khấu kép 2D/3D làm trung tâm đi kèm thanh lọc thu gọn và bảng chi tiết trượt ngang. |
+| **Laptop** | `1024–1439px` (`720–768px` chiều cao) | Thanh tiêu đề gọn (`52–56px`), dải bộ lọc 1 hàng và sân khấu cao `clamp(380px, 50vh, 450px)` giữ bản đồ và thao tác chính **100% phía trên nếp gấp**. |
+| **External Desktop** | `1440–1920px+` | Không gian chỉ huy 3 khung giới hạn `--pl-max-workspace: 1840px` (`300px / 1fr / 360px` từ `1440px`, mở rộng thành **`320px / 1fr / 380px`** từ `1720px` phục vụ `1920x1080`) với sân khấu cao `clamp(480px, 62vh, 720px)` + bảng chi tiết & chú giải 4 kênh bên phải. |
+
+---
+
+## 8. Cổng Chất lượng Mã nguồn, Lint & Kiểm thử Frontend (`[EXISTS]`)
+
+- **Lint & Kiểm tra kiểu 0 Cảnh báo**: `npm run lint` (`eslint@9.39.5` `--max-warnings=0`), `npx tsc --noEmit` (`typescript@6.0.3`, `strict: true`, `moduleResolution: "bundler"`), `npm run svgo:check` (xác thực SVGO Tier 1 & Tier 2 với `svgo@4.1.0`), `npm run build` (`vite@8.4.0`).
+- **Bộ Kiểm thử Vitest**: `35` tệp kiểm thử, **`253` test Vitest** đạt 100% (`node:26.13.1`, bao phủ `antiCaroGuard`, Router, `BrandIntroSplash` động học, `AiRobotTrigger` chỉ cho phiên đăng nhập + `AiRobotCanvas3D` + popup `AiAssistantDrawer` gọn, nút đáp ứng Icon-Only/Icon+Text, JWT/Đăng ký nhanh/Google/PasswordSetup/Quên mật khẩu, biểu đồ SVG thuần `AdminAiPage`, Header Dropdown/Switch/Menu tài khoản, Admin modal & RBAC, `HustPowerLogo` + `GoogleBrandMark` 4 màu, Dual 2D/3D, StrictMode disposal, WebGL fallback, Lending và i18n).
+
+---
+
+**Tài liệu liên quan**: [Quyết định Công nghệ](../TECH_STACK_DECISIONS.md) | [Định hướng Thiết kế](../DESIGN_DIRECTION.md) | [Nguồn Nghiên cứu Round 3](../research/ROUND3_SOURCES.md)

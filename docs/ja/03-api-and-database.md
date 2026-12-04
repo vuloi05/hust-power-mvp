@@ -1,0 +1,584 @@
+# 03 — API仕様書およびデータベーススキーマ（`docs/ja/03-api-and-database.md`）
+
+**ナビゲーション**: [README](../../README.md) | [01. 製品仕様書](01-product-specification.md) | [02. アーキテクチャ・バックエンド](02-architecture-and-backend.md) | **03. API・データベース設計** | [04. フロントエンド3D・UI設計](04-frontend-3d-and-design.md) | [05. Dockerデモ手順書](05-docker-demo-runbook.md) | [English Baseline](../en/03-api-and-database.md)
+
+---
+
+## 1. API共通規約・標準ヘッダと RFC 9457 エラー仕様
+
+- **ベースパス**: `/api/v1`（後方互換性とDockerヘルスチェックのため Round 1 `[EXISTS]` の `GET /api/health` と `GET /actuator/health` を維持）。
+- **Content-Type**: 正常応答は `application/json`、すべてのエラー応答は `application/problem+json`（RFC 9457 `ProblemDetail`）。
+- **標準HTTPヘッダ**:
+  - `Accept-Language: vi | en | ja`（`ProblemDetail.detail` の言語ヒント用。機械可読 `code` フィールドは常に不変）。
+  - 学生認証・`X-Student-Code`: `/api/v1/student/**`（およびエイリアス `/api/v1/desks/**`・`/api/v1/holds/**`・`/api/v1/loans/**`・`/api/v1/students/**`）は RFC 7519 HS256 JWT（`HUST_POWER_SESSION` `HttpOnly` Cookie または `Authorization: Bearer`）による `ROLE_STUDENT` / `ROLE_ADMIN` 認証が必須です（未認証時は `401 Unauthorized` / `UNAUTHORIZED_STAFF`、`ROLE_STAFF` は `403 Forbidden`）。`STUDENT` は認証済み `studentCode` を使用し、`ADMIN` で `X-Student-Code` 未指定時は `ADMIN_PROXY` へフォールバックします（`^(20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$` に違反する不正な `X-Student-Code` を渡した場合は **HTTP `400 Bad Request`** / `code: "VALIDATION_ERROR"` と `violations` を返却）。
+  - `HUST_POWER_SESSION` / `HUST_POWER_REFRESH` Cookie & `Authorization: Bearer`: `/api/v1/staff/**` は `ROLE_STAFF` または `ROLE_ADMIN` の `HUST_POWER_SESSION` `HttpOnly` Cookie もしくは `Authorization: Bearer <jwt>` を受け付けます（`hasAnyRole("STAFF", "ADMIN")`；未認証・無効トークンは `401 Unauthorized`、`ROLE_STUDENT` 等の権限不足は `403 Forbidden`）。`HUST_POWER_REFRESH`（`Path=/api/v1/auth`）は `/api/v1/auth/refresh` 用の7日間リフレッシュJWTを保持します。
+  - CORS（`SecurityConfig`）: `/api/**` は `HUST_POWER_CORS_ALLOWED_ORIGINS` で指定されたオリジンのみを許可します（`allowCredentials: true`、`ETag`・`Retry-After`・`X-RateLimit-Remaining` を公開）。
+  - `ETag` / `If-None-Match`: GET `/api/v1/**` 参照ルートにて `ShallowEtagHeaderFilter` により付与（変更なし時は `304 Not Modified`）。
+  - `X-RateLimit-Remaining` & `Retry-After`: Bucket4j トークンバケット制限時に付与（超過時は `429 Too Many Requests`）。
+
+### RFC 9457 `ProblemDetail` スキーマ（`[TARGET]`）
+
+- **バリデーションエラー（`400 Bad Request`、`jakarta.validation`）**: `@Valid` DTO、クエリパラメータ、またはヘッダの制約違反（例：不正な `X-Student-Code`、必須項目の欠落、無効な `extendMinutes`、範囲外の数値など）により発生し、`code: "VALIDATION_ERROR"` と任意の `violations` 配列を返します：
+
+```json
+{
+  "type": "https://powerlink.hust.edu.vn/problems/validation-error",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "One or more request fields or headers failed validation.",
+  "instance": "/api/v1/loans/12/extend",
+  "code": "VALIDATION_ERROR",
+  "timestamp": "2026-12-01T08:15:00Z",
+  "violations": [
+    { "field": "extendMinutes", "message": "must be 30 or 60" }
+  ]
+}
+```
+
+- **ドメイン競合（`409 Conflict`、`suggestedAlternatives` 付き）**:
+
+```json
+{
+  "type": "https://powerlink.hust.edu.vn/problems/out-of-stock",
+  "title": "Counter out of 100W power banks",
+  "status": 409,
+  "detail": "Counter TQB-T4 currently has 0 available 100W power banks.",
+  "instance": "/api/v1/holds",
+  "code": "OUT_OF_STOCK",
+  "timestamp": "2026-12-01T08:15:00Z",
+  "suggestedAlternatives": [
+    {
+      "counterId": 4,
+      "counterCode": "TQB-T3",
+      "buildingCode": "TQB",
+      "floorNumber": 3,
+      "availableBatteries": 7,
+      "availableExtensionCords": 4
+    }
+  ]
+}
+```
+
+**HTTPステータスマッピングと不変の機械可読 `code` 値**:
+
+- **`400 Bad Request`**: `VALIDATION_ERROR`（`@Valid` DTO、パラメータ、および `X-Student-Code` ヘッダ制約違反時の `violations` 配列付き）、`INVALID_RESET_CODE`（無効・期限切れ・または5回失敗でロックされたパスワード再設定コード）。
+- **`401 Unauthorized`**: `INVALID_CREDENTIALS`（ユーザー名／パスワード誤り、または無効化済みアカウント）、`UNAUTHORIZED_STAFF`（セッションCookieまたはBearerトークンの欠落・期限切れ・失効）。
+- **`403 Forbidden`**: `FORBIDDEN_STUDENT_SCOPE`（IDORによる学生スコープ不一致、またはロール権限不足：`STUDENT` による `/api/v1/staff/**`・`/api/v1/admin/**` アクセス、`STAFF` による `/api/v1/admin/**` アクセス等）。
+- **`404 Not Found`**: `RESOURCE_NOT_FOUND`（存在しない座席・教室・仮予約・貸出・ユーザー・報告・カウンターID）。
+- **`409 Conflict`**: `OUT_OF_STOCK`、`NO_FREE_PORTS`、`ACTIVE_LIMIT_REACHED`、`HOLD_EXPIRED`、`DUPLICATE_USER`、`INVALID_STATE_TRANSITION`（最終管理者保護・自己無効化防止を含む）。
+- **`429 Too Many Requests`**: `RATE_LIMIT_EXCEEDED`（`Retry-After` および `X-RateLimit-Remaining` ヘッダを含む）。
+- **`503 Service Unavailable`**: データベースまたはレディネスプローブの障害（`GET /api/health`、`GET /actuator/health`）、あるいは `/api/v1/auth/forgot-password` でのSMTP送信失敗時の `MAIL_DELIVERY_FAILED`。
+
+---
+
+## 2. 認証およびヘルスチェック・エンドポイント
+
+### 2.1 ヘルスチェック（`[EXISTS]` Round 1）
+
+- **`GET /api/health`** -> `200 OK` | `503 Service Unavailable`（インフラ互換性のため `"service": "powerlink-backend"` は不変）：
+
+  ```json
+  {
+    "status": "UP",
+    "service": "powerlink-backend",
+    "database": { "status": "UP", "engine": "PostgreSQL", "version": "18.7" },
+    "timestamp": "2026-12-01T08:00:00Z"
+  }
+  ```
+
+- **`GET /actuator/health`** -> Spring Boot Actuator ヘルスプローブ（`show-details: never`、`show-components: always`）。
+
+### 2.2 統合JWT認証・クイック登録・Googleログイン・パスワード再設定・更新・互換エンドポイント（`Round 3`–`Round 5`）
+
+セッションを発行するすべての認証応答は `AuthResponse`（10フィールドの `AuthUserView` を含む `{ token, expiresAt, user }`）および `Cache-Control: no-store` を返し、`HUST_POWER_SESSION`（`Path=/`、標準TTL `15m`）+ `HUST_POWER_REFRESH`（`Path=/api/v1/auth`、標準TTL `7d`、`SameSite`/`Secure` は `HUST_POWER_COOKIE_*` で制御）の `HttpOnly` Cookieを設定します：
+
+- **`POST /api/v1/auth/login`**:
+  - リクエスト: `{ "username": "20235768", "password": "<demo-or-user-password>" }`（`@NotBlank`）
+  - レスポンス（`200 OK`）:
+
+    ```json
+    {
+      "token": "<rfc7519_hs256_jwt>",
+      "expiresAt": "2026-12-02T16:15:00Z",
+      "user": {
+        "id": 2,
+        "username": "20235768",
+        "role": "ROLE_STUDENT",
+        "displayName": "Nguyen Minh Anh",
+        "studentCode": "20235768",
+        "email": "anh.nm235768@sis.hust.edu.vn",
+        "counterId": null,
+        "counterCode": null,
+        "authProvider": "LOCAL",
+        "mustSetPassword": false
+      }
+    }
+    ```
+
+  - エラー応答: `400 VALIDATION_ERROR`、`401 INVALID_CREDENTIALS`、`429 RATE_LIMIT_EXCEEDED`。
+- **`POST /api/v1/auth/register`**:
+  - リクエスト: `{ "username?": "<3..64>", "studentCode?": "<StudentCode>", "displayName": "<2..120>", "email?": "<Email>", "password": "<8..100>" }`。
+  - `ROLE_STUDENT` アカウントを作成し（`BCrypt`、NULバイト拒否、重複時 `409 DUPLICATE_USER`）、即座に `201 Created` で `AuthResponse` とCookieを返します。
+- **`GET /api/v1/auth/providers`**:
+  - `200 OK` `{ "googleEnabled": true, "googleMode": "oauth2 | sandbox | disabled", "registrationEnabled": true, "demoQuickLoginEnabled": true }`（`Cache-Control: no-store`）を返します。
+- **`GET /api/v1/auth/google/authorize` & `GET /api/v1/auth/google/callback`**:
+  - `/authorize` は署名付き `HUST_POWER_OAUTH_STATE` Cookie（`Path=/api/v1/auth/google`、`300s`）を発行し、Google OAuth2 同意画面へ `302` リダイレクトします（`oauth2` 設定時）。
+  - `/callback` は `state` 検証後に `code` を交換し、Google RS256 ID Token JWKS 署名を検証して `HUST_POWER_SESSION` + `HUST_POWER_REFRESH` を設定し、`/login?oauth=success&mustSetPassword=<bool>`（失敗時は `/login?oauth=error&reason=oauth_failed`）へ `302` リダイレクトします。
+- **`POST /api/v1/auth/google`**:
+  - リクエスト: `{ "idToken?": "<google_jwt>", "sandboxEmail?": "...", "sandboxName?": "...", "sandboxSub?": "..." }`。
+  - `idToken` 指定時は RS256 JWKS で検証し、Sandbox フィールドは `HUST_POWER_GOOGLE_MODE=sandbox` かつ `prod` 以外の場合のみ受理します。初回Googleユーザーには自動生成された `studentCode`（`G_<10_hex>`）・`authProvider: "GOOGLE"`・`mustSetPassword: true` が付与されます（`200 AuthResponse`）。
+- **`POST /api/v1/auth/setup-password`**（認証必須）:
+  - リクエスト: `{ "newPassword": "<8..100>" }`。BCryptパスワードを保存し、`mustSetPassword=false`・`GOOGLE -> LOCAL_AND_GOOGLE` へ更新、さらに `token_version` 増加と旧リフレッシュトークン失効のうえでローテーション済み `200 AuthResponse` とCookieを返します。
+- **`POST /api/v1/auth/forgot-password`**（公開、`Cache-Control: no-store`、`BucketGroup.PASSWORD_RESET` IP単位 `15`/60s）:
+  - リクエスト: `{ "identifier": "<username | studentCode | email>" }`（`@NotBlank @Size(max = 254)`、NULバイト拒否）。
+  - アカウント列挙防止のため常に `200 OK` `{ "accepted": true, "expiresInMinutes": 15, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewCode": "<8文字コードまたはnull>", "message": "..." }` を返します。`prod` や `smtp`/`disabled`、または未登録/無効アカウントでは `sandboxPreviewCode` は常に `null` です。エラー：`400 VALIDATION_ERROR`、`429 RATE_LIMIT_EXCEEDED`、`503 MAIL_DELIVERY_FAILED`（SMTP失敗時は発行済みコードを失効）。
+- **`POST /api/v1/auth/reset-password`**（公開、`Cache-Control: no-store`、`BucketGroup.PASSWORD_RESET` IP単位 `15`/60s）:
+  - リクエスト: `{ "identifier": "<最大254>", "code": "<6..128>", "newPassword": "<8..100、前後空白をトリムしない>" }`。
+  - `REQUIRES_NEW` 内でSHA-256ハッシュを定数時間比較（`5` 回失敗でロックし `400 INVALID_RESET_CODE`）。成功時は `BCrypt` 更新・`mustSetPassword=false`・`GOOGLE -> LOCAL_AND_GOOGLE`・`token_version` 加算・`user_refresh_tokens` およびキャッシュトークンの全失効を実行し、`200 OK` `{ "reset": true, "message": "..." }` を返します。
+- **`POST /api/v1/auth/refresh`**:
+  - `HUST_POWER_REFRESH` Cookie（または `{ "refreshToken": "..." }`）を読み取り、`user_refresh_tokens` 内でローテーション（リプレイ検知時は `family_id` 全体を失効し `401`）を実行して新しい `200 AuthResponse` とCookieを返します。
+- **`POST /api/v1/auth/logout`**:
+  - リフレッシュファミリー失効、`app_users.token_version` 増加、Caffeineでのアクセス `jti` 無効化を実行し、`HUST_POWER_SESSION` と `HUST_POWER_REFRESH`（`Max-Age=0`）を削除して `204 No Content`（`Cache-Control: no-store`）を返します。
+- **`GET /api/v1/auth/me`**:
+  - JWT Cookieまたは `Authorization: Bearer <jwt>` をライブDBの `app_users`（`enabled`・`role`・`token_version`）と照合し、`200 OK` `{ "user": AuthUserView }`（`Cache-Control: no-store`）または `401` を返します。
+- **後方互換エンドポイント**:
+  - `POST /api/v1/auth/student-session`（`{ "studentCode": "20225678" }` -> `200 { token, studentCode, expiresAt }`、スタッフ／無効化アカウントは `403` で拒否）。
+  - `POST /api/v1/auth/staff-login`（`{ "username": "staff_d9", "password": "<env-or-demo-password>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`）。
+
+### 2.3 認証・JWT回転・Google OAuth2・パスワード再設定シーケンス
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor User as "ブラウザ利用者"
+  participant Auth as "AuthController / PasswordResetController"
+  participant OAuth as "GoogleOAuthService / JdkSmtpMailSender"
+  participant DB as "PostgreSQL 18.7"
+  User->>Auth: "POST /api/v1/auth/login または /register"
+  Auth->>DB: "BCrypt検証および user_refresh_tokens 作成"
+  Auth-->>User: "200/201 AuthResponse + HttpOnly SESSION & REFRESH"
+  User->>Auth: "GET /api/v1/auth/google/authorize -> /callback"
+  Auth->>OAuth: "OAUTH_STATE Cookie および Google RS256 JWKS 検証"
+  OAuth->>DB: "GOOGLEユーザー作成・紐付け (新規時は must_set_password=true)"
+  Auth-->>User: "302 /login?oauth=success -> PasswordSetupModal"
+  User->>Auth: "POST /api/v1/auth/refresh (HUST_POWER_REFRESH)"
+  Auth->>DB: "SELECT FOR UPDATE user_refresh_tokens (REQUIRES_NEW)"
+  alt "再利用検知 (revoked_at != null)"
+    Auth->>DB: "family_id 全体を失効し 401 返却"
+  else "有効トークン"
+    Auth-->>User: "200 新Access 15m + Refresh 7d 発行"
+  end
+  User->>Auth: "POST /api/v1/auth/forgot-password -> /reset-password"
+  Auth->>DB: "SHA-256 8文字コード保存 (TTL 15m, max_attempts=5)"
+  Auth->>OAuth: "SMTP STARTTLS/TLS 送信または sandboxPreviewCode"
+  Auth->>DB: "token_version 加算・全リフレッシュトークン失効"
+```
+
+---
+
+## 3. シフト判定エンドポイント（`[TARGET]` `M2`）
+
+### `GET /api/v1/shifts/current`
+
+注入された `Clock`（`Asia/Ho_Chi_Minh`）から現在のHUSTシフトを判定し、選択可能な5つの標準シフト（`CA_1`・`CA_2`・`CA_3`・`CA_4`・`SELF_STUDY`）を返します。
+
+- **アクティブなシフト中の例（例：ICT `08:00`）**:
+
+  ```json
+  {
+    "currentShift": {
+      "id": 1,
+      "code": "CA_1",
+      "nameVi": "Ca 1 (Tiết 1–3)",
+      "nameEn": "Shift 1 (Periods 1–3)",
+      "nameJa": "1限シフト（1〜3時限）",
+      "startTime": "06:45",
+      "endTime": "09:15",
+      "active": true,
+      "nextShiftCode": "CA_2"
+    },
+    "allShifts": [
+      { "id": 1, "code": "CA_1", "nameVi": "Ca 1 (Tiết 1–3)", "nameEn": "Shift 1 (Periods 1–3)", "nameJa": "1限シフト（1〜3時限）", "startTime": "06:45", "endTime": "09:15", "active": true },
+      { "id": 2, "code": "CA_2", "nameVi": "Ca 2 (Tiết 4–6)", "nameEn": "Shift 2 (Periods 4–6)", "nameJa": "2限シフト（4〜6時限）", "startTime": "09:20", "endTime": "11:50", "active": false },
+      { "id": 3, "code": "CA_3", "nameVi": "Ca 3 (Tiết 7–9)", "nameEn": "Shift 3 (Periods 7–9)", "nameJa": "3限シフト（7〜9時限）", "startTime": "12:30", "endTime": "15:00", "active": false },
+      { "id": 4, "code": "CA_4", "nameVi": "Ca 4 (Tiết 10–12)", "nameEn": "Shift 4 (Periods 10–12)", "nameJa": "4限シフト（10〜12時限）", "startTime": "15:05", "endTime": "17:35", "active": false },
+      { "id": 5, "code": "SELF_STUDY", "nameVi": "Giờ tự học", "nameEn": "Self-Study Window", "nameJa": "自習時間帯", "startTime": "17:45", "endTime": "21:30", "active": false }
+    ]
+  }
+  ```
+
+- **`BETWEEN_SHIFTS` 中の例（例：`09:17` 休み時間や `22:00` 夜間）**:
+  `currentShift.id` には安定した合成ID（`0`）を返し、`startTime`/`endTime` は現在の切替時間帯、`active` は `false`、`nextShiftCode` は次期シフトを示し、`allShifts` は選択可能な5シフトを保持します：
+
+  ```json
+  {
+    "currentShift": {
+      "id": 0,
+      "code": "BETWEEN_SHIFTS",
+      "nameVi": "Chuyển tiếp giữa ca",
+      "nameEn": "Transition Between Shifts",
+      "nameJa": "シフト切替中",
+      "startTime": "21:30",
+      "endTime": "06:45",
+      "active": false,
+      "nextShiftCode": "CA_1"
+    },
+    "allShifts": [ "...5 selectable shifts (CA_1, CA_2, CA_3, CA_4, SELF_STUDY)..." ]
+  }
+  ```
+
+---
+
+## 4. キャンパストポロジ・コンセントマップAPI（`[TARGET]` `M2`）
+
+### 4.1 `GET /api/v1/topology/buildings` -> `200 BuildingSummary[]`
+
+全 **14棟のHUST建物**（`powerLinkEnabled: true` の `D9`・`TC`・`D4`・`TQB`、および `powerLinkEnabled: false` の `C1`・`C2`・`C7`・`D3`・`D3-5`・`D5`・`D6`・`D7`・`D8`・`B1`）を返却します：
+
+```json
+[
+  {
+    "code": "D9",
+    "nameVi": "Giảng đường D9",
+    "nameEn": "Lecture Hall D9",
+    "nameJa": "D9講義棟",
+    "zone": "SOUTHEAST_LECTURE",
+    "powerLinkEnabled": true,
+    "floors": 5,
+    "mapX": 18.0,
+    "mapZ": 10.0,
+    "footprintW": 16.0,
+    "footprintD": 7.5,
+    "height": 5.0,
+    "silhouetteType": "LECTURE_SLAB_HIGHLIGHT",
+    "architecturalCues": "5-story lecture slab paired behind TQB with D7",
+    "architecturalCueKeys": ["d9_south_slab", "d9_t1_counter"],
+    "totalDesks": 88,
+    "availablePortsCount": 34,
+    "nearbyCountersCount": 1
+  }
+]
+```
+
+### 4.2 `GET /api/v1/rooms`
+
+クエリパラメータ：`buildingCode`、`shiftCode`、`onlyAvailable`、`minFreePorts`（`>= 1`）、`outletType`（`TWO_PIN` | `THREE_PIN` | `USB_C`）、`query`（教室コード検索）。不正なフィルタ値（例：`minFreePorts < 1` や未知の `outletType`）を指定した場合は `400 Bad Request`（`VALIDATION_ERROR`、`violations` 付き）を返します。各 `RoomSummary` には `totalDesks`、`availableDesks`（`availableDesksCount`）、`freePorts`、`totalPorts`、`outletTypes` が含まれます。
+
+- **`BETWEEN_SHIFTS` 時の自動フォールバック**: `BETWEEN_SHIFTS` 時間帯に `shiftCode` が省略された場合、バックエンドは `nextShiftCode`（夜間は `CA_1`、`09:15–09:20` は `CA_2` 等）の空き状況を解決して返し、夜間デモでも空データを防ぐため `resolvedShiftCode` および `previewNextShift: true` を付与します。
+- **HUST教室コード正規化**: バリエーション表記（`D3,5-201` <-> `D3-5-201`、`C7-E301`、`B1-301a`、`TQB-P301` -> `TQB-301`）を正規化します。周辺棟の教室（`D3,5-201`、`C7-E301`、`B1-301a`）を検索した場合は、曖昧な404ではなく `contextualGuidance`（`requestedQuery`、`normalizedCode`、`landmarkBuildingCode`、`landmarkNameVi/En/Ja`、`nearestActiveBuildingCode`、`guidanceVi/En/Ja`、`distanceMeters`、`walkMinutes`）および最寄りのHust Power対応棟の `rooms` 一覧を返します。
+
+### 4.3 `GET /api/v1/rooms/{roomCode}/map?shiftCode=` -> `200 RoomMapDetail` | `400 Bad Request` | `404 Not Found`
+
+返却フィールド：
+
+- `room`: `{ code, nameVi, nameEn, nameJa, buildingCode, floorNumber, roomProfile, capacitySeats, layoutWidth, layoutHeight, noiseLevel, hasNearWindow }`
+  （`roomProfile`: `LECTURE_TIERED` | `CLASSROOM_COMPACT` | `LIBRARY_STUDY` | `LIBRARY_GROUP`）
+- `desks`: `DeskNode[]`（`id`、`deskCode`、`gridX`、`gridY`、`elevationLevel`、`zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`、`hasOutlet`、`status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`、`totalPorts`、`freePorts`、`outletTypes`、`extensionCordRecommended`、`activeHolderMasked`、`lastVerifiedAt`、`ports`: `OutletPort[]`）
+- `nearbyAvailableRooms`: `RoomSummary[]`（同階または同棟内の空き電源あり教室）。
+
+### 4.4 学生向け座席アクション・利用中セッション（`STUDENT` または `ADMIN`、IDOR保護）
+
+正規の `/api/v1/student/**` ルートおよび互換エイリアス `/api/v1/desks/**`・`/api/v1/students/**` はいずれも `ROLE_STUDENT` または `ROLE_ADMIN` を必須とし（未認証 `401`、`ROLE_STAFF` またはIDOR不一致 `403`）、`@Valid` ペイロード検証（`400 VALIDATION_ERROR`）とレート制限（`429 RATE_LIMIT_EXCEEDED`）を実施します：
+
+- **`POST /api/v1/student/desks/{deskId}/check-in`**（エイリアス `/api/v1/desks/{deskId}/check-in`）-> `201 DeskSessionResponse`（`sessionId`、`deskId`、`deskCode`、`roomCode`、`status: "ACTIVE"`、`checkedInAt`、`autoResetAt`、`endedAt: null`）| `409 Conflict`（`NO_FREE_PORTS` または `ACTIVE_LIMIT_REACHED`）。
+- **`POST /api/v1/student/desks/{deskId}/leave`**（エイリアス `/api/v1/desks/{deskId}/leave`）-> `200 DeskSessionResponse`（`status: "LEFT"`、`endedAt` タイムスタンプ付き、1タップ **「Rời chỗ」**（離席する）でポートをアトミックに解放）。
+- **`POST /api/v1/student/desks/{deskId}/report`**（エイリアス `/api/v1/desks/{deskId}/report`）-> `200 DeskNode`（現場報告により `lastVerifiedAt` を更新し `desk_reports` へ `'OPEN'` レコードを登録。コンセント無し座席では `status: "NO_OUTLET"`・`freePorts: 0`・`hasOutlet: false` を維持）。
+- **`GET /api/v1/student/active-desk`**（および `GET /api/v1/students/{studentCode}/active-desk`）-> `200 DeskSessionResponse` | `204 No Content`。
+  **IDOR検証**: `{studentCode}` が認証済み呼び出し元の主体と一致しない場合は `403 Forbidden`（`FORBIDDEN_STUDENT_SCOPE`）を返します。
+
+---
+
+## 5. 100Wモバイルバッテリー・延長コード貸出API（`[TARGET]` `M2`）
+
+### 5.1 公開カウンター在庫参照
+
+- **`GET /api/v1/counters?buildingCode=`** -> `200 CounterSummary[]`:
+  `id`、`code`（`D9-T1`・`TC-T1`・`D4-T1`・`TQB-T3`・`TQB-T4`）、`buildingCode`、`floorNumber`、`locationNoteVi`、`locationNoteEn`、`locationNoteJa`、`availableBatteries`、`totalBatteries`、`availableExtensionCords`、`totalExtensionCords`、`spec`（`{ wattage: 100, ports: "2x USB-C PD + 1x USB-A", cablesIncluded, roundPinAdapterAvailable, gaming180wAdvisory }`）、および `availableBatteries == 0` の場合に自動設定される `nearestAvailableCounter` を含みます。
+
+### 5.2 学生の仮予約・延長・状況照会（`STUDENT` または `ADMIN`）
+
+すべての `/api/v1/student/**` 貸出ルートおよび互換エイリアスは `ROLE_STUDENT` または `ROLE_ADMIN` を必須とします：
+
+- **`POST /api/v1/student/holds`**（エイリアス `/api/v1/holds`）（`{ counterId, studentCode?, needExtensionCord, laptopBatteryPercent? }`）
+  -> `201 HoldResponse`（`holdId`、`pickupCode`、`qrPayload`、`counterCode`、`status: "HELD"`、`needExtensionCord`、`heldAt`、`expiresAt` = `+5m`）| `409 Conflict`（`OUT_OF_STOCK` + `suggestedAlternatives`、または `ACTIVE_LIMIT_REACHED`）。
+- **`DELETE /api/v1/student/holds/{holdId}`**（エイリアス `/api/v1/holds/{holdId}?studentCode=`）-> `200 HoldResponse`（`status: "CANCELLED"`、カウンター在庫をアトミックに復元）。
+- **`POST /api/v1/student/loans/{loanId}/extend`**（エイリアス `/api/v1/loans/{loanId}/extend`）（`{ studentCode?, extendMinutes: 30 | 60 }`）
+  -> `200 LoanResponse`（カウンターに予備バッテリー在庫があり `extensionCount < maxExtensions` の場合に `dueAt` を延長）。
+- **`GET /api/v1/student/lending-status`**（および `GET /api/v1/students/{studentCode}/lending-status`）-> `200 { activeHold: HoldResponse|null, activeLoan: LoanResponse|null, history: LoanResponse[] }`。
+  **IDOR検証**: `{studentCode}` が呼び出し元IDと一致しない場合は `403 Forbidden`（`FORBIDDEN_STUDENT_SCOPE`）を返します。
+
+### 5.3 カウンタースタッフ窓口端末（`STAFF` または `ADMIN`）
+
+すべての `/api/v1/staff/**` エンドポイントは `ROLE_STAFF` または `ROLE_ADMIN` を必須とし（未認証 `401`、`ROLE_STUDENT` `403`）、`@Valid` DTO検証失敗時は `400`（`VALIDATION_ERROR`）、レート制限超過時は `429`（`RATE_LIMIT_EXCEEDED`）を返します：
+
+- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]`（窓口キュー向けの貸出一覧を取得）。
+- **`POST /api/v1/staff/loans/checkout`**（`{ studentCodeOrQr, counterId, holdId?, needExtensionCord? }`）
+  -> `201 LoanResponse`（`loanId`、`studentCode`、`counterCode`、`batterySerial`、`batteryChargePercent`、`hasExtensionCord`、`status: "ACTIVE"`、`checkedOutAt`、`dueAt` = `+120m`、`extensionCount`、`maxExtensions`）| `409 Conflict`（`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED`）。
+- **`POST /api/v1/staff/loans/{loanId}/return`**（`{ counterId, conditionNote? }`）-> `200 LoanResponse`（`status: "RETURNED"`、在庫をアトミックに復元）。
+- **`POST /api/v1/staff/loans/{loanId}/swap`**（`{ counterId }`）-> `200 LoanResponse`（`ORDER BY id ASC` ロック順で消耗済みバッテリーを満充電100W機とアトミック交換）。
+- **`POST /api/v1/staff/counters/{counterId}/restock`**（`{ addedBatteries?, addedExtensionCords? }`）-> `200 CounterSummary`。
+
+### 5.4 100Wバッテリー貸出ステートマシン（`power_holds` & `power_loans`）
+
+```mermaid
+stateDiagram-v2
+  [*] --> HELD: "POST /api/v1/student/holds (TTL 5m)"
+  [*] --> ACTIVE: "窓口直接 POST /api/v1/staff/loans/checkout"
+  HELD --> CANCELLED: "DELETE /api/v1/student/holds/{id} (在庫復元)"
+  HELD --> EXPIRED: "HoldExpirySweeper 15s SKIP LOCKED (在庫復元)"
+  HELD --> CONVERTED: "スタッフ pickupCode 読取 -> 貸出作成"
+  CONVERTED --> ACTIVE: "battery_unit LOANED 割当 (dueAt +120m)"
+  ACTIVE --> ACTIVE: "POST /loans/{id}/extend +30/+60m または /swap"
+  ACTIVE --> OVERDUE: "OverdueLoanSweeper 30s (due_at <= now)"
+  ACTIVE --> RETURNED: "POST /api/v1/staff/loans/{id}/return (他カウンター返却可)"
+  OVERDUE --> RETURNED: "POST /api/v1/staff/loans/{id}/return (在庫復元)"
+```
+
+---
+
+## 6. 管理者コンソールAPI（`/api/v1/admin/**`、`ROLE_ADMIN` 専用）
+
+全8件の `/api/v1/admin/**` エンドポイントは `ROLE_ADMIN` のみを許可し（未認証 `401`、`ROLE_STUDENT`/`ROLE_STAFF` `403`）、常に `Cache-Control: no-store` を付与します：
+
+- **`GET /api/v1/admin/overview`** -> `200 AdminOverviewResponse`（`totalBuildings`・`enabledBuildings`・`currentShiftCode`・`totalDesks`・`desksWithOutlets`・`totalOutletPorts`・`freeOutletPorts`・`maintenanceDesksCount`・`activeDeskSessions`・`activeHolds`・`activeLoans`・`overdueLoans`・`openReportsCount`・`totalBatteries`・`availableBatteries`・`totalExtensionCords`・`availableExtensionCords`・`counters[]`）。
+- **`GET /api/v1/admin/buildings`** -> `200 { buildings: AdminBuildingView[] }`。
+- **`PATCH /api/v1/admin/buildings/{buildingCode}`**（`{ powerLinkEnabled?, nameVi?, nameEn?, nameJa?, architecturalCues? }`）-> `200 AdminBuildingView`（コミット後にトポロジCaffeineキャッシュ `buildings`・`rooms` を自動破棄）。
+- **`GET /api/v1/admin/users`** -> `200 { users: AdminUserView[] }`（`id`・`username`・`role`・`displayName`・`studentCode`・`email`・`counterId`・`counterCode`・`authProvider`・`mustSetPassword`・`enabled`・`createdAt`）。
+- **`POST /api/v1/admin/users`**（`{ username, password, role, displayName, studentCode?, counterId?, counterCode?, enabled? }`）-> `201 AdminUserView` | `400 VALIDATION_ERROR` | `409 DUPLICATE_USER`。
+- **`PATCH /api/v1/admin/users/{id}`**（`{ password?, role?, displayName?, studentCode?, counterId?, counterCode?, enabled? }`）-> `200 AdminUserView` | `409 INVALID_STATE_TRANSITION`（自己無効化・自己降格・最終アクティブ管理者の無効化／降格を禁止）。
+- **`GET /api/v1/admin/reports?status=OPEN|RESOLVED|DISMISSED`** -> `200 { reports: AdminReportView[] }`。
+- **`PATCH /api/v1/admin/reports/{id}`**（`{ status: "RESOLVED"|"DISMISSED", deskStatusAction?: "KEEP"|"SET_AVAILABLE"|"SET_MAINTENANCE", resolutionNote? }`）-> `200 AdminReportView`（ロック順 `desks -> desk_sessions -> outlet_ports -> desk_reports` と `NO_OUTLET` 不変条件を保持し、座席状態変更時にキャッシュ破棄）。
+
+### 6.1 AIマイクロサービス API（`/api/v1/ai/*`、`ai-service` 内部 `8000` / ホスト `8000`）
+
+`/api/*` より優先して Nginx 経由（SSE 用 `proxy_buffering off`）でプロキシされます：
+
+- **`GET /api/v1/ai/health`**（公開）-> `200 { status, service: "ai-service", db, backend, providers, timestamp }`。
+- **`POST /api/v1/ai/chat`**（認証済みJWT/Cookie必須 -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`；未認証および不正JWT時は `401 UNAUTHORIZED_STAFF`）-> `{ message, conversationId?, language, stream?, context? }`。JSON（`reply`・`toolsUsed`・`pendingAction`・`stateChanged`・`links`・`usage`）または SSE（`event: meta`・`status`・`delta`・`action`・`done`・`error`）を返却。
+- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`**（`{ actionId, conversationId? }`）-> 認証済みユーザー専用（未認証 `401 UNAUTHORIZED_STAFF`・IDOR `403`・再実行/期限切れ `409`）。Zero-Trust トークン転送により `backend` 上で確定処理を実行。
+- **`GET/PUT /api/v1/ai/admin/config`**、**`GET /api/v1/ai/admin/router-status`**、**`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> `ROLE_ADMIN` 専用（その他は `403`）。
+
+---
+
+## 7. 2フォルダ偶数/奇数 Flyway スキーマ（`schema/V1` + `seed/V2`）・デモアカウント・インデックス
+
+スキーマ定義（DDL）とシードデータ（DML）は `spring.flyway.locations: classpath:db/migration/schema,classpath:db/migration/seed` による2フォルダ偶数/奇数方式へ分離され、`spring.jpa.hibernate.ddl-auto=validate` によって検証されます：
+
+- `backend/src/main/resources/db/migration/schema/V1__init_schema.sql`（奇数バージョン `V1, V3, V5...`、DDL専用）：全 `20` テーブル、外部キー、`CHECK` 制約、明示的 `27` インデックス（部分/一意/`INCLUDE` カバリング）、および `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE` を統合定義し、`schema/V3__hardening_constraints.sql` で部分一意インデックス `ux_power_loans_active_battery`（計 `28` インデックス）と `5` つの時系列 `CHECK` 制約（`chk_class_shifts_time_order`・`chk_desk_sessions_time_order`・`chk_power_holds_time_order`・`chk_power_loans_time_order`・`chk_user_refresh_tokens_time_order`）を追加。
+- `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql`（偶数バージョン `V2, V4, V6...`、DML専用）：初期データ（`14` 棟、`5` `class_shifts`、`17` `rooms`、`287` `desks`（全 `CENTER_NO_OUTLET` に `extension_cord_recommended = TRUE`）、`288` `outlet_ports`、`1` `desk_session`、`5` `lending_counters`（`TQB-T4 = 0/10`）、`46` `battery_units`（`AVAILABLE` 数を保つため `-07` `CHARGING` を使用）、`1` `staff_users` + `13` `app_users`（`!BOOTSTRAP_PENDING!`）、`3` `power_holds`、`4` `power_loans`、`4` `desk_reports`、`ai_config(id=1, guest_chat_enabled=FALSE)`、`rtk_stats(id=1)`）を統合投入。
+- 統合後の不変性ルール：今後のDDL追加は `schema/V5__*.sql`、今後のシード/データ投入は `seed/V4__*.sql` として追加します。
+
+### 7.1 主要テーブル・統合ユーザー・トークン・AIテーブル・空間カラム（`schema/V1`）
+
+| テーブル | 主要カラムおよびドメイン制約 |
+| --- | --- |
+| `buildings` | `id`、`code`（UNIQUE）、`name_vi`、`name_en`、`name_ja`、`zone`、**`powerlink_enabled`**、**`map_x`**、**`map_z`**、**`footprint_w`**、**`footprint_d`**、**`floor_count`**、`height`、**`silhouette_type`**、`architectural_cues`。 |
+| `rooms` | `id`、`building_id`（FK）、`code`（UNIQUE）、`name_vi`、`name_en`、`name_ja`、`floor_number`、**`room_profile`**、`capacity_seats`、`layout_width`、`layout_height`、`noise_level`、`has_near_window`。 |
+| `desks` | `id`、`room_id`（FK）、`desk_code`、`grid_x`、`grid_y`、**`elevation_level`**、`zone`、`has_outlet`、`status`、`total_ports`、`free_ports`、`extension_cord_recommended`、`last_verified_at`、`CHECK (free_ports >= 0 AND free_ports <= total_ports)`。 |
+| `outlet_ports` | `id`、`desk_id`（FK）、`port_index`、`outlet_type`（`TWO_PIN` \| `THREE_PIN` \| `USB_C`）、`status`。 |
+| `class_shifts` | `id`、`code`（UNIQUE: `CA_1`..`CA_4`, `SELF_STUDY`）、`name_vi`、`name_en`、`name_ja`、`start_time`、`end_time`、`sort_order`。 |
+| `desk_sessions` | `id`、`desk_id`（FK）、`student_code`、`shift_id`（FK）、`port_count`、`status`（`ACTIVE` \| `LEFT` \| `AUTO_RESET`）、`checked_in_at`、`auto_reset_at`、`ended_at`。 |
+| `desk_reports` | `id`、`desk_id`（FK）、`student_code`、`reported_status`、`note`、`created_at`、およびトリアージ列：`status`（`OPEN` \| `RESOLVED` \| `DISMISSED`）、`resolved_at`、`resolved_by`、`resolution_note`。 |
+| `lending_counters` | `id`、`code`（UNIQUE）、`building_id`（FK）、`floor_number`、`location_note_vi/en/ja`、`available_batteries`、`total_batteries`、`available_extension_cords`、`total_extension_cords`、`wattage`、`ports_spec`、`cables_included`、`round_pin_adapter_available`、`gaming_180w_advisory`、`CHECK (available_batteries >= 0 AND available_batteries <= total_batteries)`、`CHECK (available_extension_cords >= 0 AND available_extension_cords <= total_extension_cords)`。 |
+| `battery_units` | `id`、`counter_id`（FK）、`serial_code`（UNIQUE）、`charge_percent`、`status`（`AVAILABLE` \| `LOANED` \| `CHARGING` \| `MAINTENANCE`）。 |
+| `power_holds` | `id`、`counter_id`（FK）、`student_code`、`pickup_code`（UNIQUE）、`qr_payload`、`need_extension_cord`、`laptop_battery_percent`、`status`（`HELD` \| `CONVERTED` \| `CANCELLED` \| `EXPIRED`）、`held_at`、`expires_at`。 |
+| `power_loans` | `id`、`counter_id`（FK）、`battery_unit_id`（FK）、`hold_id`（nullable FK）、`student_code`、`has_extension_cord`、`status`（`ACTIVE` \| `RETURNED` \| `OVERDUE`）、`checked_out_at`、`due_at`、`returned_at`、`extension_count`、`max_extensions`、`condition_note`。 |
+| `app_users` | `id`、`username`（UNIQUE）、`password_hash`（Googleユーザー向けにnullableなBCryptまたは `!BOOTSTRAP_PENDING!`）、`role`（`ROLE_STUDENT` \| `ROLE_STAFF` \| `ROLE_ADMIN`）、`display_name`、`student_code`（UNIQUE）、`email`（`ux_app_users_email_lower`）、`auth_provider`（`LOCAL` \| `GOOGLE` \| `LOCAL_AND_GOOGLE`）、`google_sub`（`ux_app_users_google_sub`）、`must_set_password`、`token_version`（`>= 1`）、`avatar_url`、`assigned_counter_id`（FK）、`enabled`、`created_at`、`updated_at`、`chk_app_users_role_fields`。（互換性のため `staff_users` も保持。） |
+| `user_refresh_tokens` | `id`、`user_id`（FK `ON DELETE CASCADE`）、`jti`（UNIQUE）、`family_id`、`token_hash`（SHA-256 hex、UNIQUE）、`issued_at`、`expires_at`、`revoked_at`、`replaced_by_jti`。 |
+| `password_reset_tokens` | `id`、`user_id`（FK `ON DELETE CASCADE`）、`token_hash`（SHA-256 hex、UNIQUE）、`created_at`、`expires_at`、`used_at`、`attempts`（`>= 0`）、`max_attempts`（`5`、`CHECK (attempts <= max_attempts)`）、`chk_password_reset_expiry`（`expires_at > created_at`）。 |
+| `ai_config` & `rtk_stats` | AIランタイム設定のシングルトン表（`id = 1`：`primary_provider IN ('groq','openrouter','orcarouter')`・`groq_model*`・`orcarouter_model*`・`openrouter_model*`・`reasoning_effort`・`temperature`・`max_tokens`・`max_tool_steps`・`guest_chat_enabled`（既定 `FALSE`）・`student_auto_tools_enabled`・`rtk_compression_enabled`・`rate_limit_rpm_*`・`custom_system_notes`）および `rtk_stats` 累計カウンタ。 |
+| `ai_conversations`・`ai_messages`・`ai_usage_logs` | ユーザー別会話スレッド（`username`・`user_role`・`language`）、メッセージ履歴（`pending_action` JSONB・`tools_used`・`state_changed`・`links`）、および9Router利用ログ（`provider`・`model`・`key_slot`・`prompt_tokens`・`completion_tokens`・`total_tokens`・`rtk_chars_saved`・`latency_ms`・`status`・`failover_used`）。 |
+
+> **空間カラム整合性確認**: HUST 3Dに必須の9つの空間カラム（`map_x`・`map_z`・`footprint_w`・`footprint_d`・`floor_count`・`silhouette_type`・`powerlink_enabled`・`room_profile`・`elevation_level`）はすべて `DESIGN_DIRECTION.md § 5` と1対1で対応します。
+
+### 7.2 シードデータ・デモアカウント（`seed/V2` + `StaffBootstrapInitializer`）
+
+- **14棟**: Hust Power対応棟4棟（`D9`・`TQB`・`D4`・`TC`）+ 周辺棟10棟（`C1`・`C2`・`C7`・`D3`・`D3-5`・`D5`・`D6`・`D7`・`D8`・`B1`）を `HUST_CAMPUS_3D` の正確な座標で登録。
+- **5シフト**: `CA_1`、`CA_2`、`CA_3`、`CA_4`、`SELF_STUDY`。
+- **17教室・`287` 座席・`288` コンセント口**: 全 `17` 室（`D9-201`・`D9-302`・`D9-306`・`D9-401`・`D9-501`・`D4-201`・`D4-302`・`D4-402`・`TC-204`・`TC-301`・`TC-402`・`TQB-301`・`TQB-302`・`TQB-303`・`TQB-401`・`TQB-402`・`TQB-501`）で `WALL_OUTLET`・`WINDOW_OUTLET`・`CENTER_NO_OUTLET`（`extension_cord_recommended = TRUE`）・`MAINTENANCE` コンセント、`1` 件のアクティブな `desk_session`、および全4種の `roomProfile` を網羅。
+- **5貸出カウンター・`46` バッテリー**: `D9-T1`・`TC-T1`・`D4-T1`・`TQB-T3`・`TQB-T4`（在庫切れフォールバックテスト用に `TQB-T4 = 0/10`）、`3` 件の `power_holds`、`4` 件の `power_loans`（`20235768`/`20225678` の `RETURNED` 履歴、`20215432` の `ACTIVE` 貸出、`20245123` の `OVERDUE` 貸出は `AVAILABLE` 数を維持するため `-07` `CHARGING` ユニットを使用）、および `4` 件の `desk_reports`（`2` `'OPEN'`・`1` `'RESOLVED'`・`1` `'DISMISSED'`）。
+- **シード済みデモアカウント（`HUST_POWER_DEMO_SEED_AUTH_ENABLED=false` の `prod` 環境では無効化）**:
+  - `seed/V2` は全 `13` シードアカウント（`staff_*`・`counter_staff`・学生・`admin_hust`）を `password_hash = '!BOOTSTRAP_PENDING!'` として初期化し、SQL内に弱い固定BCryptハッシュを残しません。
+  - 学生（`6` 名）：`20235768`・`20225678`・`20219999`・`20235769`・`20215432`・`20245123`（`ROLE_STUDENT`、`HUST_POWER_DEMO_SEED_AUTH_ENABLED=true` 時に `HUST_POWER_STUDENT_PASSWORD` から投入；未設定時は `!BOOTSTRAP_PENDING!` でロック）
+  - 窓口スタッフ（`5` カウンター）：`staff_d9`（`D9-T1`）・`staff_tc`（`TC-T1`）・`staff_d4`（`D4-T1`）・`staff_tqb3`（`TQB-T3`）・`staff_tqb4`（`TQB-T4`）および `counter_staff`（`D9-T1`）（`HUST_POWER_STAFF_PASSWORD` から投入；未設定時は `!BOOTSTRAP_PENDING!` でロック）
+  - システム管理者：`admin_hust`（`ROLE_ADMIN`、`HUST_POWER_ADMIN_PASSWORD` から投入、待機時は `prod` で必須）
+
+### 7.3 インデックス設計（明示的 `28` インデックス）および並行性保証
+
+- **部分一意インデックス（不正利用防止・本人確認）**:
+  - `ux_desk_sessions_active_student` on `desk_sessions(student_code) WHERE status = 'ACTIVE'`
+  - `ux_power_holds_active_student` on `power_holds(student_code) WHERE status = 'HELD'`
+  - `ux_power_loans_active_student` on `power_loans(student_code) WHERE status IN ('ACTIVE', 'OVERDUE')`
+  - `ux_power_loans_active_battery` on `power_loans(battery_unit_id) WHERE status IN ('ACTIVE', 'OVERDUE')`（`schema/V3`）
+  - `ux_app_users_email_lower` on `app_users(LOWER(email)) WHERE email IS NOT NULL` & `ux_app_users_google_sub` on `app_users(google_sub) WHERE google_sub IS NOT NULL`
+- **部分・カバリングインデックス（`schema/V1` + `schema/V3`、明示 `28` インデックス）**:
+  - `idx_app_users_active_login` on `app_users(username) INCLUDE (password_hash, role, display_name, student_code, assigned_counter_id) WHERE enabled = TRUE`
+  - `idx_app_users_role_id` on `app_users(role, id ASC)`
+  - `idx_user_refresh_tokens_user_active`（`user_id, expires_at DESC WHERE revoked_at IS NULL`）& `idx_user_refresh_tokens_family`（`family_id WHERE revoked_at IS NULL`）
+  - `idx_password_reset_tokens_user_active`（`user_id, expires_at DESC WHERE used_at IS NULL`）& `idx_password_reset_tokens_expires_active`（`expires_at ASC WHERE used_at IS NULL`）
+  - `idx_desk_reports_status_created` on `desk_reports(status, created_at DESC, id DESC)`
+  - `idx_power_holds_expiry`（`status = 'HELD'`）、`idx_desk_sessions_autoreset`（`status = 'ACTIVE'`）、`idx_power_loans_due`（`status = 'ACTIVE'`）
+  - `idx_rooms_building_cover`、`idx_desks_room_cover`、`idx_counters_building_cover`（Index-Only Scan 用 `INCLUDE` カバリングインデックス）
+  - `idx_ai_conversations_user_updated`（`INCLUDE`）、`idx_ai_messages_conv_created`、`idx_ai_usage_logs_created_cover`（`INCLUDE`）、`idx_ai_usage_logs_role_created`、`idx_ai_usage_logs_provider_model_created`
+- **検証結果**: ホットクエリおよびスイーパー述語は実PostgreSQL `18.7`（`66` IT）で `EXPLAIN (ANALYZE, BUFFERS)` により検証済みです。
+
+### 7.4 全20テーブル データベースER図（`schema/V1`）
+
+```mermaid
+erDiagram
+  buildings ||--o{ rooms : "contains"
+  buildings ||--o{ lending_counters : "hosts"
+  rooms ||--o{ desks : "contains"
+  desks ||--o{ outlet_ports : "provides"
+  desks ||--o{ desk_sessions : "tracks"
+  class_shifts ||--o{ desk_sessions : "schedules"
+  desks ||--o{ desk_reports : "receives"
+  lending_counters ||--o{ battery_units : "stocks"
+  lending_counters ||--o{ power_holds : "reserves"
+  lending_counters ||--o{ power_loans : "issues"
+  battery_units ||--o{ power_loans : "assigned_to"
+  power_holds |o--o| power_loans : "converts_to"
+  lending_counters |o--o{ staff_users : "legacy_staff"
+  lending_counters |o--o{ app_users : "assigned_counter"
+  app_users ||--o{ user_refresh_tokens : "rotates"
+  app_users ||--o{ password_reset_tokens : "resets"
+  app_users |o--o{ ai_conversations : "owns"
+  ai_conversations ||--o{ ai_messages : "stores"
+  ai_conversations |o--o{ ai_usage_logs : "logs"
+  app_users |o--o{ ai_usage_logs : "attributes"
+
+  buildings {
+    bigint id PK
+    varchar code UK
+    boolean powerlink_enabled
+    integer floor_count
+  }
+  rooms {
+    bigint id PK
+    bigint building_id FK
+    varchar code UK
+    varchar room_profile
+  }
+  desks {
+    bigint id PK
+    bigint room_id FK
+    varchar desk_code
+    varchar zone
+    varchar status
+    integer free_ports
+  }
+  outlet_ports {
+    bigint id PK
+    bigint desk_id FK
+    integer port_index
+    varchar outlet_type
+    varchar status
+  }
+  class_shifts {
+    bigint id PK
+    varchar code UK
+    time start_time
+    time end_time
+  }
+  desk_sessions {
+    bigint id PK
+    bigint desk_id FK
+    bigint shift_id FK
+    varchar student_code
+    varchar status
+  }
+  desk_reports {
+    bigint id PK
+    bigint desk_id FK
+    varchar reported_status
+    varchar status
+  }
+  lending_counters {
+    bigint id PK
+    bigint building_id FK
+    varchar code UK
+    integer available_batteries
+    integer available_extension_cords
+  }
+  battery_units {
+    bigint id PK
+    bigint counter_id FK
+    varchar serial_code UK
+    integer charge_percent
+    varchar status
+  }
+  power_holds {
+    bigint id PK
+    bigint counter_id FK
+    varchar pickup_code UK
+    varchar student_code
+    varchar status
+  }
+  power_loans {
+    bigint id PK
+    bigint counter_id FK
+    bigint battery_unit_id FK
+    bigint hold_id FK
+    varchar student_code
+    varchar status
+  }
+  staff_users {
+    bigint id PK
+    bigint counter_id FK
+    varchar username UK
+    varchar role
+  }
+  app_users {
+    bigint id PK
+    bigint assigned_counter_id FK
+    varchar username UK
+    varchar role
+    integer token_version
+  }
+  user_refresh_tokens {
+    bigint id PK
+    bigint user_id FK
+    varchar jti UK
+    varchar family_id
+  }
+  password_reset_tokens {
+    bigint id PK
+    bigint user_id FK
+    varchar token_hash UK
+    integer attempts
+  }
+  ai_config {
+    integer id PK
+    varchar primary_provider
+    boolean guest_chat_enabled
+    boolean rtk_compression_enabled
+  }
+  rtk_stats {
+    integer id PK
+    bigint total_chars_saved
+    bigint total_compressions
+  }
+  ai_conversations {
+    uuid id PK
+    bigint user_id FK
+    varchar username
+    varchar user_role
+  }
+  ai_messages {
+    bigint id PK
+    uuid conversation_id FK
+    varchar role
+    jsonb pending_action
+  }
+  ai_usage_logs {
+    bigint id PK
+    uuid conversation_id FK
+    bigint user_id FK
+    varchar provider
+    varchar status
+  }
+```
+
+---
+
+**関連仕様**: [フロントエンド設計方針](../DESIGN_DIRECTION.md) | [技術スタック決定と固定バージョン](../TECH_STACK_DECISIONS.md) | [Round 3 調査出典](../research/ROUND3_SOURCES.md)
