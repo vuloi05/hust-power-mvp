@@ -224,7 +224,10 @@ class RateLimitIT {
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("RATE_LIMIT_EXCEEDED");
 
-        String staffToken = tokenService.issueStaffToken("staff_d9", "D9-T1", 1L).token();
+        long staffTokenVersion = appUserRepository.findAccountByUsername("staff_d9")
+                .map(account -> account.getTokenVersion())
+                .orElse(1L);
+        String staffToken = tokenService.issueStaffToken("staff_d9", "D9-T1", staffTokenVersion).token();
         for (int attempt = 1; attempt >= 0; attempt--) {
             restTestClient.post().uri("/api/v1/staff/counters/999999/restock")
                     .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + staffToken)

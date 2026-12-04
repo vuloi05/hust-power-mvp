@@ -46,6 +46,7 @@ import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 class AuthAndSecurityIT {
 
     private static final String TEST_STAFF_USERNAME = "it_staff_probe";
+    private static final String TEST_RL_PROBE_STAFF_USERNAME = "it_staff_rl_probe";
 
     @Autowired
     private RestTestClient restTestClient;
@@ -89,6 +90,7 @@ class AuthAndSecurityIT {
     void cleanupSecurityProbeRows() {
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '20298%'");
         jdbcTemplate.update("DELETE FROM app_users WHERE username IN ('20298801', 'it_deleted_admin')");
+        jdbcTemplate.update("DELETE FROM staff_users WHERE username = ?", TEST_RL_PROBE_STAFF_USERNAME);
         jdbcTemplate.update(
                 "UPDATE lending_counters SET available_batteries = 6, available_extension_cords = 5 "
                         + "WHERE code = 'D9-T1'"
@@ -360,11 +362,24 @@ class AuthAndSecurityIT {
                 .expectStatus().isNotFound()
                 .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "59");
 
-        // GAP-01 (c): valid staff Bearer + X-Student-Code: victimC on /api/v1/staff/** uses STAFF_WRITE (299),
+        // GAP-01 (c): valid staff Bearer + X-Student-Code: victimC on /api/v1/staff/** uses STAFF_WRITE (300 cap),
         // and leaves victimC's WRITE bucket untouched (59).
+        // Use an isolated staff user so user-bucket state never depends on method order; the shared localhost
+        // STAFF_WRITE IP bucket (cap 300) may have 0 or 1 prior call from issuesStudentAndStaffTokens... (298..299).
+        String rlStaffPassword = "pw-" + UUID.randomUUID();
+        StaffUserEntity rlStaff = staffUserRepository.findByUsername(TEST_RL_PROBE_STAFF_USERNAME)
+                .orElseGet(() -> new StaffUserEntity(
+                        TEST_RL_PROBE_STAFF_USERNAME,
+                        passwordEncoder.encode(rlStaffPassword),
+                        "ROLE_STAFF",
+                        1L,
+                        true
+                ));
+        rlStaff.setPasswordHash(passwordEncoder.encode(rlStaffPassword));
+        staffUserRepository.save(rlStaff);
         byte[] staffBody = restTestClient.post().uri("/api/v1/auth/staff-login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("username", TEST_STAFF_USERNAME, "password", generatedTestStaffPassword))
+                .body(Map.of("username", TEST_RL_PROBE_STAFF_USERNAME, "password", rlStaffPassword))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -378,7 +393,8 @@ class AuthAndSecurityIT {
                 .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimC)
                 .exchange()
                 .expectStatus().isOk()
-                .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "299");
+                .expectHeader().value(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING,
+                        remaining -> assertThat(Integer.parseInt(remaining)).isBetween(298, 299));
         restTestClient.post().uri("/api/v1/loans/999999/extend")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + victimCToken)
                 .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimC)
