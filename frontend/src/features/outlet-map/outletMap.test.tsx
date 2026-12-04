@@ -440,7 +440,7 @@ describe('Outlet Map components', () => {
     const activeHold: HoldResponse = {
       holdId: 44,
       pickupCode: 'PL-4411',
-      qrPayload: 'POWERLINK:HOLD:44:PL-4411',
+      qrPayload: 'powerlink://hold/PL-4411/20225678',
       counterCode: 'TC-T1',
       status: 'HELD',
       needExtensionCord: false,
@@ -734,7 +734,7 @@ describe('Outlet Map components', () => {
             activeHold={{
               holdId: 10,
               pickupCode: 'PL-1010',
-              qrPayload: 'POWERLINK:HOLD:10:PL-1010',
+              qrPayload: 'powerlink://hold/PL-1010/20225678',
               counterCode: 'D9-T1',
               status: 'HELD',
               needExtensionCord: false,

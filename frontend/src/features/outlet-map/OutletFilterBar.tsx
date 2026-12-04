@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { memo, useId, useState, type FormEvent } from 'react';
 import type { OutletType } from '../../api/types';
 import { Icon } from '../../components/Icon';
 import { useI18n } from '../../i18n';
@@ -24,7 +24,7 @@ export interface OutletFilterBarProps {
 const DEFAULT_ACTIVE_BUILDINGS = ['D9', 'TQB', 'D4', 'TC'] as const;
 const OUTLET_TYPES: readonly OutletType[] = ['TWO_PIN', 'THREE_PIN', 'USB_C'];
 
-export function OutletFilterBar({
+export const OutletFilterBar = memo(function OutletFilterBar({
   filters,
   activeBuildings,
   searchInput,
@@ -211,4 +211,4 @@ export function OutletFilterBar({
       </form>
     </section>
   );
-}
+});

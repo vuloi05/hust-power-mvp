@@ -97,6 +97,8 @@ export const ja: TranslationDictionary = {
     'pl-send': 'AI メッセージ送信',
     'pl-refresh': 'データを更新',
     'pl-plus': '新しい会話',
+    'pl-camera': 'QRカメラを開く',
+    'pl-upload': 'QR画像をアップロード',
   },
   legendSectionTitle: '4チャネル色覚バリアフリー凡例',
   legendSectionNote:
@@ -378,6 +380,8 @@ export const ja: TranslationDictionary = {
       portsRatioFree: (free, total) => `空き ${free}/${total}`,
       portsRatioFull: (total) => `満席 0/${total}`,
       legendActiveDesk: '着席中の席',
+      counterJumpAria: (counterCode, availableBatteries, totalBatteries) =>
+        `窓口 ${counterCode} の 100W 貸出画面を開く（空き ${availableBatteries}/${totalBatteries}台）`,
     },
   },
   onboarding: {
@@ -586,6 +590,33 @@ export const ja: TranslationDictionary = {
     actionSuccessSwap: (loanId, newSerial) =>
       `貸出 #${loanId} を満充電端末 ${newSerial} に交換しました。`,
     actionSuccessRestock: (counterCode) => `窓口 ${counterCode} の在庫数を更新しました。`,
+    scanQrCheckoutButton: 'QRスキャン',
+    uploadQrImageButton: '画像からスキャン',
+    scanQrReturnButton: 'QR・学籍番号で返却検索',
+    qrModalCheckoutTitle: '貸出用 QR スキャン',
+    qrModalReturnTitle: '返却・交換用 QR / 学籍番号スキャン',
+    qrModalSubtitle:
+      '学生証または仮押さえ QR を枠内に合わせるか、QR 画像ファイルをアップロードしてください。',
+    qrCameraScanning: 'カメラで QR を読み取り中...',
+    qrCameraUnavailable:
+      'このブラウザまたは非HTTPS環境ではカメラを利用できません。QR画像をアップロードしてください。',
+    qrCameraDenied:
+      'カメラへのアクセスが拒否されたか使用中です。許可するか QR 画像をアップロードしてください。',
+    qrCameraSwitchButton: 'カメラ切替',
+    qrDecodeFailed:
+      '選択した画像から有効な QR コードを検出できませんでした。より鮮明な画像をお試しください。',
+    qrScanPreviewHold: (pickupCode, studentCode) => `仮押さえ ${pickupCode} · ${studentCode}`,
+    qrScanPreviewLegacyHold: (pickupCode) => `仮押さえ ${pickupCode}`,
+    qrScanPreviewStudent: (studentCode) => `学籍 ${studentCode}`,
+    qrScanPreviewRaw: (raw) => `読取結果: ${raw}`,
+    returnLookupLabel: 'QR / 学籍番号で貸出を検索',
+    returnLookupPlaceholder: '学籍番号・PL-xxxx・QR を入力...',
+    returnLookupButton: '貸出を検索',
+    returnLookupSearching: '貸出データを検索中...',
+    matchedLoanBannerTitle: '一致した貸出',
+    noActiveLoanForStudent: (target) =>
+      `「${target}」の貸出中・延滞中データが見つかりません。`,
+    restockZeroDeltaNotice: '補充するバッテリーまたは延長コードを 1 以上入力してください。',
   },
   student: {
     identityBarLabel: 'HUST 学籍番号識別',

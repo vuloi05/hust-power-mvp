@@ -54,16 +54,18 @@ vi.mock('@react-three/fiber', () => ({
     children,
     onCreated,
     shadows,
+    dpr,
     gl,
     frameloop,
   }: {
     readonly children: ReactNode;
     readonly onCreated?: (state: { gl: unknown; invalidate: () => void }) => void;
     readonly shadows?: unknown;
+    readonly dpr?: unknown;
     readonly gl?: unknown;
     readonly frameloop?: unknown;
   }) => {
-    canvasHarness.lastCanvasProps = { shadows, gl, frameloop };
+    canvasHarness.lastCanvasProps = { shadows, dpr, gl, frameloop };
     const canvas = document.createElement('canvas');
     const mockGl = {
       domElement: canvas,
@@ -80,6 +82,7 @@ vi.mock('@react-three/fiber', () => ({
               camera: {
                 position: { copy: vi.fn(), lerp: vi.fn(), distanceToSquared: () => 0 },
               },
+              invalidate: canvasHarness.invalidateMock,
             },
             0.016,
           );
@@ -117,7 +120,7 @@ afterEach(() => {
 });
 
 describe('SpatialCanvas3D', () => {
-  it('configures shadows="percentage", preserveDrawingBuffer=true, invalidates, and clears loading overlay on first frame', async () => {
+  it('configures frameloop="demand", shadows=true, dpr=[1,1.5], preserveDrawingBuffer=false, invalidates, and clears loading overlay on first frame', async () => {
     const onWebGLContextLost = vi.fn();
     const onWebGLContextRestored = vi.fn();
     const onRenderStall = vi.fn();
@@ -148,9 +151,10 @@ describe('SpatialCanvas3D', () => {
       />,
     );
 
-    expect(canvasHarness.lastCanvasProps?.shadows).toBe('percentage');
-    expect(canvasHarness.lastCanvasProps?.frameloop).toBe('always');
-    expect((canvasHarness.lastCanvasProps?.gl as Record<string, unknown>)?.preserveDrawingBuffer).toBe(true);
+    expect(canvasHarness.lastCanvasProps?.shadows).toBe(true);
+    expect(canvasHarness.lastCanvasProps?.frameloop).toBe('demand');
+    expect(canvasHarness.lastCanvasProps?.dpr).toEqual([1, 1.5]);
+    expect((canvasHarness.lastCanvasProps?.gl as Record<string, unknown>)?.preserveDrawingBuffer).toBe(false);
     expect(canvasHarness.invalidateMock).toHaveBeenCalled();
 
     // Wait for first-frame microtask to clear the loading overlay.

@@ -1,5 +1,8 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -8,15 +11,12 @@ import {
 } from 'react';
 import type { AiChatContext, UserRole } from './api/types';
 import { BrandIntroSplash, hasActiveBrandSplash } from './components/BrandSplash';
-import { HustPowerLogo, Icon } from './components/Icon';
+import { HustPowerLogo } from './components/Icon/HustPowerLogo';
+import { Icon } from './components/Icon/Icon';
 import { MotionShell } from './components/Layout';
 import { ClockProvider, type NowMsProvider } from './config/clock';
-import { AdminLayout, type AdminSection } from './features/admin';
-import {
-  AiAssistantDrawer,
-  AiRobotTrigger,
-  hasActiveAriaModalDialog,
-} from './features/ai-assistant';
+import type { AdminSection } from './features/admin/AdminLayout';
+import { AiRobotTrigger } from './features/ai-assistant/AiRobotTrigger';
 import {
   AuthProvider,
   ForbiddenPage,
@@ -27,14 +27,13 @@ import {
   getRoleHomeRoute,
   useAuth,
 } from './features/auth';
-import { LendingWorkspace, StaffTerminalPanel } from './features/lending';
 import {
   MapLegend4Channel,
   OnboardingGuide,
   readOnboardingDismissed,
   writeOnboardingDismissed,
 } from './features/onboarding';
-import { OutletMapWorkspace, PinnedActiveBar } from './features/outlet-map';
+import { PinnedActiveBar } from './features/outlet-map/PinnedActiveBar';
 import {
   HeaderBar,
   MobileBottomNav,
@@ -52,6 +51,64 @@ import {
   useLocation,
   type RouteDefinition,
 } from './router';
+
+const LazyAdminLayout = lazy(() =>
+  import('./features/admin/AdminLayout').then((mod) => ({ default: mod.AdminLayout })),
+);
+const LazyOutletMapWorkspace = lazy(() =>
+  import('./features/outlet-map/OutletMapWorkspace').then((mod) => ({
+    default: mod.OutletMapWorkspace,
+  })),
+);
+const LazyLendingWorkspace = lazy(() =>
+  import('./features/lending/LendingWorkspace').then((mod) => ({
+    default: mod.LendingWorkspace,
+  })),
+);
+const LazyStaffTerminalPanel = lazy(() =>
+  import('./features/lending/StaffTerminalPanel').then((mod) => ({
+    default: mod.StaffTerminalPanel,
+  })),
+);
+const LazyAiAssistantDrawer = lazy(() =>
+  import('./features/ai-assistant/AiAssistantDrawer').then((mod) => ({
+    default: mod.AiAssistantDrawer,
+  })),
+);
+
+const ONBOARDING_MODAL_TITLE_ID = 'pl-onboarding-title';
+
+function isExitingOnboardingModal(dialog: Element): boolean {
+  if (typeof document === 'undefined' || document.body?.dataset.plGuideModalState !== 'closed') {
+    return false;
+  }
+  return (
+    dialog.getAttribute('aria-labelledby') === ONBOARDING_MODAL_TITLE_ID ||
+    dialog.querySelector('.pl-onboarding-card') !== null
+  );
+}
+
+function hasActiveAriaModalDialog(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+  for (const dialog of dialogs) {
+    if (!isExitingOnboardingModal(dialog)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function RouteLoadingFallback() {
+  const { t } = useI18n();
+  return (
+    <div className="pl-panel pl-route-loading" role="status" aria-busy="true" aria-live="polite">
+      <p className="pl-note">{t.common.loading}</p>
+    </div>
+  );
+}
 
 export interface AppProps {
   readonly nowMs?: NowMsProvider;
@@ -300,12 +357,28 @@ function HustPowerRouterApp() {
   const auth = useAuth();
   const { pathname } = useLocation();
   const [isAiOpenState, setIsAiOpenState] = useState<boolean>(false);
+  const [hasOpenedAi, setHasOpenedAi] = useState<boolean>(false);
   const [isAiStreaming, setIsAiStreaming] = useState<boolean>(false);
   const robotTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lastOpenerRef = useRef<HTMLButtonElement | null>(null);
 
   const isPasswordSetupActive =
     auth.status === 'authenticated' && auth.user?.mustSetPassword === true;
+
+  useEffect(() => {
+    if (auth.status === 'unauthenticated') {
+      return;
+    }
+    if (pathname === '/map' || pathname.startsWith('/map/')) {
+      void import('./features/outlet-map/OutletMapWorkspace');
+    } else if (pathname === '/lending') {
+      void import('./features/lending/LendingWorkspace');
+    } else if (pathname === '/staff' || pathname.startsWith('/staff/')) {
+      void import('./features/lending/StaffTerminalPanel');
+    } else if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      void import('./features/admin/AdminLayout');
+    }
+  }, [auth.status, pathname]);
   const inAuthorizedWorkspace =
     auth.status === 'authenticated' &&
     auth.user !== null &&
@@ -322,6 +395,9 @@ function HustPowerRouterApp() {
     }
   }
   const isAiOpen = !isPasswordSetupActive && isAiOpenState;
+  if (isAiOpen && !hasOpenedAi) {
+    setHasOpenedAi(true);
+  }
 
   const isAiOpenRef = useRef<boolean>(isAiOpen);
   const isPasswordSetupActiveRef = useRef<boolean>(isPasswordSetupActive);
@@ -407,14 +483,16 @@ function HustPowerRouterApp() {
         onCloseAiAssistant={handleCloseAi}
         isAiOpen={isAiOpen}
       >
-        <OutletMapWorkspace
-          workspace={workspace}
-          legendSlot={
-            <div className="pl-ws-desktop-legend-dock">
-              <MapLegend4Channel variant="dock" />
-            </div>
-          }
-        />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <LazyOutletMapWorkspace
+            workspace={workspace}
+            legendSlot={
+              <div className="pl-ws-desktop-legend-dock">
+                <MapLegend4Channel variant="dock" />
+              </div>
+            }
+          />
+        </Suspense>
       </WorkspaceShell>
     </RoleGuard>
   );
@@ -427,7 +505,9 @@ function HustPowerRouterApp() {
         onCloseAiAssistant={handleCloseAi}
         isAiOpen={isAiOpen}
       >
-        <AdminLayout section={section} workspace={workspace} />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <LazyAdminLayout section={section} workspace={workspace} />
+        </Suspense>
       </WorkspaceShell>
     </RoleGuard>
   );
@@ -459,7 +539,9 @@ function HustPowerRouterApp() {
             onCloseAiAssistant={handleCloseAi}
             isAiOpen={isAiOpen}
           >
-            <LendingWorkspace workspace={workspace} />
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <LazyLendingWorkspace workspace={workspace} />
+            </Suspense>
           </WorkspaceShell>
         </RoleGuard>
       ),
@@ -474,7 +556,9 @@ function HustPowerRouterApp() {
             onCloseAiAssistant={handleCloseAi}
             isAiOpen={isAiOpen}
           >
-            <StaffTerminalPanel workspace={workspace} />
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <LazyStaffTerminalPanel workspace={workspace} />
+            </Suspense>
           </WorkspaceShell>
         </RoleGuard>
       ),
@@ -489,7 +573,9 @@ function HustPowerRouterApp() {
             onCloseAiAssistant={handleCloseAi}
             isAiOpen={isAiOpen}
           >
-            <StaffTerminalPanel workspace={workspace} />
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <LazyStaffTerminalPanel workspace={workspace} />
+            </Suspense>
           </WorkspaceShell>
         </RoleGuard>
       ),
@@ -523,16 +609,20 @@ function HustPowerRouterApp() {
               onToggle={handleToggleAiFromRobot}
               triggerRef={robotTriggerRef}
             />
-            <AiAssistantDrawer
-              isOpen={isAiOpen}
-              onClose={handleCloseAi}
-              triggerRef={lastOpenerRef}
-              fallbackTriggerRef={robotTriggerRef}
-              workspace={workspace}
-              uiContext={aiUiContext}
-              hasMobileNav={hasMobileNav}
-              onStreamingChange={setIsAiStreaming}
-            />
+            {hasOpenedAi && (
+              <Suspense fallback={null}>
+                <LazyAiAssistantDrawer
+                  isOpen={isAiOpen}
+                  onClose={handleCloseAi}
+                  triggerRef={lastOpenerRef}
+                  fallbackTriggerRef={robotTriggerRef}
+                  workspace={workspace}
+                  uiContext={aiUiContext}
+                  hasMobileNav={hasMobileNav}
+                  onStreamingChange={setIsAiStreaming}
+                />
+              </Suspense>
+            )}
           </>
         )}
       </div>

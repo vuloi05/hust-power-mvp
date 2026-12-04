@@ -1,6 +1,6 @@
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { memo, useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import type {
   DeskSessionResponse,
   DeskStatus,
@@ -185,21 +185,28 @@ function DeskInspectorBody({
     !isUserHoldingThisDesk;
   const rateLimited = rateLimitRemainingSeconds > 0;
 
-  const hardwareSummary = summarizeDeskHardware(
-    desk.ports,
-    desk.outletTypes,
-    t.outletMap.outletTypes,
+  const hardwareSummary = useMemo(
+    () =>
+      summarizeDeskHardware(
+        desk.ports,
+        desk.outletTypes,
+        t.outletMap.outletTypes,
+      ),
+    [desk.outletTypes, desk.ports, t.outletMap.outletTypes],
   );
-  const pluggedInPortIds = new Set<number>();
-  if (isUserHoldingThisDesk && desk.ports.length > 0) {
-    const claimedPorts = [...desk.ports]
-      .sort((a, b) => a.portIndex - b.portIndex)
-      .filter((port) => port.status === 'IN_USE')
-      .slice(0, Math.max(1, activeDeskPortCount));
-    for (const claimed of claimedPorts) {
-      pluggedInPortIds.add(claimed.id);
+  const pluggedInPortIds = useMemo(() => {
+    const ids = new Set<number>();
+    if (isUserHoldingThisDesk && desk.ports.length > 0) {
+      const claimedPorts = [...desk.ports]
+        .sort((a, b) => a.portIndex - b.portIndex)
+        .filter((port) => port.status === 'IN_USE')
+        .slice(0, Math.max(1, activeDeskPortCount));
+      for (const claimed of claimedPorts) {
+        ids.add(claimed.id);
+      }
     }
-  }
+    return ids;
+  }, [activeDeskPortCount, desk.ports, isUserHoldingThisDesk]);
 
   const handleReportSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -492,7 +499,7 @@ function DeskInspectorBody({
   );
 }
 
-export function DeskInspectorDrawer({
+export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
   desk,
   roomCode,
   activeUserDeskId,
@@ -561,4 +568,4 @@ export function DeskInspectorDrawer({
       </AnimatePresence>
     </>
   );
-}
+});

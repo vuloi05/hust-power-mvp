@@ -139,8 +139,25 @@ export function assertOwaspHeaders(
     referrer.toLowerCase().includes("strict-origin-when-cross-origin"),
     `${context}: unexpected Referrer-Policy: ${referrer}`,
   );
-  const permissions = headers.get("permissions-policy") ?? "";
+  const permissions = (headers.get("permissions-policy") ?? "").toLowerCase();
   assert.ok(permissions.trim().length > 0, `${context}: missing Permissions-Policy`);
+  assert.ok(
+    permissions.includes("camera=(self)"),
+    `${context}: expected camera=(self) in Permissions-Policy, got "${permissions}"`,
+  );
+  assert.ok(
+    permissions.includes("microphone=()"),
+    `${context}: expected microphone=() in Permissions-Policy, got "${permissions}"`,
+  );
+  assert.ok(
+    permissions.includes("geolocation=()"),
+    `${context}: expected geolocation=() in Permissions-Policy, got "${permissions}"`,
+  );
+  assert.equal(
+    permissions.includes("camera=()"),
+    false,
+    `${context}: legacy camera=() must not remain in Permissions-Policy`,
+  );
 
   const csp = headers.get("content-security-policy") ?? "";
   assert.ok(csp.trim().length > 0, `${context}: missing Content-Security-Policy`);

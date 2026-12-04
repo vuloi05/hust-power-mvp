@@ -1,4 +1,16 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import {
   getStaffLoans,
   isAbortError,
@@ -12,6 +24,16 @@ import { Icon } from '../../components/Icon';
 import { useI18n } from '../../i18n';
 import { useAuth } from '../auth';
 import type { StaffSession, WorkspaceController } from '../workspace';
+import type { QrScannerMode } from './QrScannerModal';
+import {
+  normalizeParsedQrValue,
+  parsePowerLinkQrPayload,
+  type ParsedQrScan,
+} from './qrPayload';
+
+const LazyQrScannerModal = lazy(() =>
+  import('./QrScannerModal').then((mod) => ({ default: mod.QrScannerModal })),
+);
 
 export interface StaffTerminalPanelProps {
   readonly workspace: WorkspaceController;
@@ -20,6 +42,23 @@ export interface StaffTerminalPanelProps {
 interface StaffTerminalSessionBodyProps {
   readonly workspace: WorkspaceController;
   readonly staffSession: StaffSession;
+}
+
+function formatScanPreviewLabel(
+  parsed: ParsedQrScan,
+  staffCopy: ReturnType<typeof useI18n>['t']['staff'],
+): string | null {
+  switch (parsed.kind) {
+    case 'hold':
+      return staffCopy.qrScanPreviewHold(parsed.pickupCode, parsed.studentCode);
+    case 'legacy-hold':
+    case 'pickup-code':
+      return staffCopy.qrScanPreviewLegacyHold(parsed.pickupCode);
+    case 'student':
+      return staffCopy.qrScanPreviewStudent(parsed.studentCode);
+    case 'unknown':
+      return null;
+  }
 }
 
 function StaffLoginCard({ workspace }: StaffTerminalPanelProps) {
@@ -133,6 +172,8 @@ function StaffTerminalSessionBody({
   const studentOrQrId = useId();
   const holdIdInputId = useId();
   const checkoutCordId = useId();
+  const checkoutUploadInputId = useId();
+  const returnLookupInputId = useId();
   const loanIdInputId = useId();
   const conditionNoteId = useId();
   const addBatteriesId = useId();
@@ -142,6 +183,11 @@ function StaffTerminalSessionBody({
   const [studentOrQr, setStudentOrQr] = useState<string>('');
   const [holdIdDraft, setHoldIdDraft] = useState<string>('');
   const [checkoutNeedCord, setCheckoutNeedCord] = useState<boolean>(false);
+
+  const [returnLookupQuery, setReturnLookupQuery] = useState<string>('');
+  const [matchedReturnLoan, setMatchedReturnLoan] = useState<LoanResponse | null>(null);
+  const [lookupEmptyNotice, setLookupEmptyNotice] = useState<string | null>(null);
+  const [isLookingUpLoan, setIsLookingUpLoan] = useState<boolean>(false);
 
   const [loanIdDraft, setLoanIdDraft] = useState<string>('');
   const [conditionNote, setConditionNote] = useState<string>('');
@@ -156,8 +202,16 @@ function StaffTerminalSessionBody({
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const isBusyRef = useRef<boolean>(false);
 
+  const [scannerOpen, setScannerOpen] = useState<boolean>(false);
+  const [scannerMode, setScannerMode] = useState<QrScannerMode>('checkout');
+  const [scannerInitialError, setScannerInitialError] = useState<string | null>(null);
+
+  const checkoutSubmitRef = useRef<HTMLButtonElement | null>(null);
+  const checkoutUploadInputRef = useRef<HTMLInputElement | null>(null);
   const loansAbortRef = useRef<AbortController | null>(null);
   const loansRequestSeqRef = useRef<number>(0);
+  const lookupAbortRef = useRef<AbortController | null>(null);
+  const lookupSeqRef = useRef<number>(0);
   const lastHandledLendingSeqRef = useRef<number>(0);
 
   const defaultCounter =
@@ -267,6 +321,7 @@ function StaffTerminalSessionBody({
     void fetchLoans();
     return () => {
       controller.abort();
+      lookupAbortRef.current?.abort();
     };
   }, [activeCounterId, fetchActiveAndOverdueLoans, handleApiError]);
 
@@ -288,11 +343,183 @@ function StaffTerminalSessionBody({
     });
   };
 
+  const displayedLoans: readonly LoanResponse[] = useMemo(
+    () =>
+      serverLoans !== null
+        ? serverLoans
+        : sessionTrackedLoans.filter(
+            (loan) =>
+              (loan.status === 'ACTIVE' || loan.status === 'OVERDUE') &&
+              (!activeCounterCode || loan.counterCode === activeCounterCode),
+          ),
+    [activeCounterCode, serverLoans, sessionTrackedLoans],
+  );
+
+  const parsedCheckoutScan = useMemo(
+    () => parsePowerLinkQrPayload(studentOrQr),
+    [studentOrQr],
+  );
+  const checkoutPreviewLabel = useMemo(
+    () => formatScanPreviewLabel(parsedCheckoutScan, t.staff),
+    [parsedCheckoutScan, t.staff],
+  );
+
+  const applyDecodedCheckoutScan = useCallback((rawText: string) => {
+    const parsed = parsePowerLinkQrPayload(rawText);
+    const normalized = normalizeParsedQrValue(parsed);
+    setStudentOrQr(normalized);
+    if (parsed.kind === 'legacy-hold' && parsed.holdId !== undefined) {
+      setHoldIdDraft((prev) => (prev.trim() === '' ? String(parsed.holdId) : prev));
+    }
+    window.setTimeout(() => {
+      checkoutSubmitRef.current?.focus();
+    }, 0);
+  }, []);
+
+  const handleReturnLookup = useCallback(
+    async (rawInput: string) => {
+      const parsed = parsePowerLinkQrPayload(rawInput);
+      const normalized = normalizeParsedQrValue(parsed);
+      setReturnLookupQuery(normalized);
+      setLookupEmptyNotice(null);
+
+      if (!normalized) {
+        setMatchedReturnLoan(null);
+        return;
+      }
+
+      if (parsed.kind === 'student' || parsed.kind === 'hold') {
+        lookupAbortRef.current?.abort();
+        const controller = new AbortController();
+        lookupAbortRef.current = controller;
+        const seq = ++lookupSeqRef.current;
+
+        setIsLookingUpLoan(true);
+        try {
+          // Cross-counter lookup omits counterId so a student can return/swap at any counter.
+          const remoteLoans = await getStaffLoans(
+            {
+              studentCode: parsed.studentCode,
+              status: ['ACTIVE', 'OVERDUE'],
+            },
+            apiClient,
+            controller.signal,
+          );
+          if (controller.signal.aborted || seq !== lookupSeqRef.current) {
+            return;
+          }
+
+          const candidates =
+            remoteLoans !== null
+              ? remoteLoans
+              : [...displayedLoans, ...sessionTrackedLoans].filter(
+                  (loan) =>
+                    (loan.status === 'ACTIVE' || loan.status === 'OVERDUE') &&
+                    loan.studentCode.toLowerCase() === parsed.studentCode.toLowerCase(),
+                );
+
+          const matched =
+            candidates.find((loan) => loan.status === 'OVERDUE') ??
+            candidates.find((loan) => loan.status === 'ACTIVE') ??
+            candidates[0] ??
+            null;
+
+          if (matched) {
+            setMatchedReturnLoan(matched);
+            setLoanIdDraft(String(matched.loanId));
+            setLookupEmptyNotice(null);
+          } else {
+            setMatchedReturnLoan(null);
+            setLookupEmptyNotice(t.staff.noActiveLoanForStudent(parsed.studentCode));
+          }
+        } catch (error) {
+          if (!isAbortError(error) && !controller.signal.aborted && seq === lookupSeqRef.current) {
+            handleApiError(error, 'staff');
+          }
+        } finally {
+          if (!controller.signal.aborted && seq === lookupSeqRef.current) {
+            setIsLookingUpLoan(false);
+          }
+        }
+        return;
+      }
+
+      const lower = normalized.toLowerCase();
+      const numericId = Number(normalized);
+      const localMatch =
+        displayedLoans.find(
+          (loan) =>
+            (Number.isSafeInteger(numericId) && numericId > 0 && loan.loanId === numericId) ||
+            loan.studentCode.toLowerCase() === lower ||
+            loan.batterySerial.toLowerCase() === lower,
+        ) ?? null;
+
+      if (localMatch) {
+        setMatchedReturnLoan(localMatch);
+        setLoanIdDraft(String(localMatch.loanId));
+        setLookupEmptyNotice(null);
+      } else {
+        setMatchedReturnLoan(null);
+        const targetLabel =
+          parsed.kind === 'pickup-code' || parsed.kind === 'legacy-hold'
+            ? parsed.pickupCode
+            : normalized;
+        setLookupEmptyNotice(t.staff.noActiveLoanForStudent(targetLabel));
+      }
+    },
+    [apiClient, displayedLoans, handleApiError, sessionTrackedLoans, t.staff],
+  );
+
+  const openScanner = useCallback((mode: QrScannerMode, initialError: string | null = null) => {
+    setScannerMode(mode);
+    setScannerInitialError(initialError);
+    setScannerOpen(true);
+  }, []);
+
+  const handleScannerDecoded = useCallback(
+    (decodedText: string) => {
+      if (scannerMode === 'checkout') {
+        applyDecodedCheckoutScan(decodedText);
+      } else {
+        void handleReturnLookup(decodedText);
+      }
+    },
+    [applyDecodedCheckoutScan, handleReturnLookup, scannerMode],
+  );
+
+  const handleDirectCheckoutUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+    try {
+      const { decodeImageFile } = await import('@hust-power/qr-decoder');
+      const result = await decodeImageFile(file);
+      if (result && result.text.trim().length > 0) {
+        applyDecodedCheckoutScan(result.text);
+        return;
+      }
+      openScanner('checkout', t.staff.qrDecodeFailed);
+    } catch {
+      openScanner('checkout', t.staff.qrDecodeFailed);
+    } finally {
+      if (checkoutUploadInputRef.current) {
+        checkoutUploadInputRef.current.value = '';
+      }
+    }
+  };
+
   const handleCheckoutSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isBusyRef.current || isBusy || !studentOrQr.trim()) {
       return;
     }
+    const parsed = parsePowerLinkQrPayload(studentOrQr);
+    const normalizedLookup = normalizeParsedQrValue(parsed);
+    if (!normalizedLookup) {
+      return;
+    }
+
     isBusyRef.current = true;
     setIsBusy(true);
     setSuccessMessage(null);
@@ -300,10 +527,12 @@ function StaffTerminalSessionBody({
       const parsedHoldId =
         holdIdDraft.trim() !== '' && Number.isFinite(Number(holdIdDraft))
           ? Number(holdIdDraft)
-          : undefined;
+          : parsed.kind === 'legacy-hold' && parsed.holdId !== undefined
+            ? parsed.holdId
+            : undefined;
       const loan = await staffCheckoutLoan(
         {
-          studentCodeOrQr: studentOrQr.trim(),
+          studentCodeOrQr: normalizedLookup,
           counterId: activeCounterId,
           holdId: parsedHoldId,
           needExtensionCord: checkoutNeedCord,
@@ -348,6 +577,15 @@ function StaffTerminalSessionBody({
       upsertTrackedLoan(updated);
       setSuccessMessage(t.staff.actionSuccessReturn(updated.loanId));
       setActionBanner(null);
+      if (String(updated.loanId) === loanIdDraft.trim()) {
+        setLoanIdDraft('');
+        setConditionNote('');
+      }
+      if (matchedReturnLoan?.loanId === updated.loanId) {
+        setMatchedReturnLoan(null);
+        setReturnLookupQuery('');
+        setLookupEmptyNotice(null);
+      }
       await Promise.all([refreshCounters(), loadStaffLoans(activeCounterId)]);
       if (studentCode) {
         void refreshStudentState(studentCode);
@@ -375,6 +613,9 @@ function StaffTerminalSessionBody({
         apiClient,
       );
       upsertTrackedLoan(updated);
+      if (matchedReturnLoan?.loanId === updated.loanId) {
+        setMatchedReturnLoan(updated);
+      }
       setSuccessMessage(
         t.staff.actionSuccessSwap(updated.loanId, updated.batterySerial),
       );
@@ -391,13 +632,15 @@ function StaffTerminalSessionBody({
     }
   };
 
+  const batteriesDelta = Math.max(0, Math.round(Number(addedBatteries) || 0));
+  const cordsDelta = Math.max(0, Math.round(Number(addedCords) || 0));
+  const isZeroRestock = batteriesDelta === 0 && cordsDelta === 0;
+
   const handleRestockSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isBusyRef.current || isBusy) {
+    if (isBusyRef.current || isBusy || isZeroRestock) {
       return;
     }
-    const batteriesDelta = Math.max(0, Math.round(Number(addedBatteries) || 0));
-    const cordsDelta = Math.max(0, Math.round(Number(addedCords) || 0));
     isBusyRef.current = true;
     setIsBusy(true);
     setSuccessMessage(null);
@@ -421,14 +664,12 @@ function StaffTerminalSessionBody({
     }
   };
 
-  const displayedLoans: readonly LoanResponse[] =
-    serverLoans !== null
-      ? serverLoans
-      : sessionTrackedLoans.filter(
-          (loan) =>
-            (loan.status === 'ACTIVE' || loan.status === 'OVERDUE') &&
-            (!activeCounterCode || loan.counterCode === activeCounterCode),
-        );
+  const handleLookupInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void handleReturnLookup(returnLookupQuery);
+    }
+  };
 
   const rateLimited = rateLimitRemainingSeconds > 0;
 
@@ -503,6 +744,38 @@ function StaffTerminalSessionBody({
             </h3>
           </div>
 
+          <div className="pl-ws-staff-scan-actions">
+            <button
+              type="button"
+              className="pl-btn pl-ws-compact-btn"
+              onClick={() => openScanner('checkout')}
+              disabled={isBusy || rateLimited}
+              data-testid="staff-scan-qr-checkout"
+            >
+              <Icon name="pl-camera" size={16} />
+              <span>{t.staff.scanQrCheckoutButton}</span>
+            </button>
+            <input
+              ref={checkoutUploadInputRef}
+              id={checkoutUploadInputId}
+              type="file"
+              accept="image/*"
+              className="pl-sr-only"
+              data-testid="staff-upload-qr-checkout-input"
+              onChange={(event) => void handleDirectCheckoutUpload(event)}
+            />
+            <button
+              type="button"
+              className="pl-btn pl-ws-compact-btn"
+              onClick={() => checkoutUploadInputRef.current?.click()}
+              disabled={isBusy || rateLimited}
+              data-testid="staff-upload-qr-checkout"
+            >
+              <Icon name="pl-upload" size={16} />
+              <span>{t.staff.uploadQrImageButton}</span>
+            </button>
+          </div>
+
           <form className="pl-ws-staff-form" onSubmit={handleCheckoutSubmit}>
             <div className="pl-ws-form-row">
               <label htmlFor={studentOrQrId} className="pl-ws-label">
@@ -515,9 +788,21 @@ function StaffTerminalSessionBody({
                 value={studentOrQr}
                 onChange={(event) => setStudentOrQr(event.target.value)}
                 placeholder={t.staff.studentOrQrPlaceholder}
+                data-testid="staff-checkout-input"
                 required
               />
             </div>
+
+            {checkoutPreviewLabel && (
+              <div
+                className="pl-chip pl-chip-loading pl-qr-preview-chip pl-tabular"
+                role="status"
+                data-testid="staff-checkout-qr-preview"
+              >
+                <Icon name="pl-qr" size={16} />
+                <span>{checkoutPreviewLabel}</span>
+              </div>
+            )}
 
             <div className="pl-ws-form-row">
               <label htmlFor={holdIdInputId} className="pl-ws-label">
@@ -544,9 +829,11 @@ function StaffTerminalSessionBody({
             </label>
 
             <button
+              ref={checkoutSubmitRef}
               type="submit"
               className="pl-btn pl-btn-primary pl-ws-full-btn"
               disabled={isBusy || rateLimited}
+              data-testid="staff-checkout-submit"
             >
               <Icon name="pl-power-bank" size={16} />
               <span>{t.staff.checkoutButton}</span>
@@ -563,6 +850,77 @@ function StaffTerminalSessionBody({
           </div>
 
           <div className="pl-ws-staff-form">
+            <div className="pl-ws-form-row">
+              <label htmlFor={returnLookupInputId} className="pl-ws-label">
+                {t.staff.returnLookupLabel}
+              </label>
+              <div className="pl-ws-staff-lookup-row">
+                <input
+                  id={returnLookupInputId}
+                  type="text"
+                  className="pl-ws-input pl-tabular"
+                  value={returnLookupQuery}
+                  onChange={(event) => setReturnLookupQuery(event.target.value)}
+                  onKeyDown={handleLookupInputKeyDown}
+                  placeholder={t.staff.returnLookupPlaceholder}
+                  data-testid="staff-return-lookup-input"
+                />
+                <button
+                  type="button"
+                  className="pl-btn pl-ws-compact-btn"
+                  disabled={isBusy || isLookingUpLoan || !returnLookupQuery.trim()}
+                  onClick={() => void handleReturnLookup(returnLookupQuery)}
+                  data-testid="staff-return-lookup-submit"
+                >
+                  <Icon name="pl-search" size={16} />
+                  <span>{isLookingUpLoan ? t.staff.returnLookupSearching : t.staff.returnLookupButton}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pl-btn pl-ws-compact-btn"
+                  disabled={isBusy || rateLimited}
+                  onClick={() => openScanner('return')}
+                  data-testid="staff-scan-qr-return"
+                >
+                  <Icon name="pl-camera" size={16} />
+                  <span>{t.staff.scanQrReturnButton}</span>
+                </button>
+              </div>
+            </div>
+
+            {matchedReturnLoan && (
+              <div
+                className="pl-qr-matched-loan-banner"
+                role="status"
+                data-testid="staff-matched-loan-banner"
+              >
+                <div className="pl-qr-matched-loan-head">
+                  <strong>{t.staff.matchedLoanBannerTitle}</strong>
+                  <span
+                    className={`pl-chip ${
+                      matchedReturnLoan.status === 'OVERDUE' ? 'pl-chip-down' : 'pl-chip-up'
+                    }`}
+                  >
+                    {t.lending.loanStatuses[matchedReturnLoan.status]}
+                  </span>
+                </div>
+                <p className="pl-ws-meta-line pl-tabular">
+                  #{matchedReturnLoan.loanId} · {matchedReturnLoan.studentCode} ·{' '}
+                  {matchedReturnLoan.batterySerial} · {matchedReturnLoan.counterCode}
+                </p>
+              </div>
+            )}
+
+            {lookupEmptyNotice && (
+              <p
+                className="pl-note pl-ws-compact-note"
+                role="status"
+                data-testid="staff-lookup-empty-notice"
+              >
+                {lookupEmptyNotice}
+              </p>
+            )}
+
             <div className="pl-ws-form-row">
               <label htmlFor={loanIdInputId} className="pl-ws-label">
                 {t.staff.loanIdLabel}
@@ -651,10 +1009,17 @@ function StaffTerminalSessionBody({
               />
             </div>
 
+            {isZeroRestock && (
+              <p className="pl-ws-inline-error" role="status" data-testid="staff-restock-zero-notice">
+                {t.staff.restockZeroDeltaNotice}
+              </p>
+            )}
+
             <button
               type="submit"
               className="pl-btn pl-btn-primary pl-ws-full-btn"
-              disabled={isBusy || rateLimited}
+              disabled={isBusy || rateLimited || isZeroRestock}
+              data-testid="staff-restock-submit"
             >
               <Icon name="pl-check" size={16} />
               <span>{t.staff.restockButton}</span>
@@ -727,6 +1092,21 @@ function StaffTerminalSessionBody({
           )}
         </div>
       </section>
+
+      {scannerOpen && (
+        <Suspense fallback={null}>
+          <LazyQrScannerModal
+            isOpen={scannerOpen}
+            mode={scannerMode}
+            initialError={scannerInitialError}
+            onDecoded={handleScannerDecoded}
+            onClose={() => {
+              setScannerOpen(false);
+              setScannerInitialError(null);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

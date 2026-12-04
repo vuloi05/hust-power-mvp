@@ -121,6 +121,7 @@ export function OutletMapWorkspace({
     handleLeaveActiveDesk,
     isLeavingDesk,
     deskMutationSeq,
+    setPreferredCounterId,
     jumpToLending,
     roomJumpTarget,
     acknowledgeRoomJump,
@@ -820,6 +821,14 @@ export function OutletMapWorkspace({
     ],
   );
 
+  const handleSelectCounter = useCallback(
+    (counterId: number) => {
+      setPreferredCounterId(counterId);
+      jumpToLending();
+    },
+    [jumpToLending, setPreferredCounterId],
+  );
+
   const handleClearFilters = useCallback(() => {
     setSearchInput('');
     setFilters(INITIAL_FILTERS);
@@ -1188,6 +1197,118 @@ export function OutletMapWorkspace({
       .slice(0, 3);
   }, [roomMap, rooms]);
 
+  const selectedRoomForStage = useMemo(
+    () =>
+      roomMap
+        ? {
+            ...roomMap.room,
+            resolvedShiftCode: roomMap.resolvedShiftCode,
+            previewNextShift: roomMap.previewNextShift,
+          }
+        : null,
+    [roomMap],
+  );
+
+  const activeUserDeskId =
+    activeDesk?.status === 'ACTIVE' ? activeDesk.deskId : null;
+
+  const handleSearchSubmitProp = useCallback(
+    (q: string) => {
+      void handleSearchSubmit(q);
+    },
+    [handleSearchSubmit],
+  );
+
+  const handleSelectRoomFromStage = useCallback(
+    (code: string) => {
+      void loadRoomDetail(code, selectedShiftCode, undefined, 'push');
+    },
+    [loadRoomDetail, selectedShiftCode],
+  );
+
+  const handleBackToBuilding = useCallback(() => {
+    roomDetailAbortRef.current?.abort();
+    roomDetailSeqRef.current += 1;
+    setLevel('building');
+    setRoomMap(null);
+    handleSelectDesk(null);
+    if (selectedBuildingCode) {
+      navigateMapUrl(`/map/${encodeURIComponent(selectedBuildingCode)}`);
+      void loadBuildingOverviewRooms(selectedBuildingCode, selectedShiftCode);
+    }
+  }, [
+    handleSelectDesk,
+    loadBuildingOverviewRooms,
+    navigateMapUrl,
+    selectedBuildingCode,
+    selectedShiftCode,
+  ]);
+
+  const handleToggleCollapseMobile = useCallback(() => {
+    setIsCollapsedMobile((prev) => !prev);
+  }, []);
+
+  const handleCloseInspector = useCallback(() => {
+    handleSelectDesk(null);
+  }, [handleSelectDesk]);
+
+  const handleJumpToLendingFromInspector = useCallback(() => {
+    jumpToLending(roomMap?.room.buildingCode ?? (selectedBuildingCode || undefined));
+  }, [jumpToLending, roomMap?.room.buildingCode, selectedBuildingCode]);
+
+  const activeRoomCode = roomMap?.room.code ?? null;
+  const renderedRoomItems = useMemo(
+    () =>
+      rooms.map((room) => {
+        const isSelected = activeRoomCode === room.code;
+        const freePorts = room.freePorts ?? 0;
+        const totalPorts = room.totalPorts ?? 0;
+        return (
+          <li key={room.code}>
+            <button
+              type="button"
+              className={`pl-ws-room-card ${isSelected ? 'is-selected' : ''}`}
+              onClick={() => {
+                void loadRoomDetail(room.code, selectedShiftCode, undefined, 'push');
+                void loadBuildingOverviewRooms(room.buildingCode, selectedShiftCode);
+              }}
+            >
+              <div className="pl-ws-room-card-top">
+                <strong className="pl-tabular">{room.code}</strong>
+                <span
+                  className={`pl-chip pl-tabular ${
+                    freePorts > 0 ? 'pl-chip-up' : 'pl-chip-down'
+                  }`}
+                >
+                  {freePorts}/{totalPorts} {t.common.portsUnit}
+                </span>
+              </div>
+              <span className="pl-ws-room-name">
+                {pickLocalizedName(language, room)}
+              </span>
+              <div className="pl-ws-room-meta pl-tabular">
+                <span>{t.outletMap.roomCapacityMeta(room.capacitySeats, freePorts, totalPorts)}</span>
+                <span>{t.outletMap.noiseLevels[room.noiseLevel]}</span>
+                {room.hasNearWindow && (
+                  <span className="pl-chip">{t.outletMap.nearWindowBadge}</span>
+                )}
+              </div>
+            </button>
+          </li>
+        );
+      }),
+    [
+      activeRoomCode,
+      language,
+      loadBuildingOverviewRooms,
+      loadRoomDetail,
+      rooms,
+      selectedShiftCode,
+      t.common.portsUnit,
+      t.outletMap,
+    ],
+  );
+
   const activeDeskPortCount =
     activeDesk?.status === 'ACTIVE' && activeDeskPortInfo?.deskId === activeDesk.deskId
       ? activeDeskPortInfo.count
@@ -1210,7 +1331,7 @@ export function OutletMapWorkspace({
           searchInput={searchInput}
           onSearchInputChange={setSearchInput}
           onFiltersChange={handleFiltersChange}
-          onSearchSubmit={(q) => void handleSearchSubmit(q)}
+          onSearchSubmit={handleSearchSubmitProp}
           onClearFilters={handleClearFilters}
         />
       </div>
@@ -1255,44 +1376,7 @@ export function OutletMapWorkspace({
             </div>
           ) : (
             <ul className="pl-ws-room-list">
-              {rooms.map((room) => {
-                const isSelected = roomMap?.room.code === room.code;
-                const freePorts = room.freePorts ?? 0;
-                const totalPorts = room.totalPorts ?? 0;
-                return (
-                  <li key={room.code}>
-                    <button
-                      type="button"
-                      className={`pl-ws-room-card ${isSelected ? 'is-selected' : ''}`}
-                      onClick={() => {
-                        void loadRoomDetail(room.code, selectedShiftCode, undefined, 'push');
-                        void loadBuildingOverviewRooms(room.buildingCode, selectedShiftCode);
-                      }}
-                    >
-                      <div className="pl-ws-room-card-top">
-                        <strong className="pl-tabular">{room.code}</strong>
-                        <span
-                          className={`pl-chip pl-tabular ${
-                            freePorts > 0 ? 'pl-chip-up' : 'pl-chip-down'
-                          }`}
-                        >
-                          {freePorts}/{totalPorts} {t.common.portsUnit}
-                        </span>
-                      </div>
-                      <span className="pl-ws-room-name">
-                        {pickLocalizedName(language, room)}
-                      </span>
-                      <div className="pl-ws-room-meta pl-tabular">
-                        <span>{t.outletMap.roomCapacityMeta(room.capacitySeats, freePorts, totalPorts)}</span>
-                        <span>{t.outletMap.noiseLevels[room.noiseLevel]}</span>
-                        {room.hasNearWindow && (
-                          <span className="pl-chip">{t.outletMap.nearWindowBadge}</span>
-                        )}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
+              {renderedRoomItems}
             </ul>
           )}
         </aside>
@@ -1309,39 +1393,22 @@ export function OutletMapWorkspace({
             onSelectFloor={setSelectedFloorNumber}
             buildingRooms={stageRooms}
             buildingCounters={buildingCounters}
-            selectedRoom={
-              roomMap
-                ? {
-                    ...roomMap.room,
-                    resolvedShiftCode: roomMap.resolvedShiftCode,
-                    previewNextShift: roomMap.previewNextShift,
-                  }
-                : null
-            }
+            selectedRoom={selectedRoomForStage}
             desks={enrichedDesks}
             selectedDeskId={selectedDeskId}
-            activeUserDeskId={activeDesk?.status === 'ACTIVE' ? activeDesk.deskId : null}
-            onSelectRoom={(code) => void loadRoomDetail(code, selectedShiftCode, undefined, 'push')}
+            activeUserDeskId={activeUserDeskId}
+            onSelectRoom={handleSelectRoomFromStage}
             onSelectDesk={handleSelectDesk}
+            onSelectCounter={handleSelectCounter}
             onBackToCampus={handleBackToCampus}
-            onBackToBuilding={() => {
-              roomDetailAbortRef.current?.abort();
-              roomDetailSeqRef.current += 1;
-              setLevel('building');
-              setRoomMap(null);
-              handleSelectDesk(null);
-              if (selectedBuildingCode) {
-                navigateMapUrl(`/map/${encodeURIComponent(selectedBuildingCode)}`);
-                void loadBuildingOverviewRooms(selectedBuildingCode, selectedShiftCode);
-              }
-            }}
+            onBackToBuilding={handleBackToBuilding}
             onJumpToNearestActive={handleJumpToNearestActive}
             contextualLandmark={contextualLandmark}
             hasActiveDeskFilter={hasActiveDeskFilter}
             isInspectorOpen={selectedDesk !== null}
             isLoading={isLoadingMap}
             isCollapsedMobile={isCollapsedMobile}
-            onToggleCollapseMobile={() => setIsCollapsedMobile((prev) => !prev)}
+            onToggleCollapseMobile={handleToggleCollapseMobile}
           />
 
           {(isRoomOutOfOutlets || isDeskFilterEmpty) && roomMap && (
@@ -1456,17 +1523,15 @@ export function OutletMapWorkspace({
           <DeskInspectorDrawer
             desk={selectedDesk}
             roomCode={roomMap?.room.code ?? null}
-            activeUserDeskId={activeDesk?.status === 'ACTIVE' ? activeDesk.deskId : null}
+            activeUserDeskId={activeUserDeskId}
             activeDesk={activeDesk}
             activeDeskPortCount={activeDeskPortCount}
-            onClose={() => handleSelectDesk(null)}
+            onClose={handleCloseInspector}
             onCheckIn={handleCheckIn}
             onSwitchDesk={handleSwitchDesk}
             onLeaveDesk={handleLeaveFromInspector}
             onReport={handleReportDesk}
-            onJumpToLending={() =>
-              jumpToLending(roomMap?.room.buildingCode ?? (selectedBuildingCode || undefined))
-            }
+            onJumpToLending={handleJumpToLendingFromInspector}
             isCheckingIn={isCheckingIn}
             isSwitchingDesk={isSwitchingDesk}
             isLeaving={isLeavingDesk}

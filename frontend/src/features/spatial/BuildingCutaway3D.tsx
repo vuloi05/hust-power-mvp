@@ -1,5 +1,5 @@
 import type { ThreeEvent } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { SpatialThemePalette } from './campusTheme';
 import type {
@@ -19,11 +19,14 @@ export interface BuildingCutaway3DProps {
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
   readonly onSelectRoom: (roomCode: string) => void;
+  readonly onSelectCounter?: (counterId: number) => void;
   readonly palette: SpatialThemePalette;
+  readonly onInvalidate?: () => void;
 }
 
 const FLOOR_SPACING_Y = 2.4;
 const FLOOR_CUTAWAY_GAP = 1.1;
+const BuildingInvalidateContext = createContext<(() => void) | undefined>(undefined);
 
 function CutawaySignPlate({
   title,
@@ -45,6 +48,7 @@ function CutawaySignPlate({
   readonly height?: number;
 }) {
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const invalidate = useContext(BuildingInvalidateContext);
   const bgStyle = bgColor.getStyle();
   const fgStyle = fgColor.getStyle();
   const borderStyle = borderColor.getStyle();
@@ -60,12 +64,13 @@ function CutawaySignPlate({
     }
     mat.map = tex;
     mat.needsUpdate = true;
+    invalidate?.();
     return () => {
       mat.map = null;
       mat.needsUpdate = true;
       tex.dispose();
     };
-  }, [bgStyle, borderStyle, fgStyle, subtitle, title]);
+  }, [bgStyle, borderStyle, fgStyle, invalidate, subtitle, title]);
 
   return (
     <mesh position={position}>
@@ -82,7 +87,9 @@ export function BuildingCutaway3D({
   buildingRooms,
   buildingCounters,
   onSelectRoom,
+  onSelectCounter,
   palette,
+  onInvalidate,
 }: BuildingCutaway3DProps) {
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
@@ -112,7 +119,8 @@ export function BuildingCutaway3D({
   ];
 
   return (
-    <group>
+    <BuildingInvalidateContext.Provider value={onInvalidate}>
+      <group>
       {/* Architectural Courtyard Base Plinth (No gridHelper) */}
       <mesh position={[0, -0.05, 0]} receiveShadow>
         <boxGeometry args={[slabW + 12, 0.1, slabD + 12]} />
@@ -219,11 +227,19 @@ export function BuildingCutaway3D({
             {countersOnFloor.map((counter, idx) => {
               const offsetX = -slabW * 0.22 + idx * 4.2;
               const hasStock = counter.availableBatteries > 0;
+              const handleCounterClick = (event: ThreeEvent<MouseEvent>): void => {
+                event.stopPropagation();
+                if (onSelectCounter) {
+                  onSelectCounter(counter.id);
+                } else {
+                  onSelectFloor(floorNum);
+                }
+              };
               return (
                 <group
                   key={counter.id}
                   position={[offsetX, 0.2, slabD * 0.22]}
-                  onClick={handleFloorClick}
+                  onClick={handleCounterClick}
                 >
                   {/* Counter base */}
                   <mesh position={[0, 0.45, 0]} castShadow>
@@ -323,5 +339,6 @@ export function BuildingCutaway3D({
         );
       })}
     </group>
+    </BuildingInvalidateContext.Provider>
   );
 }

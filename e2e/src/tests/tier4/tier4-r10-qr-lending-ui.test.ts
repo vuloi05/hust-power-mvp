@@ -1,0 +1,932 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { deflateSync } from "node:zlib";
+import {
+  type CdpPageSession,
+  dispatchClickAtSelector,
+  dispatchInputText,
+  findBrowserExecutable,
+  launchCdpBrowser,
+  setContextCookies,
+  setPreloadScript,
+  setViewport,
+  waitForCondition,
+  withIsolatedCdpPage,
+} from "../../cdp-browser.js";
+import { TestTracker } from "../../cleanup.js";
+import { generateSyntheticStudentCode, HttpClient } from "../../client.js";
+import { type E2EConfig, loadConfig, resolveDefaultTestPassword } from "../../config.js";
+import { createMockServer, type MockServerInstance } from "../../mock-server.js";
+import {
+  assertProblemDetailSchema,
+  findCounterByCode,
+  loginWithCookie,
+  obtainStaffToken,
+} from "../tier1/_helpers.js";
+
+const REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "..",
+  "..",
+);
+const FRONTEND_DIST_INDEX = path.join(REPO_ROOT, "frontend", "dist", "index.html");
+const QR_ENCODER_DIST = path.join(REPO_ROOT, "packages", "qr-encoder", "dist", "index.js");
+const QR_DECODER_DIST = path.join(REPO_ROOT, "packages", "qr-decoder", "dist", "index.js");
+const AUTHORIZED_SAMPLE_IMAGE = path.join(REPO_ROOT, "Server", "1c4eff571bc89b96c2d9.jpg");
+
+interface QrMatrixLike {
+  readonly version: number;
+  readonly size: number;
+  readonly modules: Uint8Array;
+}
+
+interface QrImageDataLike {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8ClampedArray;
+}
+
+interface QrEncoderModule {
+  encodeQrMatrix: (
+    text: string,
+    options?: { readonly ecLevel?: "L" | "M" | "Q" | "H"; readonly quietZone?: number },
+  ) => QrMatrixLike;
+  renderQrToImageData: (matrix: QrMatrixLike, modulePx?: number) => QrImageDataLike;
+}
+
+interface QrDecodeResultLike {
+  readonly text: string;
+}
+
+interface QrDecoderModule {
+  decodeImageDataSync: (
+    imageData: QrImageDataLike,
+    options?: { readonly preferNative?: boolean },
+  ) => QrDecodeResultLike | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+async function loadQrWorkspacePackages(): Promise<{
+  encoder: QrEncoderModule;
+  decoder: QrDecoderModule;
+}> {
+  assert.equal(
+    existsSync(QR_ENCODER_DIST),
+    true,
+    `Missing built @hust-power/qr-encoder at ${QR_ENCODER_DIST}`,
+  );
+  assert.equal(
+    existsSync(QR_DECODER_DIST),
+    true,
+    `Missing built @hust-power/qr-decoder at ${QR_DECODER_DIST}`,
+  );
+
+  const encRaw: unknown = await import(pathToFileURL(QR_ENCODER_DIST).href);
+  const decRaw: unknown = await import(pathToFileURL(QR_DECODER_DIST).href);
+
+  if (
+    !isRecord(encRaw) ||
+    typeof encRaw["encodeQrMatrix"] !== "function" ||
+    typeof encRaw["renderQrToImageData"] !== "function"
+  ) {
+    throw new Error("Invalid @hust-power/qr-encoder module exports");
+  }
+  if (!isRecord(decRaw) || typeof decRaw["decodeImageDataSync"] !== "function") {
+    throw new Error("Invalid @hust-power/qr-decoder module exports");
+  }
+
+  return {
+    encoder: {
+      encodeQrMatrix: encRaw["encodeQrMatrix"] as QrEncoderModule["encodeQrMatrix"],
+      renderQrToImageData: encRaw["renderQrToImageData"] as QrEncoderModule["renderQrToImageData"],
+    },
+    decoder: {
+      decodeImageDataSync: decRaw["decodeImageDataSync"] as QrDecoderModule["decodeImageDataSync"],
+    },
+  };
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const b of bytes) {
+    const idx = (c ^ b) & 0xff;
+    c = (CRC32_TABLE[idx] ?? 0) ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Buffer {
+  const typeBytes = Buffer.from(type, "ascii");
+  const lenBuf = Buffer.allocUnsafe(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBytes, data]);
+  const crcBuf = Buffer.allocUnsafe(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, crcInput, crcBuf]);
+}
+
+function encodeRgbaToPng(image: QrImageDataLike): Buffer {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.allocUnsafe(13);
+  ihdr.writeUInt32BE(image.width, 0);
+  ihdr.writeUInt32BE(image.height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const stride = image.width * 4;
+  const rawScanlines = Buffer.allocUnsafe((stride + 1) * image.height);
+  for (let y = 0; y < image.height; y += 1) {
+    const rowStart = y * (stride + 1);
+    rawScanlines[rowStart] = 0; // filter type None
+    const srcStart = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      rawScanlines[rowStart + 1 + x] = image.data[srcStart + x] ?? 255;
+    }
+  }
+
+  const compressed = deflateSync(rawScanlines);
+  return Buffer.concat([
+    signature,
+    makePngChunk("IHDR", ihdr),
+    makePngChunk("IDAT", compressed),
+    makePngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+async function navigateAndWaitReady(
+  session: CdpPageSession,
+  url: string,
+  timeoutMs: number,
+): Promise<void> {
+  const loadPromise = session.waitForEvent("Page.loadEventFired", timeoutMs);
+  const nav = await session.send("Page.navigate", { url }, timeoutMs);
+  const navError = typeof nav["errorText"] === "string" ? nav["errorText"] : "";
+  if (navError.length > 0) {
+    void loadPromise.catch(() => undefined);
+    throw new Error(`CDP navigation error on ${url}: ${navError}`);
+  }
+  await loadPromise;
+
+  const ready = await waitForCondition<boolean>(
+    session,
+    `() => {
+      const root = document.getElementById('root');
+      if (!root || root.childElementCount === 0) return false;
+      if (root.querySelector('[aria-busy="true"], .pl-loading, .pl-route-loading')) return false;
+      return root.querySelectorAll('main, header, section, button, svg').length > 0;
+    }`,
+    timeoutMs,
+  );
+  assert.equal(ready.ok, true, `App did not finish loading on ${url}`);
+}
+
+async function uploadFileViaCdp(
+  session: CdpPageSession,
+  selector: string,
+  filePath: string,
+): Promise<void> {
+  await session.send("DOM.enable");
+  const doc = await session.send("DOM.getDocument", { depth: -1 });
+  const rootObj = doc["root"];
+  const rootNodeId =
+    isRecord(rootObj) && typeof rootObj["nodeId"] === "number" ? rootObj["nodeId"] : 0;
+  assert.ok(rootNodeId > 0, "Failed resolving DOM document root nodeId");
+
+  const queryRes = await session.send("DOM.querySelector", {
+    nodeId: rootNodeId,
+    selector,
+  });
+  const nodeId = typeof queryRes["nodeId"] === "number" ? queryRes["nodeId"] : 0;
+  assert.ok(nodeId > 0, `File input not found for selector: ${selector}`);
+
+  await session.send("DOM.setFileInputFiles", {
+    nodeId,
+    files: [filePath],
+  });
+}
+
+await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX & Spatial Counter Jump", async () => {
+  let baseConfig: E2EConfig;
+  let ownDistMock: MockServerInstance | null = null;
+  let effectiveConfig: E2EConfig;
+  let client: HttpClient;
+  let staffToken: string;
+
+  before(async () => {
+    baseConfig = loadConfig();
+    if (baseConfig.mockMode) {
+      const fallbackPass = resolveDefaultTestPassword();
+      ownDistMock = await createMockServer({
+        staffPassword: baseConfig.staffPassword || fallbackPass,
+        adminPassword: baseConfig.adminPassword || fallbackPass,
+        studentPassword: baseConfig.studentPassword || fallbackPass,
+        serveFrontendDist: existsSync(FRONTEND_DIST_INDEX),
+      });
+      effectiveConfig = {
+        ...baseConfig,
+        baseUrl: ownDistMock.url,
+        apiUrl: ownDistMock.url,
+        aiUrl: ownDistMock.url,
+        staffPassword: baseConfig.staffPassword || fallbackPass,
+        adminPassword: baseConfig.adminPassword || fallbackPass,
+        studentPassword: baseConfig.studentPassword || fallbackPass,
+      };
+    } else {
+      effectiveConfig = baseConfig;
+    }
+    client = new HttpClient(effectiveConfig);
+    staffToken = await obtainStaffToken(client);
+  });
+
+  after(async () => {
+    if (ownDistMock) {
+      await ownDistMock.close();
+      ownDistMock = null;
+    }
+  });
+
+  await it("enforces Permissions-Policy camera=(self) and PL-9999 400 rejection without walk-in loan", async () => {
+    const [rootRes, d9] = await Promise.all([
+      client.getText("/", { target: "base" }),
+      findCounterByCode(client, "D9-T1"),
+    ]);
+    assert.equal(rootRes.status, 200);
+    const permissions = (rootRes.headers.get("permissions-policy") ?? "").toLowerCase();
+    assert.ok(permissions.includes("camera=(self)"), `Unexpected Permissions-Policy: ${permissions}`);
+    assert.equal(permissions.includes("camera=()"), false);
+
+    const rejectRes = await client.staffCheckout(staffToken, {
+      studentCodeOrQr: "PL-9999",
+      counterId: d9.id,
+    });
+    assertProblemDetailSchema(
+      rejectRes,
+      400,
+      "VALIDATION_ERROR",
+      "PL-9999 checkout must fail with 400 VALIDATION_ERROR",
+    );
+
+    const loansCheck = await client.getStaffLoans(staffToken, { studentCode: "PL-9999" });
+    assert.equal(loansCheck.status, 200);
+    assert.equal(loansCheck.json?.length ?? 0, 0, "PL-9999 must not create a walk-in loan");
+  });
+
+  await it("verifies Level-2 2D counter jump, real Hold QR SVG decode, /staff/terminal upload/checkout/cross-counter return & 1c4eff571bc89b96c2d9.jpg", async (t) => {
+    if (effectiveConfig.mockMode && !existsSync(FRONTEND_DIST_INDEX)) {
+      t.skip("frontend/dist/index.html is not built; skipping real-SPA CDP UI verification");
+      return;
+    }
+    if (!findBrowserExecutable()) {
+      t.skip("No headless Chrome/Edge executable available for CDP verification");
+      return;
+    }
+
+    const { encoder, decoder } = await loadQrWorkspacePackages();
+    const tracker = new TestTracker();
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "hust-power-r10-qr-"));
+    const browser = await launchCdpBrowser(effectiveConfig.requestTimeoutMs);
+
+    const studentCode = generateSyntheticStudentCode("R10QR");
+    const studentPass = "Round10QrTest!2026";
+    const regRes = await client.register({
+      studentCode,
+      displayName: "Round10 QR Student",
+      email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+      password: studentPass,
+    });
+    assert.equal(regRes.status, 201, `Student register failed: ${regRes.rawText}`);
+    const studentToken = regRes.json?.token ?? "";
+    assert.ok(studentToken.length > 0);
+    const studentSessionRes = await loginWithCookie(client, studentCode, studentPass);
+    const studentCookieVal = studentSessionRes.cookie.slice("HUST_POWER_SESSION=".length);
+
+    const staffSessionRes = await loginWithCookie(
+      client,
+      effectiveConfig.staffUsername,
+      effectiveConfig.staffPassword,
+    );
+    const staffCookieVal = staffSessionRes.cookie.slice("HUST_POWER_SESSION=".length);
+
+    try {
+      // 1. Level-2 Building 2D counter pill click -> /lending with counter pre-selected + Hold QR SVG decode
+      let expectedHoldQrPayload = "";
+      let expectedPickupCode = "";
+
+      await withIsolatedCdpPage(
+        effectiveConfig.requestTimeoutMs,
+        async ({ session }) => {
+          await setPreloadScript(
+            session,
+            [
+              "sessionStorage.setItem('hust_power.intro_splash.seen','1');",
+              "localStorage.setItem('powerlink.onboarding.dismissed','1');",
+              "localStorage.setItem('powerlink.spatial.viewMode','2d');",
+              "localStorage.setItem('powerlink.language','vi');",
+              "localStorage.setItem('powerlink.theme','light');",
+            ].join("\n"),
+          );
+          await setViewport(session, { width: 1280, height: 800, mobile: false });
+          await setContextCookies(session, effectiveConfig.baseUrl, [
+            { name: "HUST_POWER_SESSION", value: studentCookieVal, url: effectiveConfig.baseUrl },
+          ]);
+
+          await navigateAndWaitReady(
+            session,
+            `${effectiveConfig.baseUrl}/map/TQB`,
+            effectiveConfig.requestTimeoutMs,
+          );
+
+          const counterPillReady = await waitForCondition<{ counterId: string; text: string }>(
+            session,
+            `() => {
+              if (document.querySelector('.pl-spatial-breadcrumbs .pl-chip-loading')) return false;
+              const pill = document.querySelector('button.pl-spatial-counter-pill[data-counter-id]');
+              if (!pill) return false;
+              const id = pill.getAttribute('data-counter-id') ?? '';
+              const rect = pill.getBoundingClientRect();
+              if (!id || rect.width <= 0 || rect.height <= 0) return false;
+              return { counterId: id, text: (pill.textContent ?? '').trim() };
+            }`,
+            8000,
+          );
+          assert.equal(
+            counterPillReady.ok,
+            true,
+            "Expected Level-2 Building 2D button.pl-spatial-counter-pill[data-counter-id] on /map/TQB",
+          );
+          const clickedCounterId = Number(counterPillReady.value?.counterId ?? "0");
+          assert.ok(clickedCounterId > 0);
+          const countersRes = await client.getCounters();
+          const expectedCounter = countersRes.json?.find((c) => c.id === clickedCounterId);
+          assert.ok(expectedCounter, `Expected counter id=${clickedCounterId} in /api/v1/counters`);
+
+          await dispatchClickAtSelector(
+            session,
+            `button.pl-spatial-counter-pill[data-counter-id="${clickedCounterId}"]`,
+          );
+
+          const jumpedToLending = await waitForCondition<{
+            pathname: string;
+            selectedCardCode: string;
+            holdPanelChip: string;
+          }>(
+            session,
+            `() => {
+              if (window.location.pathname !== '/lending') return false;
+              const selectedStrong = document.querySelector('.pl-ws-counter-card.is-selected strong');
+              const holdChip = document.querySelector('.pl-ws-hold-panel .pl-panel-header .pl-chip');
+              if (!selectedStrong || !holdChip) return false;
+              return {
+                pathname: window.location.pathname,
+                selectedCardCode: (selectedStrong.textContent ?? '').trim(),
+                holdPanelChip: (holdChip.textContent ?? '').trim(),
+              };
+            }`,
+            6000,
+          );
+          if (!jumpedToLending.ok) {
+            const diag = await session.evaluate<string>(`JSON.stringify({
+              pathname: window.location.pathname,
+              pillCount: document.querySelectorAll('button.pl-spatial-counter-pill').length,
+              selectedStrong: document.querySelector('.pl-ws-counter-card.is-selected strong')?.textContent ?? null,
+              holdChip: document.querySelector('.pl-ws-hold-panel .pl-panel-header .pl-chip')?.textContent ?? null,
+              h1: document.querySelector('h1, h2')?.textContent ?? null,
+              errors: ${JSON.stringify(session.getErrors())},
+            })`);
+            assert.fail(`Clicking Level-2 counter pill did not navigate to /lending: ${diag}`);
+          }
+          assert.equal(jumpedToLending.value?.selectedCardCode, expectedCounter.code);
+          assert.equal(jumpedToLending.value?.holdPanelChip, expectedCounter.code);
+
+          // Select D9-T1 (guaranteed stocked counter) and create Quick Hold
+          const d9Selected = await session.evaluate<boolean>(`(() => {
+            const buttons = Array.from(document.querySelectorAll('.pl-ws-counter-select-btn'));
+            const d9Btn = buttons.find((b) => (b.textContent ?? '').includes('D9-T1'));
+            if (!d9Btn) return false;
+            d9Btn.click();
+            return true;
+          })()`);
+          assert.equal(d9Selected, true, "Expected D9-T1 counter button on /lending");
+
+          const d9ChipReady = await waitForCondition<boolean>(
+            session,
+            `() => (document.querySelector('.pl-ws-hold-panel .pl-panel-header .pl-chip')?.textContent ?? '').trim() === 'D9-T1'`,
+            3000,
+          );
+          assert.equal(d9ChipReady.ok, true);
+
+          await dispatchClickAtSelector(
+            session,
+            ".pl-ws-hold-panel .pl-ws-hold-form button.pl-btn-primary",
+          );
+
+          const qrReady = await waitForCondition<{
+            pickupCode: string;
+            qrVersion: number;
+            qrModules: number;
+            viewBox: string;
+            rectFill: string;
+            pathFill: string;
+            outerHtml: string;
+          }>(
+            session,
+            `() => {
+              const card = document.querySelector('.pl-ws-active-hold-card');
+              const svg = card ? card.querySelector('svg.pl-qr-matrix') : null;
+              const pickupEl = card ? card.querySelector('.pl-ws-pickup-code') : null;
+              if (!svg || !pickupEl) return false;
+              const rect = svg.querySelector('rect');
+              const path = svg.querySelector('path');
+              if (!rect || !path) return false;
+              const qrVersion = Number(svg.getAttribute('data-qr-version') || '0');
+              const qrModules = Number(svg.getAttribute('data-qr-modules') || '0');
+              if (qrVersion < 1 || qrModules < 21) return false;
+              return {
+                pickupCode: (pickupEl.textContent ?? '').trim(),
+                qrVersion,
+                qrModules,
+                viewBox: svg.getAttribute('viewBox') ?? '',
+                rectFill: getComputedStyle(rect).fill,
+                pathFill: getComputedStyle(path).fill,
+                outerHtml: svg.outerHTML,
+              };
+            }`,
+            8000,
+          );
+          assert.equal(qrReady.ok, true, "Active Hold QrMatrixSvg did not render on /lending");
+          assert.ok(qrReady.value);
+
+          const statusRes = await client.getStudentLendingStatus({ bearerToken: studentToken });
+          assert.equal(statusRes.status, 200);
+          const activeHold = statusRes.json?.activeHold;
+          assert.ok(activeHold, "Expected activeHold in /api/v1/student/lending-status");
+          tracker.trackHold({
+            holdId: activeHold.holdId,
+            studentCode,
+            bearerToken: studentToken,
+          });
+
+          expectedPickupCode = activeHold.pickupCode;
+          expectedHoldQrPayload = activeHold.qrPayload;
+          assert.equal(qrReady.value.pickupCode, expectedPickupCode);
+          assert.equal(
+            expectedHoldQrPayload,
+            `powerlink://hold/${expectedPickupCode}/${studentCode}`,
+          );
+
+          const vbParts = qrReady.value.viewBox.split(/\s+/).map(Number);
+          assert.equal(vbParts.length, 4);
+          const vbSize = vbParts[2] ?? 0;
+          assert.equal(vbParts[3], vbSize);
+          assert.equal(qrReady.value.qrModules, 4 * qrReady.value.qrVersion + 17);
+          assert.ok(
+            vbSize >= qrReady.value.qrModules + 8 && vbSize >= 29,
+            `Expected viewBox >= modules + 8 (>=29), got ${qrReady.value.viewBox} for modules=${qrReady.value.qrModules}`,
+          );
+          assert.equal(qrReady.value.rectFill, "rgb(255, 255, 255)");
+          assert.equal(qrReady.value.pathFill, "rgb(17, 24, 39)");
+
+          // Rasterize the rendered DOM SVG onto an in-page <canvas> and decode with @hust-power/qr-decoder
+          const rasterSize = vbSize * 8;
+          const rasterPixels = await session.evaluate<number[]>(`(async () => {
+            const svg = document.querySelector('.pl-ws-active-hold-card svg.pl-qr-matrix');
+            if (!svg) throw new Error('Missing QR SVG');
+            const rect = svg.querySelector('rect');
+            const path = svg.querySelector('path');
+            const bgColor = rect ? getComputedStyle(rect).fill : '#ffffff';
+            const fgColor = path ? getComputedStyle(path).fill : '#111827';
+            const cloned = svg.cloneNode(true);
+            cloned.setAttribute('width', '${rasterSize}');
+            cloned.setAttribute('height', '${rasterSize}');
+            const clonedRect = cloned.querySelector('rect');
+            const clonedPath = cloned.querySelector('path');
+            if (clonedRect) clonedRect.setAttribute('fill', bgColor);
+            if (clonedPath) clonedPath.setAttribute('fill', fgColor);
+            const xml = new XMLSerializer().serializeToString(cloned);
+            const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+              img.onload = () => resolve(true);
+              img.onerror = () => reject(new Error('Failed rasterizing QR SVG'));
+              img.src = dataUrl;
+            });
+            const canvas = document.createElement('canvas');
+            canvas.width = ${rasterSize};
+            canvas.height = ${rasterSize};
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('2D context unavailable');
+            ctx.drawImage(img, 0, 0, ${rasterSize}, ${rasterSize});
+            const imgData = ctx.getImageData(0, 0, ${rasterSize}, ${rasterSize});
+            return Array.from(imgData.data);
+          })()`);
+
+          const decodedHold = decoder.decodeImageDataSync(
+            {
+              width: rasterSize,
+              height: rasterSize,
+              data: new Uint8ClampedArray(rasterPixels),
+            },
+            { preferNative: false },
+          );
+          assert.ok(decodedHold, "Expected @hust-power/qr-decoder to decode DOM Hold QR SVG");
+          assert.equal(decodedHold.text, expectedHoldQrPayload);
+
+          // Verify Dark Mode preserves light background & dark module contrast
+          await dispatchClickAtSelector(session, 'button.pl-ws-theme-switch[role="switch"]');
+          const darkPolarityOk = await waitForCondition<{ rectFill: string; pathFill: string }>(
+            session,
+            `() => {
+              if (document.documentElement.getAttribute('data-theme') !== 'dark') return false;
+              const svg = document.querySelector('.pl-ws-active-hold-card svg.pl-qr-matrix');
+              const rect = svg?.querySelector('rect');
+              const path = svg?.querySelector('path');
+              if (!rect || !path) return false;
+              return { rectFill: getComputedStyle(rect).fill, pathFill: getComputedStyle(path).fill };
+            }`,
+            3000,
+          );
+          assert.equal(darkPolarityOk.ok, true);
+          assert.equal(darkPolarityOk.value?.rectFill, "rgb(255, 255, 255)");
+          assert.equal(darkPolarityOk.value?.pathFill, "rgb(17, 24, 39)");
+
+          assert.equal(
+            session.getErrors().length,
+            0,
+            `Unexpected console/page errors on /map + /lending: ${session.getErrors().join(" | ")}`,
+          );
+        },
+        browser,
+      );
+
+      // 2. /staff/terminal QR Scanner Modal -> camera fallback -> invalid upload -> Hold QR upload -> checkout -> cross-counter lookup -> return
+      const invalidPngPath = path.join(tempDir, "invalid.png");
+      const validHoldPngPath = path.join(tempDir, "hold-qr.png");
+      const solidGray = new Uint8ClampedArray(64 * 64 * 4);
+      for (let i = 0; i < solidGray.length; i += 4) {
+        solidGray[i] = 160;
+        solidGray[i + 1] = 160;
+        solidGray[i + 2] = 160;
+        solidGray[i + 3] = 255;
+      }
+      writeFileSync(invalidPngPath, encodeRgbaToPng({ width: 64, height: 64, data: solidGray }));
+
+      const holdMatrix = encoder.encodeQrMatrix(expectedHoldQrPayload, {
+        ecLevel: "M",
+        quietZone: 4,
+      });
+      const holdRaster = encoder.renderQrToImageData(holdMatrix, 8);
+      writeFileSync(validHoldPngPath, encodeRgbaToPng(holdRaster));
+
+      const [d9Counter, tcCounter] = await Promise.all([
+        findCounterByCode(client, "D9-T1"),
+        findCounterByCode(client, "TC-T1"),
+      ]);
+
+      await withIsolatedCdpPage(
+        effectiveConfig.requestTimeoutMs,
+        async ({ session }) => {
+          await setPreloadScript(
+            session,
+            [
+              "sessionStorage.setItem('hust_power.intro_splash.seen','1');",
+              "localStorage.setItem('powerlink.onboarding.dismissed','1');",
+              "localStorage.setItem('powerlink.language','vi');",
+              "localStorage.setItem('powerlink.theme','light');",
+            ].join("\n"),
+          );
+          await setViewport(session, { width: 1280, height: 800, mobile: false });
+          await setContextCookies(session, effectiveConfig.baseUrl, [
+            { name: "HUST_POWER_SESSION", value: staffCookieVal, url: effectiveConfig.baseUrl },
+          ]);
+
+          await navigateAndWaitReady(
+            session,
+            `${effectiveConfig.baseUrl}/staff/terminal`,
+            effectiveConfig.requestTimeoutMs,
+          );
+
+          const scanBtnReady = await waitForCondition<boolean>(
+            session,
+            `() => Boolean(document.querySelector('[data-testid="staff-scan-qr-checkout"]'))`,
+            8000,
+          );
+          assert.equal(scanBtnReady.ok, true, "Expected staff-scan-qr-checkout button on /staff/terminal");
+
+          // Verify dynamic @hust-power/qr-decoder import via direct checkout image upload
+          await uploadFileViaCdp(session, '[data-testid="staff-upload-qr-checkout-input"]', validHoldPngPath);
+          const directUploadOk = await waitForCondition<{ inputVal: string; previewText: string }>(
+            session,
+            `() => {
+              const input = document.querySelector('section[aria-labelledby="pl-staff-checkout-heading"] input[type="text"]');
+              const preview = document.querySelector('[data-testid="staff-checkout-qr-preview"]');
+              if (!(input instanceof HTMLInputElement) || !preview) return false;
+              if (!input.value.trim()) return false;
+              return { inputVal: input.value, previewText: (preview.textContent ?? '').trim() };
+            }`,
+            8000,
+          );
+          assert.equal(
+            directUploadOk.ok,
+            true,
+            "Expected direct upload via dynamic @hust-power/qr-decoder import to populate checkout input",
+          );
+          assert.equal(directUploadOk.value?.inputVal, expectedHoldQrPayload);
+
+          // Open lazy-loaded QR Scanner Modal and confirm camera fallback renders cleanly when webcam unavailable
+          await dispatchClickAtSelector(session, '[data-testid="staff-scan-qr-checkout"]');
+          const fallbackVisible = await waitForCondition<string>(
+            session,
+            `() => {
+              const modal = document.querySelector('[data-testid="qr-scanner-modal"]');
+              const notice = document.querySelector('[data-testid="qr-modal-camera-fallback"]');
+              if (!modal || !notice) return false;
+              const txt = (notice.textContent ?? '').trim();
+              return txt.length > 0 ? txt : false;
+            }`,
+            8000,
+          );
+          assert.equal(
+            fallbackVisible.ok,
+            true,
+            "Expected [data-testid=\"qr-modal-camera-fallback\"] when camera is unavailable",
+          );
+
+          // Upload invalid PNG -> decode error alert shows and modal stays open
+          await uploadFileViaCdp(session, '[data-testid="qr-modal-file-input"]', invalidPngPath);
+          const decodeErrVisible = await waitForCondition<boolean>(
+            session,
+            `() => {
+              const modal = document.querySelector('[data-testid="qr-scanner-modal"]');
+              const err = document.querySelector('[data-testid="qr-modal-decode-error"]');
+              return Boolean(modal && err && (err.textContent ?? '').trim().length > 0);
+            }`,
+            5000,
+          );
+          assert.equal(
+            decodeErrVisible.ok,
+            true,
+            "Expected [data-testid=\"qr-modal-decode-error\"] while modal remains open on invalid image",
+          );
+
+          // Upload valid Hold QR PNG -> modal closes, checkout input & preview populate
+          await uploadFileViaCdp(session, '[data-testid="qr-modal-file-input"]', validHoldPngPath);
+          const checkoutPopulated = await waitForCondition<{
+            inputVal: string;
+            previewText: string;
+          }>(
+            session,
+            `() => {
+              if (document.querySelector('[data-testid="qr-scanner-modal"]')) return false;
+              const input = document.querySelector('section[aria-labelledby="pl-staff-checkout-heading"] input[type="text"]');
+              const preview = document.querySelector('[data-testid="staff-checkout-qr-preview"]');
+              if (!(input instanceof HTMLInputElement) || !preview) return false;
+              if (!input.value.trim()) return false;
+              return { inputVal: input.value, previewText: (preview.textContent ?? '').trim() };
+            }`,
+            5000,
+          );
+          assert.equal(
+            checkoutPopulated.ok,
+            true,
+            "Expected modal close + populated checkout input + preview chip after valid Hold QR upload",
+          );
+          assert.equal(checkoutPopulated.value?.inputVal, expectedHoldQrPayload);
+          assert.ok(checkoutPopulated.value?.previewText.includes(expectedPickupCode));
+          assert.ok(checkoutPopulated.value?.previewText.includes(studentCode));
+
+          // Click Checkout submit -> issues loan at D9-T1
+          await dispatchClickAtSelector(session, '[data-testid="staff-checkout-submit"]');
+          const checkedOutOk = await waitForCondition<string>(
+            session,
+            `() => {
+              const banner = document.querySelector('.pl-ws-staff-header-panel .pl-chip-up[role="status"]');
+              if (!banner) return false;
+              const txt = (banner.textContent ?? '').trim();
+              return txt.includes('#') ? txt : false;
+            }`,
+            6000,
+          );
+          assert.equal(checkedOutOk.ok, true, "Expected checkout success status chip on /staff/terminal");
+
+          const activeLoansRes = await client.getStaffLoans(staffToken, {
+            studentCode,
+            status: "ACTIVE",
+          });
+          assert.equal(activeLoansRes.status, 200);
+          const issuedLoan = activeLoansRes.json?.[0];
+          assert.ok(issuedLoan, `Expected ACTIVE loan for ${studentCode}`);
+          tracker.trackLoan({ loanId: issuedLoan.loanId, counterId: d9Counter.id });
+
+          // Switch terminal counter to TC-T1 to prove cross-counter lookup & return
+          const switchedCounter = await session.evaluate<boolean>(`(() => {
+            const sel = document.querySelector('.pl-ws-staff-counter-control select');
+            if (!(sel instanceof HTMLSelectElement)) return false;
+            const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+            if (!setter) return false;
+            setter.call(sel, '${tcCounter.id}');
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+          })()`);
+          assert.equal(switchedCounter, true, "Failed switching terminal counter select to TC-T1");
+
+          await dispatchInputText(
+            session,
+            '[data-testid="staff-return-lookup-input"]',
+            expectedHoldQrPayload,
+          );
+          await dispatchClickAtSelector(session, '[data-testid="staff-return-lookup-submit"]');
+
+          const matchedBanner = await waitForCondition<string>(
+            session,
+            `() => {
+              const banner = document.querySelector('[data-testid="staff-matched-loan-banner"]');
+              if (!banner) return false;
+              const txt = (banner.textContent ?? '').trim();
+              return txt.includes('#${issuedLoan.loanId}') ? txt : false;
+            }`,
+            6000,
+          );
+          assert.equal(
+            matchedBanner.ok,
+            true,
+            "Expected [data-testid=\"staff-matched-loan-banner\"] for cross-counter loan lookup",
+          );
+          assert.ok(matchedBanner.value?.includes(studentCode));
+          assert.ok(matchedBanner.value?.includes(issuedLoan.batterySerial));
+          assert.ok(matchedBanner.value?.includes("D9-T1"));
+
+          // Return the loan cleanly and verify banner + loanIdDraft clear
+          await dispatchClickAtSelector(
+            session,
+            'section[aria-labelledby="pl-staff-return-heading"] .pl-ws-staff-btn-pair button.pl-btn-primary',
+          );
+          const returnedCleared = await waitForCondition<boolean>(
+            session,
+            `() => {
+              if (document.querySelector('[data-testid="staff-matched-loan-banner"]')) return false;
+              const loanInput = document.querySelector('section[aria-labelledby="pl-staff-return-heading"] input[type="number"]');
+              return loanInput instanceof HTMLInputElement && loanInput.value === '';
+            }`,
+            6000,
+          );
+          assert.equal(
+            returnedCleared.ok,
+            true,
+            "Expected matched loan banner and loanId input to clear after return",
+          );
+          tracker.untrackLoan(issuedLoan.loanId);
+
+          const postReturnLoans = await client.getStaffLoans(staffToken, {
+            studentCode,
+          });
+          assert.equal(postReturnLoans.status, 200);
+          const remainingActive = (postReturnLoans.json ?? []).filter(
+            (l) => l.status === "ACTIVE" || l.status === "OVERDUE",
+          );
+          assert.equal(remainingActive.length, 0);
+
+          // Guarded local verification with Server/1c4eff571bc89b96c2d9.jpg -> "20235776"
+          if (existsSync(AUTHORIZED_SAMPLE_IMAGE)) {
+            // Switch counter back to D9-T1 and ensure no dangling active loan blocks 20235776
+            await session.evaluate<boolean>(`(() => {
+              const sel = document.querySelector('.pl-ws-staff-counter-control select');
+              if (!(sel instanceof HTMLSelectElement)) return false;
+              const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+              if (!setter) return false;
+              setter.call(sel, '${d9Counter.id}');
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+              return true;
+            })()`);
+
+            const existing20235776 = await client.getStaffLoans(staffToken, {
+              studentCode: "20235776",
+            });
+            const active20235776 = (existing20235776.json ?? []).filter(
+              (l) => l.status === "ACTIVE" || l.status === "OVERDUE",
+            );
+            if (existing20235776.status === 200 && active20235776.length === 0) {
+              await dispatchClickAtSelector(session, '[data-testid="staff-scan-qr-checkout"]');
+              const modalOpen = await waitForCondition<boolean>(
+                session,
+                `() => Boolean(document.querySelector('[data-testid="qr-modal-file-input"]'))`,
+                8000,
+              );
+              assert.equal(modalOpen.ok, true);
+
+              await uploadFileViaCdp(
+                session,
+                '[data-testid="qr-modal-file-input"]',
+                AUTHORIZED_SAMPLE_IMAGE,
+              );
+              const decodedSample = await waitForCondition<{
+                inputVal: string;
+                previewText: string;
+              }>(
+                session,
+                `() => {
+                  if (document.querySelector('[data-testid="qr-scanner-modal"]')) return false;
+                  const input = document.querySelector('section[aria-labelledby="pl-staff-checkout-heading"] input[type="text"]');
+                  const preview = document.querySelector('[data-testid="staff-checkout-qr-preview"]');
+                  if (!(input instanceof HTMLInputElement) || !preview) return false;
+                  return input.value === '20235776'
+                    ? { inputVal: input.value, previewText: (preview.textContent ?? '').trim() }
+                    : false;
+                }`,
+                6000,
+              );
+              assert.equal(
+                decodedSample.ok,
+                true,
+                "Expected Server/1c4eff571bc89b96c2d9.jpg to decode to 20235776",
+              );
+              assert.ok(decodedSample.value?.previewText.includes("20235776"));
+
+              await dispatchClickAtSelector(session, '[data-testid="staff-checkout-submit"]');
+              const sampleCheckedOut = await waitForCondition<boolean>(
+                session,
+                `() => {
+                  const banner = document.querySelector('.pl-ws-staff-header-panel .pl-chip-up[role="status"]');
+                  return Boolean(banner && (banner.textContent ?? '').includes('#'));
+                }`,
+                6000,
+              );
+              assert.equal(sampleCheckedOut.ok, true);
+
+              const loans20235776 = await client.getStaffLoans(staffToken, {
+                studentCode: "20235776",
+                status: "ACTIVE",
+              });
+              const sampleLoan = loans20235776.json?.[0];
+              assert.ok(sampleLoan, "Expected ACTIVE walk-in loan for 20235776");
+              tracker.trackLoan({ loanId: sampleLoan.loanId, counterId: d9Counter.id });
+
+              await dispatchInputText(
+                session,
+                '[data-testid="staff-return-lookup-input"]',
+                "20235776",
+              );
+              await dispatchClickAtSelector(session, '[data-testid="staff-return-lookup-submit"]');
+              const sampleBanner = await waitForCondition<boolean>(
+                session,
+                `() => {
+                  const banner = document.querySelector('[data-testid="staff-matched-loan-banner"]');
+                  return Boolean(banner && (banner.textContent ?? '').includes('#${sampleLoan.loanId}'));
+                }`,
+                6000,
+              );
+              assert.equal(sampleBanner.ok, true);
+
+              await dispatchClickAtSelector(
+                session,
+                'section[aria-labelledby="pl-staff-return-heading"] .pl-ws-staff-btn-pair button.pl-btn-primary',
+              );
+              const sampleReturned = await waitForCondition<boolean>(
+                session,
+                `() => !document.querySelector('[data-testid="staff-matched-loan-banner"]')`,
+                6000,
+              );
+              assert.equal(sampleReturned.ok, true);
+              tracker.untrackLoan(sampleLoan.loanId);
+            }
+          }
+
+          assert.equal(
+            session.getErrors().length,
+            0,
+            `Unexpected console/page errors on /staff/terminal: ${session.getErrors().join(" | ")}`,
+          );
+        },
+        browser,
+      );
+    } finally {
+      await browser.close();
+      rmSync(tempDir, { recursive: true, force: true });
+      const cleanup = await tracker.cleanupAll(client, staffToken);
+      assert.equal(cleanup.errors.length, 0, `Cleanup errors: ${JSON.stringify(cleanup.errors)}`);
+    }
+  });
+});

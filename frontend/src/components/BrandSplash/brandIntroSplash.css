@@ -48,9 +48,10 @@
   top: calc(var(--pl-space-4) + env(safe-area-inset-top, 0px));
   right: calc(var(--pl-space-4) + env(safe-area-inset-right, 0px));
   z-index: 2;
-  min-width: var(--pl-touch-min);
-  min-height: var(--pl-touch-min);
+  min-width: var(--pl-control-h);
+  min-height: var(--pl-control-h);
   padding: var(--pl-space-2) var(--pl-space-3);
+  border-radius: var(--pl-radius-pill);
   border-color: var(--pl-border-control);
   background-color: var(--pl-bg-surface);
   color: var(--pl-text-primary);
@@ -61,6 +62,7 @@
   background-color: var(--pl-brand-subtle);
   border-color: var(--pl-brand-primary);
   color: var(--pl-brand-subtle-fg);
+  box-shadow: var(--pl-shadow-hover);
 }
 
 .pl-splash-stage {

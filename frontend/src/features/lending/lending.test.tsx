@@ -1,3 +1,4 @@
+import * as qrDecoder from '@hust-power/qr-decoder';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CounterSummary, HoldResponse, LoanResponse } from '../../api/types';
@@ -111,7 +112,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     const activeHold: HoldResponse = {
       holdId: 99,
       pickupCode: 'PL-4821',
-      qrPayload: 'POWERLINK:HOLD:99:PL-4821',
+      qrPayload: 'powerlink://hold/PL-4821/20225678',
       counterCode: 'D9-T1',
       status: 'HELD',
       needExtensionCord: true,
@@ -610,7 +611,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     const expiredHold: HoldResponse = {
       holdId: 777,
       pickupCode: 'PL-0777',
-      qrPayload: 'POWERLINK:HOLD:777:PL-0777',
+      qrPayload: 'powerlink://hold/PL-0777/20225678',
       counterCode: 'D9-T1',
       status: 'HELD',
       needExtensionCord: false,
@@ -709,7 +710,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     const hold: HoldResponse = {
       holdId: 501,
       pickupCode: 'PL-5010',
-      qrPayload: 'POWERLINK:HOLD:501:PL-5010',
+      qrPayload: 'powerlink://hold/PL-5010/20225678',
       counterCode: 'D9-T1',
       status: 'HELD',
       needExtensionCord: false,
@@ -770,7 +771,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     const hold: HoldResponse = {
       holdId: 601,
       pickupCode: 'PL-6010',
-      qrPayload: 'POWERLINK:HOLD:601:PL-6010',
+      qrPayload: 'powerlink://hold/PL-6010/20225678',
       counterCode: 'D9-T1',
       status: 'HELD',
       needExtensionCord: false,
@@ -983,5 +984,209 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(refreshBtn.querySelector('.pl-btn-label-desktop')?.textContent).toBe('Refresh');
     fireEvent.click(refreshBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('R10: supports QR image upload decode without silent submit, cross-counter return lookup, post-return clear, and zero-delta restock guard', async () => {
+    const requestedUrls: string[] = [];
+    const checkoutBodies: Array<Record<string, unknown>> = [];
+    let restockCalls = 0;
+
+    vi.spyOn(qrDecoder, 'decodeImageFile').mockResolvedValueOnce({
+      text: 'powerlink://hold/PL-0042/20235776',
+      rawBytes: new Uint8Array(),
+      engine: 'in-house',
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      requestedUrls.push(url);
+
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'powerlink-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify(SAMPLE_COUNTERS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'staff-token-r10',
+            role: 'ROLE_STAFF',
+            counterCode: 'D9-T1',
+            expiresAt: '2026-12-01T18:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans?') && url.includes('studentCode=20235776')) {
+        return new Response(
+          JSON.stringify([
+            {
+              loanId: 888,
+              studentCode: '20235776',
+              counterCode: 'TQB-T4',
+              batterySerial: 'PB100-TQB-88',
+              batteryChargePercent: 95,
+              hasExtensionCord: true,
+              status: 'ACTIVE',
+              checkedOutAt: '2026-12-01T07:00:00Z',
+              dueAt: '2026-12-01T09:00:00Z',
+              extensionCount: 0,
+              maxExtensions: 2,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans?') && url.includes('studentCode=20239999')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/staff/loans?')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/staff/loans/checkout')) {
+        checkoutBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            loanId: 888,
+            studentCode: '20235776',
+            counterCode: 'D9-T1',
+            batterySerial: 'PB100-D9-88',
+            batteryChargePercent: 100,
+            hasExtensionCord: true,
+            status: 'ACTIVE',
+            checkedOutAt: '2026-12-01T08:00:00Z',
+            dueAt: '2026-12-01T10:00:00Z',
+            extensionCount: 0,
+            maxExtensions: 2,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/staff/loans/888/return')) {
+        return new Response(
+          JSON.stringify({
+            loanId: 888,
+            studentCode: '20235776',
+            counterCode: 'D9-T1',
+            batterySerial: 'PB100-TQB-88',
+            batteryChargePercent: 95,
+            hasExtensionCord: true,
+            status: 'RETURNED',
+            checkedOutAt: '2026-12-01T07:00:00Z',
+            dueAt: '2026-12-01T09:00:00Z',
+            returnedAt: '2026-12-01T08:30:00Z',
+            extensionCount: 0,
+            maxExtensions: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/restock')) {
+        restockCalls += 1;
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:00:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <MotionShell>
+            <StaffTestHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Tên đăng nhập quầy'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập quầy trực' }));
+    expect(await screen.findByText(/Phiên quầy: D9-T1/)).toBeTruthy();
+
+    // 1. Upload QR image in checkout -> populates input + preview chip + focuses checkout submit without silent submit
+    const uploadInput = screen.getByTestId('staff-upload-qr-checkout-input') as HTMLInputElement;
+    const qrFile = new File(['mock-qr'], 'hold.png', { type: 'image/png' });
+    await act(async () => {
+      fireEvent.change(uploadInput, { target: { files: [qrFile] } });
+    });
+
+    const studentOrQrInput = screen.getByTestId('staff-checkout-input') as HTMLInputElement;
+    expect(studentOrQrInput).toBe(screen.getByLabelText('MSSV hoặc mã QR phiếu giữ'));
+    expect(studentOrQrInput.value).toBe('powerlink://hold/PL-0042/20235776');
+    expect(screen.getByTestId('staff-checkout-qr-preview').textContent).toContain('PL-0042');
+    expect(screen.getByTestId('staff-checkout-qr-preview').textContent).toContain('20235776');
+    expect(checkoutBodies).toHaveLength(0);
+
+    const checkoutSubmitBtn = screen.getByTestId('staff-checkout-submit');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(checkoutSubmitBtn);
+    });
+
+    // Staff toggles extension cord checkbox before submitting
+    fireEvent.click(screen.getByLabelText('Kèm theo 1 dây nối dài 3 ổ cắm'));
+    fireEvent.click(checkoutSubmitBtn);
+    expect(await screen.findByText(/Đã giao pin PB100-D9-88 cho lượt mượn #888/)).toBeTruthy();
+    expect(checkoutBodies[0]).toEqual({
+      studentCodeOrQr: 'powerlink://hold/PL-0042/20235776',
+      counterId: 1,
+      needExtensionCord: true,
+    });
+
+    // 2. Cross-counter Return lookup by MSSV omits counterId and queries ACTIVE,OVERDUE
+    const lookupInput = screen.getByTestId('staff-return-lookup-input');
+    fireEvent.change(lookupInput, { target: { value: '20235776' } });
+    fireEvent.click(screen.getByTestId('staff-return-lookup-submit'));
+
+    const matchedBanner = await screen.findByTestId('staff-matched-loan-banner');
+    expect(matchedBanner.textContent).toContain('#888 · 20235776 · PB100-TQB-88 · TQB-T4');
+    const crossCounterUrl = requestedUrls.find((u) => u.includes('studentCode=20235776'));
+    expect(crossCounterUrl).toBeTruthy();
+    expect(crossCounterUrl).not.toContain('counterId=');
+    expect(crossCounterUrl).toContain('status=ACTIVE%2COVERDUE');
+
+    const loanIdInput = screen.getByLabelText('Mã lượt mượn (Loan ID)') as HTMLInputElement;
+    const noteInput = screen.getByLabelText('Ghi chú tình trạng thiết bị') as HTMLInputElement;
+    expect(loanIdInput.value).toBe('888');
+    fireEvent.change(noteInput, { target: { value: 'Good condition' } });
+
+    // 3. Post-return clears loanIdDraft, conditionNote, and matched banner
+    fireEvent.click(screen.getAllByRole('button', { name: 'Xác nhận trả pin' })[0]!);
+    expect(await screen.findByText(/Đã hoàn trả thành công lượt mượn #888/)).toBeTruthy();
+    expect(loanIdInput.value).toBe('');
+    expect(noteInput.value).toBe('');
+    expect(screen.queryByTestId('staff-matched-loan-banner')).toBeNull();
+
+    // Unknown student lookup shows localized empty notice
+    fireEvent.change(lookupInput, { target: { value: '20239999' } });
+    fireEvent.click(screen.getByTestId('staff-return-lookup-submit'));
+    expect(await screen.findByTestId('staff-lookup-empty-notice')).toBeTruthy();
+
+    // 4. Zero-delta restock guard disables button and prevents no-op API call
+    fireEvent.change(screen.getByLabelText('Số pin 100W thêm vào'), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText('Số dây nối dài thêm vào'), { target: { value: '0' } });
+    const restockBtn = screen.getByTestId('staff-restock-submit') as HTMLButtonElement;
+    expect(restockBtn.disabled).toBe(true);
+    expect(screen.getByTestId('staff-restock-zero-notice')).toBeTruthy();
+    expect(restockCalls).toBe(0);
   });
 });

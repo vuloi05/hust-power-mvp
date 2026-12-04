@@ -34,6 +34,7 @@ export interface SpatialFallback2D3DProps {
   readonly activeUserDeskId: number | null;
   readonly onSelectRoom: (roomCode: string) => void;
   readonly onSelectDesk: (deskId: number) => void;
+  readonly onSelectCounter?: (counterId: number) => void;
   readonly ariaLabel: string;
 }
 
@@ -65,6 +66,7 @@ export function SpatialFallback2D3D({
   activeUserDeskId,
   onSelectRoom,
   onSelectDesk,
+  onSelectCounter,
   ariaLabel,
 }: SpatialFallback2D3DProps) {
   const { language, t } = useI18n();
@@ -80,6 +82,7 @@ export function SpatialFallback2D3D({
         buildingRooms={buildingRooms}
         buildingCounters={buildingCounters}
         onSelectRoom={onSelectRoom}
+        onSelectCounter={onSelectCounter}
         ariaLabel={ariaLabel}
       />
     );

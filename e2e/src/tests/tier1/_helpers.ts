@@ -110,8 +110,25 @@ export function assertSecurityHeaders(
   );
   const referrerPolicy = headers.get("referrer-policy") ?? "";
   assert.ok(referrerPolicy.length > 0, `Missing Referrer-Policy on ${context}`);
-  const permissionsPolicy = headers.get("permissions-policy") ?? "";
+  const permissionsPolicy = (headers.get("permissions-policy") ?? "").toLowerCase();
   assert.ok(permissionsPolicy.length > 0, `Missing Permissions-Policy on ${context}`);
+  assert.ok(
+    permissionsPolicy.includes("camera=(self)"),
+    `Expected camera=(self) in Permissions-Policy on ${context}, got "${permissionsPolicy}"`,
+  );
+  assert.ok(
+    permissionsPolicy.includes("microphone=()"),
+    `Expected microphone=() in Permissions-Policy on ${context}, got "${permissionsPolicy}"`,
+  );
+  assert.ok(
+    permissionsPolicy.includes("geolocation=()"),
+    `Expected geolocation=() in Permissions-Policy on ${context}, got "${permissionsPolicy}"`,
+  );
+  assert.equal(
+    permissionsPolicy.includes("camera=()"),
+    false,
+    `Legacy camera=() must not remain in Permissions-Policy on ${context}`,
+  );
   const csp = headers.get("content-security-policy") ?? "";
   assert.ok(csp.length > 0, `Missing Content-Security-Policy on ${context}`);
   if (requireCspSelfDirectives) {

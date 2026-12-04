@@ -97,6 +97,8 @@ export const vi: TranslationDictionary = {
     'pl-send': 'Gửi tin nhắn AI',
     'pl-refresh': 'Làm mới dữ liệu',
     'pl-plus': 'Cuộc hội thoại mới',
+    'pl-camera': 'Mở camera quét QR',
+    'pl-upload': 'Tải ảnh QR lên',
   },
   legendSectionTitle: 'Chú giải trạng thái đa kênh (An toàn mù màu)',
   legendSectionNote:
@@ -379,6 +381,8 @@ export const vi: TranslationDictionary = {
       portsRatioFree: (free, total) => `${free}/${total} trống`,
       portsRatioFull: (total) => `0/${total} kín`,
       legendActiveDesk: 'Vị trí bạn đang ngồi',
+      counterJumpAria: (counterCode, availableBatteries, totalBatteries) =>
+        `Mở mục mượn pin 100W tại quầy ${counterCode} (${availableBatteries}/${totalBatteries} pin sẵn sàng)`,
     },
   },
   onboarding: {
@@ -587,6 +591,33 @@ export const vi: TranslationDictionary = {
     actionSuccessSwap: (loanId, newSerial) =>
       `Đã đổi sang pin ${newSerial} cho lượt mượn #${loanId}.`,
     actionSuccessRestock: (counterCode) => `Đã cập nhật tồn kho cho quầy ${counterCode}.`,
+    scanQrCheckoutButton: 'Quét mã QR',
+    uploadQrImageButton: 'Tải ảnh lên để quét',
+    scanQrReturnButton: 'Quét QR / MSSV trả pin',
+    qrModalCheckoutTitle: 'Quét mã QR giao pin',
+    qrModalReturnTitle: 'Quét mã QR / MSSV trả pin',
+    qrModalSubtitle:
+      'Đưa mã QR trên thẻ sinh viên hoặc phiếu giữ chỗ vào khung quét, hoặc tải ảnh chứa mã QR lên.',
+    qrCameraScanning: 'Đang quét mã QR qua camera...',
+    qrCameraUnavailable:
+      'Không thể mở camera trên trình duyệt này. Vui lòng chọn ảnh QR từ thiết bị để quét.',
+    qrCameraDenied:
+      'Quyền truy cập camera bị từ chối hoặc đang bận. Vui lòng cấp quyền hoặc tải ảnh QR lên để quét.',
+    qrCameraSwitchButton: 'Đổi camera',
+    qrDecodeFailed:
+      'Không nhận diện được mã QR hợp lệ trong ảnh vừa chọn. Vui lòng thử ảnh rõ nét hơn.',
+    qrScanPreviewHold: (pickupCode, studentCode) => `Phiếu giữ ${pickupCode} · ${studentCode}`,
+    qrScanPreviewLegacyHold: (pickupCode) => `Phiếu giữ ${pickupCode}`,
+    qrScanPreviewStudent: (studentCode) => `MSSV ${studentCode}`,
+    qrScanPreviewRaw: (raw) => `Mã đã quét: ${raw}`,
+    returnLookupLabel: 'Quét QR / Nhập MSSV tìm lượt mượn',
+    returnLookupPlaceholder: 'Nhập MSSV, PL-xxxx hoặc dán mã QR...',
+    returnLookupButton: 'Tìm lượt mượn',
+    returnLookupSearching: 'Đang tìm lượt mượn...',
+    matchedLoanBannerTitle: 'Lượt mượn đã khớp',
+    noActiveLoanForStudent: (target) =>
+      `Không tìm thấy lượt mượn đang hoạt động hoặc quá hạn cho "${target}".`,
+    restockZeroDeltaNotice: 'Vui lòng nhập số lượng pin hoặc dây nối lớn hơn 0.',
   },
   student: {
     identityBarLabel: 'Định danh sinh viên HUST',

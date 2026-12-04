@@ -8,10 +8,11 @@ body[data-pl-guide-modal-state='closed'] .pl-ws-modal-backdrop[aria-labelledby='
 }
 
 .pl-ws-ai-trigger {
-  min-height: var(--pl-touch-min);
-  min-width: var(--pl-touch-min);
+  min-height: var(--pl-control-h);
+  min-width: var(--pl-control-h);
   padding: 0 var(--pl-space-2);
   gap: 6px;
+  border-radius: var(--pl-radius-pill);
   border-color: var(--pl-brand-primary);
   background-color: var(--pl-brand-subtle);
   color: var(--pl-brand-subtle-fg);
@@ -185,7 +186,7 @@ body[data-pl-guide-modal-state='closed'] .pl-ws-modal-backdrop[aria-labelledby='
   flex-direction: column;
   background-color: var(--pl-bg-surface);
   border: 1px solid var(--pl-border-strong);
-  border-radius: var(--pl-radius-lg);
+  border-radius: var(--pl-radius-card);
   box-shadow: var(--pl-shadow-md);
   overflow: hidden;
 }
@@ -276,11 +277,12 @@ body[data-pl-guide-modal-state='closed'] .pl-ws-modal-backdrop[aria-labelledby='
 }
 
 .pl-ai-header-icon-btn {
-  min-width: var(--pl-touch-min);
-  min-height: var(--pl-touch-min);
-  width: var(--pl-touch-min);
-  height: var(--pl-touch-min);
+  min-width: var(--pl-control-h);
+  min-height: var(--pl-control-h);
+  width: var(--pl-control-h);
+  height: var(--pl-control-h);
   padding: 0;
+  border-radius: var(--pl-radius-pill);
   border-color: transparent;
   background: transparent;
   color: var(--pl-text-secondary);
@@ -450,8 +452,9 @@ body[data-pl-guide-modal-state='closed'] .pl-ws-modal-backdrop[aria-labelledby='
   text-align: left;
   white-space: normal;
   height: auto;
-  min-height: var(--pl-touch-min);
+  min-height: var(--pl-control-h);
   padding: var(--pl-space-2) var(--pl-space-3);
+  border-radius: var(--pl-radius-card);
   border-color: var(--pl-border-subtle);
   background-color: var(--pl-bg-surface);
   font-family: var(--pl-font-body);
@@ -683,10 +686,10 @@ body[data-pl-guide-modal-state='closed'] .pl-ws-modal-backdrop[aria-labelledby='
 }
 
 .pl-ai-send-btn {
-  min-width: var(--pl-touch-min);
-  min-height: var(--pl-touch-min);
-  height: var(--pl-touch-min);
-  border-radius: 9999px;
+  min-width: var(--pl-control-h);
+  min-height: var(--pl-control-h);
+  height: var(--pl-control-h);
+  border-radius: var(--pl-radius-pill);
   flex-shrink: 0;
 }
 

@@ -466,7 +466,11 @@ await describe("Hust Power E2E Infrastructure Smoke Suite", async () => {
     assert.equal(htmlRes.headers.get("x-content-type-options"), "nosniff");
     assert.equal(htmlRes.headers.get("x-frame-options"), "DENY");
     assert.ok(htmlRes.headers.get("referrer-policy"));
-    assert.ok(htmlRes.headers.get("permissions-policy"));
+    const permissionsPolicy = (htmlRes.headers.get("permissions-policy") ?? "").toLowerCase();
+    assert.ok(permissionsPolicy.includes("camera=(self)"), `Expected camera=(self) in Permissions-Policy, got: ${permissionsPolicy}`);
+    assert.ok(permissionsPolicy.includes("microphone=()"));
+    assert.ok(permissionsPolicy.includes("geolocation=()"));
+    assert.equal(permissionsPolicy.includes("camera=()"), false);
     const csp = htmlRes.headers.get("content-security-policy") ?? "";
     assert.ok(csp.includes("font-src 'self'"));
     assert.equal(htmlRes.rawText.includes("fonts.googleapis.com"), false);

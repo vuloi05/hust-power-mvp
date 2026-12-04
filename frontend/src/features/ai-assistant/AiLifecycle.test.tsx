@@ -357,7 +357,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     // Open DeskInspectorDrawer first by selecting desk A1.
-    const deskButtons = await screen.findAllByRole('button', { name: /\bA1\b/ });
+    const deskButtons = await screen.findAllByRole('button', { name: /\bA1\b/ }, { timeout: 5000 });
     fireEvent.click(deskButtons[0]!);
     expect(await screen.findByRole('button', { name: 'Nhận chỗ tại bàn này' })).toBeTruthy();
 
@@ -365,7 +365,9 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
     expect(robotBtn).not.toBeNull();
     fireEvent.click(robotBtn);
-    expect(await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeTruthy();
+    expect(
+      await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI', {}, { timeout: 5000 }),
+    ).toBeTruthy();
 
     // First Escape must close ONLY AI popup, leaving DeskInspectorDrawer open.
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -394,7 +396,9 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
     expect(robotBtn).not.toBeNull();
     fireEvent.click(robotBtn);
-    expect(await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeTruthy();
+    expect(
+      await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI', {}, { timeout: 5000 }),
+    ).toBeTruthy();
 
     // Open OnboardingGuide from AccountMenu -> AI closes immediately and focus stays in modal.
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
@@ -419,7 +423,9 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
 
     // Reopen AI, then open MapLegend4Channel -> AI auto-closes and Escape closes Legend cleanly.
     fireEvent.click(robotBtn);
-    expect(await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeTruthy();
+    expect(
+      await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI', {}, { timeout: 5000 }),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Chú giải mù màu' }));
@@ -648,7 +654,9 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
     expect(robotBtn).not.toBeNull();
     fireEvent.click(robotBtn);
-    expect(await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeTruthy();
+    expect(
+      await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI', {}, { timeout: 5000 }),
+    ).toBeTruthy();
 
     // Log out from AccountMenu (without outside pointerdown) -> AI closes and moves to /login.
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
@@ -681,7 +689,9 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
     expect(robotBtn).not.toBeNull();
     fireEvent.click(robotBtn);
-    expect(await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeTruthy();
+    expect(
+      await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI', {}, { timeout: 5000 }),
+    ).toBeTruthy();
 
     // Navigate from workspace /map to public /404 -> AI trigger & drawer disappear.
     window.history.pushState(null, '', '/404');
@@ -728,7 +738,11 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(robotBtn).not.toBeNull();
     fireEvent.click(robotBtn);
 
-    const aiInput = screen.getByLabelText('Nội dung hỏi trợ lý HustPower AI');
+    const aiInput = await screen.findByLabelText(
+      'Nội dung hỏi trợ lý HustPower AI',
+      {},
+      { timeout: 5000 },
+    );
     expect(aiInput).toBeTruthy();
     expect(document.activeElement).toBe(aiInput);
     expect(robotBtn.getAttribute('aria-expanded')).toBe('true');
@@ -828,7 +842,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       expect(robotBtn).not.toBeNull();
       fireEvent.click(robotBtn);
 
-      expect(await screen.findByText(item.expectedGreeting)).toBeTruthy();
+      expect(await screen.findByText(item.expectedGreeting, {}, { timeout: 5000 })).toBeTruthy();
       expect(document.querySelector('.pl-ai-role-badge')?.textContent).toBe(item.expectedBadge);
       expect(document.querySelectorAll('.pl-ai-suggestion-btn')).toHaveLength(3);
 
@@ -856,9 +870,12 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
     expect(robotBtn).not.toBeNull();
     fireEvent.click(robotBtn);
+    const historyBtn = await screen.findByRole(
+      'button',
+      { name: 'Lịch sử hội thoại' },
+      { timeout: 5000 },
+    );
     expect(document.querySelector('.pl-ai-drawer')).not.toBeNull();
-
-    const historyBtn = screen.getByRole('button', { name: 'Lịch sử hội thoại' });
     fireEvent.click(historyBtn);
     expect(await screen.findByRole('menu', { name: 'Lịch sử hội thoại' })).toBeTruthy();
     expect(document.querySelector('.pl-ai-history-popover')).not.toBeNull();

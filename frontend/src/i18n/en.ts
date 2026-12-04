@@ -97,6 +97,8 @@ export const en: TranslationDictionary = {
     'pl-send': 'Send AI message',
     'pl-refresh': 'Refresh data',
     'pl-plus': 'New conversation',
+    'pl-camera': 'Open QR camera scanner',
+    'pl-upload': 'Upload QR image',
   },
   legendSectionTitle: '4-Channel Status Legend (Color-Blind Safe)',
   legendSectionNote:
@@ -378,6 +380,8 @@ export const en: TranslationDictionary = {
       portsRatioFree: (free, total) => `${free}/${total} free`,
       portsRatioFull: (total) => `0/${total} full`,
       legendActiveDesk: 'Your current desk',
+      counterJumpAria: (counterCode, availableBatteries, totalBatteries) =>
+        `Open 100W power bank lending at counter ${counterCode} (${availableBatteries}/${totalBatteries} units available)`,
     },
   },
   onboarding: {
@@ -587,6 +591,33 @@ export const en: TranslationDictionary = {
     actionSuccessSwap: (loanId, newSerial) =>
       `Swapped loan #${loanId} to fresh unit ${newSerial}.`,
     actionSuccessRestock: (counterCode) => `Updated stock levels for counter ${counterCode}.`,
+    scanQrCheckoutButton: 'Scan QR',
+    uploadQrImageButton: 'Upload QR image',
+    scanQrReturnButton: 'Scan QR to return',
+    qrModalCheckoutTitle: 'Scan QR for Fast Checkout',
+    qrModalReturnTitle: 'Scan QR or Student ID to Return',
+    qrModalSubtitle:
+      'Align a student card or 5-minute hold QR inside the frame, or upload an image containing a QR code.',
+    qrCameraScanning: 'Scanning QR via camera...',
+    qrCameraUnavailable:
+      'Camera is unavailable on this browser or non-HTTPS context. Upload a QR image instead.',
+    qrCameraDenied:
+      'Camera access was denied or is busy. Allow camera access or upload a QR image.',
+    qrCameraSwitchButton: 'Switch camera',
+    qrDecodeFailed:
+      'No valid QR code was detected in the selected image. Please try a clearer image.',
+    qrScanPreviewHold: (pickupCode, studentCode) => `Hold ${pickupCode} · ${studentCode}`,
+    qrScanPreviewLegacyHold: (pickupCode) => `Hold ${pickupCode}`,
+    qrScanPreviewStudent: (studentCode) => `Student ID ${studentCode}`,
+    qrScanPreviewRaw: (raw) => `Scanned: ${raw}`,
+    returnLookupLabel: 'Scan QR / Student ID lookup',
+    returnLookupPlaceholder: 'Enter Student ID, PL-xxxx, or QR payload...',
+    returnLookupButton: 'Find Loan',
+    returnLookupSearching: 'Searching active loans...',
+    matchedLoanBannerTitle: 'Matched active loan',
+    noActiveLoanForStudent: (target) =>
+      `No active or overdue loan found for "${target}".`,
+    restockZeroDeltaNotice: 'Enter at least 1 power bank or extension cord to restock.',
   },
   student: {
     identityBarLabel: 'HUST Student Identity',

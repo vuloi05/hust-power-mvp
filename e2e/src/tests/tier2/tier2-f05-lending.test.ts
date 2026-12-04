@@ -431,4 +431,79 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
       assert.equal(cleanup.errors.length, 0);
     }
   });
+
+  await it("rejects unknown PL-9999 pickup code with 400 (never walk-in loan), supports legacy QR & rejects mismatched studentCode", async () => {
+    const tracker = new TestTracker();
+    const [studentA, studentB, d9] = await Promise.all([
+      obtainSharedStudent(client, "A1"),
+      obtainSharedStudent(client, "B1"),
+      findCounterByCode(client, "D9-T1"),
+    ]);
+
+    try {
+      const unknownPickup = await client.staffCheckout(staffToken, {
+        studentCodeOrQr: "PL-9999",
+        counterId: d9.id,
+      });
+      assertProblemDetailSchema(
+        unknownPickup,
+        400,
+        "VALIDATION_ERROR",
+        "unknown PL-9999 pickup code must be rejected with 400",
+      );
+
+      const phantomLoans = await client.getStaffLoans(staffToken, {
+        studentCode: "PL-9999",
+      });
+      assert.equal(phantomLoans.status, 200);
+      assert.equal(
+        phantomLoans.json?.length ?? 0,
+        0,
+        "PL-9999 must never create a walk-in loan",
+      );
+
+      const hold = await client.createHold(
+        {
+          counterId: d9.id,
+          studentCode: studentA.studentCode,
+          needExtensionCord: false,
+        },
+        { bearerToken: studentA.token },
+      );
+      assert.equal(hold.status, 201);
+      assert.ok(hold.json);
+      assert.equal(
+        hold.json.qrPayload,
+        `powerlink://hold/${hold.json.pickupCode}/${studentA.studentCode}`,
+      );
+      tracker.trackHold({
+        holdId: hold.json.holdId,
+        studentCode: studentA.studentCode,
+        bearerToken: studentA.token,
+      });
+
+      const mismatchedUriCheckout = await client.staffCheckout(staffToken, {
+        studentCodeOrQr: `powerlink://hold/${hold.json.pickupCode}/${studentB.studentCode}`,
+        counterId: d9.id,
+      });
+      assertProblemDetailSchema(
+        mismatchedUriCheckout,
+        409,
+        "INVALID_STATE_TRANSITION",
+        "Hold URI with mismatched studentCode must be rejected",
+      );
+
+      const legacyUriCheckout = await client.staffCheckout(staffToken, {
+        studentCodeOrQr: `POWERLINK:HOLD:${hold.json.holdId}:${hold.json.pickupCode}`,
+        counterId: d9.id,
+      });
+      assert.equal(legacyUriCheckout.status, 201);
+      assert.ok(legacyUriCheckout.json);
+      assert.equal(legacyUriCheckout.json.studentCode, studentA.studentCode);
+      tracker.trackLoan({ loanId: legacyUriCheckout.json.loanId, counterId: d9.id });
+    } finally {
+      const cleanup = await tracker.cleanupAll(client, staffToken);
+      assert.equal(cleanup.errors.length, 0);
+    }
+  });
 });

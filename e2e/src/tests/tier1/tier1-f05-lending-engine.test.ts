@@ -60,7 +60,11 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
       assert.ok(holdRes.json);
       assert.equal(holdRes.json.status, "HELD");
       assert.ok(holdRes.json.pickupCode.length > 0);
-      assert.ok(holdRes.json.qrPayload.length > 0);
+      assert.match(holdRes.json.pickupCode, /^PL-\d+$/);
+      assert.equal(
+        holdRes.json.qrPayload,
+        `powerlink://hold/${holdRes.json.pickupCode}/${studentCode}`,
+      );
       const ttlMs = Date.parse(holdRes.json.expiresAt) - Date.parse(holdRes.json.heldAt);
       assert.ok(Math.abs(ttlMs - 5 * 60_000) <= 2000);
       tracker.trackHold({ holdId: holdRes.json.holdId, studentCode, bearerToken: token });

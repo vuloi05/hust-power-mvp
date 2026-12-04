@@ -101,6 +101,7 @@ await describe("Tier 4 Round 7 — Brand Intro Splash, 3D Robot AI Popup & Respo
         aiReplyTimeoutMs: config.mockMode
           ? Math.max(config.requestTimeoutMs, 15_000)
           : Math.max(config.requestTimeoutMs, 60_000),
+        allowAiPromptDispatch: config.mockMode,
         studentCookie: studentSession.cookie.slice("HUST_POWER_SESSION=".length),
         staffCookie: staffSession.cookie.slice("HUST_POWER_SESSION=".length),
         adminCookie: adminSession.cookie.slice("HUST_POWER_SESSION=".length),
@@ -136,6 +137,13 @@ await describe("Tier 4 Round 7 — Brand Intro Splash, 3D Robot AI Popup & Respo
       assert.equal(report.footerOverlapChecked, true, "Expected desktop/1920x1080 footer overlap check across workspace routes");
       assert.equal(report.headerControlsChecked, true, "Expected ThemeToggle + LanguageSwitcher responsiveness check while AI drawer is open");
       assert.equal(report.webglFallbackChecked, true, "Expected WebGL fallback SVG check");
+      assert.equal(
+        report.aiChatRoundTripChecked,
+        config.mockMode,
+        config.mockMode
+          ? "Expected full AI mock chat round-trip in --mock mode"
+          : "Expected live AI chat submission to be skipped under anti-spam policy",
+      );
       assert.ok(
         report.popupBoundsDesktop.width >= 320 && report.popupBoundsDesktop.width <= 460,
         `Desktop popup width ${report.popupBoundsDesktop.width}px outside [320, 460]`,

@@ -1,6 +1,6 @@
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import type { SuggestedCounter } from '../../api/problemDetail';
 import type { CounterSummary, HoldResponse } from '../../api/types';
 import { Icon, QrMatrixSvg } from '../../components/Icon';
@@ -33,7 +33,7 @@ const LOW_BATTERY_THRESHOLD = 15;
 const HOLD_EXPIRY_RESYNC_INTERVAL_MS = 5000;
 const MAX_HOLD_EXPIRY_RESYNC_RETRIES = 5;
 
-export function QuickHoldPanel({
+export const QuickHoldPanel = memo(function QuickHoldPanel({
   selectedCounter,
   activeHold,
   tickNowMs,
@@ -286,4 +286,4 @@ export function QuickHoldPanel({
       </AnimatePresence>
     </section>
   );
-}
+});
