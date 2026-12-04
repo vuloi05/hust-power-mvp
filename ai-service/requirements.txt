@@ -1,4 +1,6 @@
 fastapi==0.165.0
+# Transitive pin for fastapi==0.165.0: 1.46.0 breaks fastapi.telemetry._asgi (_logs.get_logger signature change)
+opentelemetry-api==1.45.3
 uvicorn==0.55.0
 uvloop==0.23.0
 httptools==0.9.0

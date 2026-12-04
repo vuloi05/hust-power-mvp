@@ -315,10 +315,20 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    git config core.hooksPath .githooks
    ```
 
+5. **ワークスペース別スタンドアロン検証コマンド（ローカル直接実行時）**:
+
+   ```bash
+   npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages
+   npm --workspace=frontend exec -- tsc --noEmit && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend
+   cd backend && mvn -B clean verify
+   cd ai-service && ruff check . && mypy app && pytest -q
+   cd e2e && npm run typecheck && npm run lint && npm run test:mock
+   ```
+
 ### 6.5 GitHub Actions CI & CD パイプライン（`.github/workflows/ci.yml`・`.github/workflows/cd.yml`）
 
 1. **CI パイプライン（`.github/workflows/ci.yml`、`CI`）**: `pull_request`（`main`）・`push`（`main`）・`workflow_dispatch` を契機に、`ubuntu-24.04` 上の最小権限（`contents: read`）で `node-packages-frontend`、`e2e-mock`、`ai-service`、`backend`（`mvn -B clean verify` + `~/.m2` キャッシュ）、`hygiene-and-docs`（一致検証・シークレット検査・`markdownlint-cli2`・`cspell`）、`docker-build`（`compose.yaml` + `compose.prod.yaml`）を固定イメージかつ実 LLM キーゼロで実行します。
-2. **CD パイプライン（`.github/workflows/cd.yml`、`CD`）**: `workflow_run`（`workflows: ["CI"]`、`types: [completed]`）および手動復旧用 `workflow_dispatch`（任意 `sha` 入力）で起動します。信頼境界の異なる PR 用 `CI` ジョブから本番 SSH 鍵を完全に分離し、`event == 'push'`・`head_branch == 'main'`・`conclusion == 'success'`・`head_repository.full_name == github.repository` を満たす場合のみ検証済みの 40 桁 `head_sha` をチェックアウトしてデプロイします。
+2. **CD パイプライン — `main` ブランチ限定デプロイ（`.github/workflows/cd.yml`、`CD`）**: CD は **厳格に `main` ブランチのみからデプロイ**します（PR やフィーチャーブランチからは一切デプロイしません）。`workflow_run`（`workflows: ["CI"]`、`types: [completed]`）で `event == 'push'`・`head_branch == 'main'`・`conclusion == 'success'`・`head_repository.full_name == github.repository` を満たす場合、または `github.ref == 'refs/heads/main'` で保護された手動 `workflow_dispatch` のみで起動します。PR 用 `CI` ジョブから本番 SSH 鍵を完全に分離し、検証済み 40 桁 `TARGET_SHA` を VPS デプロイスクリプトへ渡します（VPS 側でも `origin/main` の到達可能性を再検証）。
 3. **暗号化リポジトリシークレットと直列制御**: `VPS_HOST`、`VPS_USER`、`VPS_SSH_KEY`、`VPS_SSH_KNOWN_HOSTS` は暗号化リポジトリシークレットとして管理します（非管理者コラボレータの `PUT /environments/production` `403` を回避するため `environment:` は省略）。ジョブは `concurrency: group: deploy-production`（`cancel-in-progress: false`）で直列化し、`StrictHostKeyChecking=yes` で接続して `~/.ssh/deploy_key`（`0600`）を `if: always()` で確実に削除します。
 
 ```mermaid
@@ -333,7 +343,7 @@ flowchart LR
     Build["docker-build - compose + compose.prod"]
   end
   CI --> CIGates
-  CIGates -->|"main への push + success"| Gate["workflow_run ゲート + SHA 検証"]
+  CIGates -->|"main 限定: push + success（または refs/heads/main 手動実行）"| Gate["workflow_run main限定ゲート + SHA検証"]
   Gate --> CD["CD ワークフロー - concurrency: deploy-production"]
   Secrets["暗号化シークレット: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_SSH_KNOWN_HOSTS"] --> CD
   CD -->|"SSH StrictHostKeyChecking=yes"| VPS["VPS /opt/hust-power deploy.sh --sha SHA"]
@@ -341,9 +351,9 @@ flowchart LR
 
 ### 6.6 VPS ブートストラップ・TLS 自動更新・自動デプロイ／ロールバック・Flyway 前進専用方針
 
-1. **べき等 VPS ブートストラップ（`scripts/deploy/vps-setup.sh`）**: Ubuntu 24.04（`x86_64`）上に `unattended-upgrades`、UFW（`default deny incoming`、`22/tcp`・`80/tcp`・`443/tcp` 許可）、`fail2ban`、`4G` `/swapfile`（`vm.swappiness=10`）、公式 Docker Engine + Compose v2（`json-file` `10m x 5` ログローテーション）、`docker` グループ所属の非 root `deploy` ユーザー、`/opt/hust-power` への読み取り専用 HTTPS チェックアウト、`/etc/hust-power/certs/`、`/var/www/certbot`、および `chmod 600 /opt/hust-power/.env` を構築します。
+1. **べき等 VPS ブートストラップ（`scripts/deploy/vps-setup.sh`）**: Ubuntu 24.04（`x86_64`）上に `unattended-upgrades`、UFW（`default deny incoming`、`22/tcp`・`80/tcp`・`443/tcp` 許可）、`fail2ban`、`4G` `/swapfile`（`vm.swappiness=10`）、公式 Docker Engine + Compose v2（`json-file` `10m x 5` ログローテーション）、`docker` グループ所属の非 root `deploy` ユーザー、`main` のみを追跡（`remote.origin.fetch` を `main` に限定）する `/opt/hust-power` への読み取り専用 HTTPS チェックアウト、`/etc/hust-power/certs/`、`/var/www/certbot`、および `chmod 600 /opt/hust-power/.env` を構築します。
 2. **Let's Encrypt TLS と自動更新フック**: `hustpower.id.vn`・`www.hustpower.id.vn` の DNS `A` レコードがホストの公開 IPv4 と一致することを確認後、`certbot certonly`（`--webroot -w /var/www/certbot` または `--standalone`）で証明書を発行し、実体ファイルとして `fullchain.pem`（`0644`）と `privkey.pem`（`deploy:deploy` `0640`）を `/etc/hust-power/certs/` へ配置します。`certbot.timer` 連動の `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` が証明書を再配置し、`cd /opt/hust-power` のうえで `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true` を実行します。
-3. **アトミックデプロイ・スモーク検証・イメージ整理・自動ロールバック（`scripts/deploy/deploy.sh`）**: `ssh ... bash -s` 実行に対応するため `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` と `cd "${DEPLOY_DIR}"` を用い、排他ロック `flock`（`/var/lock/hust-power-deploy.lock`）下で動作します。`.env` 秘密値と TLS ファイルを事前検証し、`PREV_SHA` 記録とサービス別 `:rollback` タグ付けを行い、`db` 稼働中なら `./scripts/backup-db.sh` を実行してから `TARGET_SHA` をチェックアウトし、`compose.yaml` + `compose.prod.yaml` をビルド・起動（`--wait`）します。全5サービスの健全性と HTTPS スモーク（`301` HTTP->HTTPS、OWASP ヘッダ、`/actuator/health`、`/api/v1/ai/health`、`/api/v1/topology/buildings`、`--simulate-failure` 対応）が成功すれば `:rollback` を残して旧イメージを整理し、失敗時は `PREV_SHA` と `:rollback`（`up -d --no-build --wait`）へ自動ロールバックして復旧確認後に非ゼロ終了します。
+3. **アトミックデプロイ・`origin/main` 祖先検証・スモーク検証・イメージ整理・自動ロールバック（`scripts/deploy/deploy.sh`）**: `ssh ... bash -s` 実行に対応するため `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` と `cd "${DEPLOY_DIR}"` を用い、排他ロック `flock`（`/var/lock/hust-power-deploy.lock`）下で動作します。`.env` 秘密値と TLS ファイルを事前検証し、`origin` から `main` を取得後、**`git merge-base --is-ancestor <sha> origin/main` により `origin/main` から到達不可能なコミット SHA を拒否**します。そのうえで `PREV_SHA` 記録とサービス別 `:rollback` タグ付けを行い、`db` 稼働中なら `./scripts/backup-db.sh` を実行してから `TARGET_SHA` をチェックアウトし、`compose.yaml` + `compose.prod.yaml` をビルド・起動（`--wait`）します。全5サービスの健全性と HTTPS スモーク（`301` HTTP->HTTPS、OWASP ヘッダ、`/actuator/health`、`/api/v1/ai/health`、`/api/v1/topology/buildings`、`--simulate-failure` 対応）が成功すれば `:rollback` を残して旧イメージを整理し、失敗時は `PREV_SHA` と `:rollback`（`up -d --no-build --wait`）へ自動ロールバックして復旧確認後に非ゼロ終了します。
 4. **Flyway 前進専用（Forward-Only）ロールバック方針**: Flyway マイグレーション（`V1`・`V2`・`V3`・`V5`）は厳格に前進専用であり、ダウングレードは行いません。通常のアプリロールバックは前方互換な DB 状態を維持し、将来の破壊的 DDL を含むリリースを戻す場合のみ事前に取得したバックアップを復元してから旧アプリを起動します：
 
    ```bash
@@ -353,7 +363,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   Start["deploy.sh --sha TARGET_SHA"] --> Lock["flock 取得 + cd /opt/hust-power"]
-  Lock --> Preflight[".env 秘密値・TLS 証明書・TARGET_SHA 検証"]
+  Lock --> Preflight[".env・TLS証明書・TARGET_SHA & merge-base --is-ancestor origin/main 検証"]
   Preflight --> Tag["PREV_SHA 記録 + :rollback タグ付与"]
   Tag --> DbUp{"db コンテナ稼働中?"}
   DbUp -->|"はい"| Backup["./scripts/backup-db.sh 実行"]
@@ -393,6 +403,10 @@ flowchart TB
   ```
 
   両方のフィルタ出力が空であることを確認します。`hust-power` 以外のコンテナ・ボリュームへの影響を避けるため、**`docker system prune` は絶対に実行しないでください**。
+
+- **Windows ホスト `:5432` ポート競合確認とライブコンテナログ**:
+  - ホスト側の PostgreSQL や Windows の除外ポート範囲が `:5432` と競合する場合は、ホスト側サービスを停止するか `.env` の `POSTGRES_PORT` を変更し、`netsh interface ipv4 show excludedportrange protocol=tcp` で確認してください。
+  - 各サービスのリアルタイムログは `docker compose logs -f db backend ai-service frontend` で追跡できます。
 
 ---
 

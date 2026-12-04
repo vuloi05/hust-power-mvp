@@ -22,13 +22,21 @@ read_env_var() {
 if [[ -f "${PROJECT_ROOT}/.env" ]]; then
   POSTGRES_DB_VAL="$(read_env_var "POSTGRES_DB" "${PROJECT_ROOT}/.env")"
   POSTGRES_USER_VAL="$(read_env_var "POSTGRES_USER" "${PROJECT_ROOT}/.env")"
+  POSTGRES_PASSWORD_VAL="$(read_env_var "POSTGRES_PASSWORD" "${PROJECT_ROOT}/.env")"
 else
   POSTGRES_DB_VAL=""
   POSTGRES_USER_VAL=""
+  POSTGRES_PASSWORD_VAL=""
 fi
 
 DB_NAME="${POSTGRES_DB:-${POSTGRES_DB_VAL:-hust_power}}"
 DB_USER="${POSTGRES_USER:-${POSTGRES_USER_VAL:-hust_power}}"
+DB_PASSWORD="${POSTGRES_PASSWORD:-${POSTGRES_PASSWORD_VAL:-}}"
+
+if [[ -z "${DB_PASSWORD}" ]]; then
+  echo "Error: POSTGRES_PASSWORD must be set in environment or .env." >&2
+  exit 1
+fi
 
 mkdir -p "${BACKUP_DIR}"
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -41,7 +49,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Creating PostgreSQL backup in ${OUT_FILE}..."
-docker compose -p hust-power -f "${COMPOSE_FILE}" exec -T db pg_dump -U "${DB_USER}" -d "${DB_NAME}" -Fc --no-owner --no-privileges > "${TMP_FILE}"
+PGPASSWORD="${DB_PASSWORD}" docker compose -p hust-power -f "${COMPOSE_FILE}" exec -T -e PGPASSWORD db pg_dump -w -U "${DB_USER}" -d "${DB_NAME}" -Fc --no-owner --no-privileges > "${TMP_FILE}"
 
 if [[ ! -s "${TMP_FILE}" ]]; then
   echo "Error: backup file is empty: ${OUT_FILE}" >&2

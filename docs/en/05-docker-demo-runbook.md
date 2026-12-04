@@ -315,10 +315,20 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    git config core.hooksPath .githooks
    ```
 
+5. **Standalone Per-Workspace Commands (Optional Local Non-Container Runs)**:
+
+   ```bash
+   npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages
+   npm --workspace=frontend exec -- tsc --noEmit && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend
+   cd backend && mvn -B clean verify
+   cd ai-service && ruff check . && mypy app && pytest -q
+   cd e2e && npm run typecheck && npm run lint && npm run test:mock
+   ```
+
 ### 6.5 GitHub Actions CI & CD Pipelines (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
 
-1. **CI Pipeline (`.github/workflows/ci.yml`, `CI`)**: Triggers on `pull_request` (`main`), `push` (`main`), and `workflow_dispatch` with `contents: read` least privilege on `ubuntu-24.04`. Runs `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + `~/.m2` cache), `hygiene-and-docs` (parity, secret scan, `markdownlint-cli2`, `cspell`), and `docker-build` (`compose.yaml` + `compose.prod.yaml`) using pinned images and zero live LLM keys.
-2. **CD Pipeline (`.github/workflows/cd.yml`, `CD`)**: Triggers via `workflow_run` (`workflows: ["CI"]`, `types: [completed]`) plus manual `workflow_dispatch` (`sha` recovery input). Keeps untrusted PR `CI` jobs isolated from production SSH credentials and deploys only when `event == 'push'`, `head_branch == 'main'`, `conclusion == 'success'`, and `head_repository.full_name == github.repository`, checking out the exact validated 40-char `head_sha`.
+1. **CI Pipeline (`.github/workflows/ci.yml`, `CI`)**: Runs on `pull_request` (`main`), `push` (`main`), and `workflow_dispatch` with `contents: read` least privilege on `ubuntu-24.04`. Runs `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + `~/.m2` cache), `hygiene-and-docs` (parity, secret scan, `markdownlint-cli2`, `cspell`), and `docker-build` (`compose.yaml` + `compose.prod.yaml`) using pinned images and zero live LLM keys.
+2. **CD Pipeline — Strictly `main` Only (`.github/workflows/cd.yml`, `CD`)**: Deploys **strictly from `main` only** (never on PRs or feature branches). Triggers via `workflow_run` (`workflows: ["CI"]`, `types: [completed]`) only when `event == 'push'`, `head_branch == 'main'`, `conclusion == 'success'`, and `head_repository.full_name == github.repository`, or via manual `workflow_dispatch` strictly guarded by `github.ref == 'refs/heads/main'`. Keeps untrusted PR `CI` jobs isolated from production SSH credentials, validates the 40-char `TARGET_SHA`, and passes `--sha "${TARGET_SHA}"` to the VPS deploy script (which additionally verifies `origin/main` ancestry).
 3. **Encrypted Repo Secrets & Concurrency**: Credentials (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_SSH_KNOWN_HOSTS`) are stored as encrypted GitHub repository secrets (omitting `environment:` so write-scoped collaborators are not blocked by `PUT /environments/production` `403`). Deployments are serialized under `concurrency: group: deploy-production` (`cancel-in-progress: false`) and connect with `StrictHostKeyChecking=yes` (`~/.ssh/deploy_key` `0600` cleaned in `if: always()`).
 
 ```mermaid
@@ -333,7 +343,7 @@ flowchart LR
     Build["docker-build - compose + compose.prod"]
   end
   CI --> CIGates
-  CIGates -->|"push to main + success"| Gate["workflow_run Gate + SHA Check"]
+  CIGates -->|"main only: push + success (or dispatch on refs/heads/main)"| Gate["workflow_run main-only Gate + SHA Check"]
   Gate --> CD["CD Workflow - concurrency: deploy-production"]
   Secrets["Repo Secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_SSH_KNOWN_HOSTS"] --> CD
   CD -->|"SSH StrictHostKeyChecking=yes"| VPS["VPS /opt/hust-power deploy.sh --sha SHA"]
@@ -341,9 +351,9 @@ flowchart LR
 
 ### 6.6 VPS Bootstrap, TLS Auto-Renewal, Automated Deploy/Rollback & Flyway Forward-Only Policy
 
-1. **Idempotent VPS Bootstrap (`scripts/deploy/vps-setup.sh`)**: Provisions Ubuntu 24.04 (`x86_64`) with `unattended-upgrades`, UFW (`default deny incoming`, allow `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `4G` `/swapfile` (`vm.swappiness=10`), official Docker Engine + Compose v2 (`json-file` `10m x 5` log rotation), non-root `deploy` user in the `docker` group, read-only HTTPS checkout at `/opt/hust-power`, `/etc/hust-power/certs/`, `/var/www/certbot`, and `chmod 600 /opt/hust-power/.env`.
+1. **Idempotent VPS Bootstrap (`scripts/deploy/vps-setup.sh`)**: Provisions Ubuntu 24.04 (`x86_64`) with `unattended-upgrades`, UFW (`default deny incoming`, allow `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `4G` `/swapfile` (`vm.swappiness=10`), official Docker Engine + Compose v2 (`json-file` `10m x 5` log rotation), non-root `deploy` user in the `docker` group, read-only HTTPS checkout at `/opt/hust-power` restricted to `main` only (`remote.origin.fetch` configured for `main`), `/etc/hust-power/certs/`, `/var/www/certbot`, and `chmod 600 /opt/hust-power/.env`.
 2. **Let's Encrypt TLS & Renewal Hook**: Verifies DNS `A` records (`hustpower.id.vn`, `www.hustpower.id.vn`) match the host IPv4, issues certs via `certbot certonly` (`--webroot -w /var/www/certbot` or `--standalone`), copies dereferenced `fullchain.pem` (`0644`) and `privkey.pem` (`deploy:deploy` `0640`) into `/etc/hust-power/certs/`, and installs `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` + `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) under `certbot.timer`.
-3. **Atomic Deploy, Smoke Checks, Prune & Automatic Rollback (`scripts/deploy/deploy.sh`)**: Uses `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` and `cd "${DEPLOY_DIR}"` (safe when streamed via `ssh ... bash -s`) under an exclusive `flock` (`/var/lock/hust-power-deploy.lock`). Validates `.env` secrets and TLS files, records `PREV_SHA`, tags per-service `:rollback` images, runs `./scripts/backup-db.sh` if `db` is running, checks out `TARGET_SHA`, builds and starts `compose.yaml` + `compose.prod.yaml --wait`, verifies all 5 services healthy + HTTPS smoke checks (`301` HTTP->HTTPS, OWASP headers, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; supports `--simulate-failure`), prunes dangling/superseded images while preserving `:rollback` on GREEN, or automatically rolls back to `PREV_SHA` + `:rollback` tags (`up -d --no-build --wait`), re-verifies health, and exits non-zero on RED.
+3. **Atomic Deploy, `origin/main` Ancestry Guard, Smoke Checks, Prune & Automatic Rollback (`scripts/deploy/deploy.sh`)**: Uses `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` and `cd "${DEPLOY_DIR}"` (safe when streamed via `ssh ... bash -s`) under an exclusive `flock` (`/var/lock/hust-power-deploy.lock`). Validates `.env` secrets and TLS files, fetches `main` from `origin`, **refuses any commit SHA not reachable from `origin/main` via `git merge-base --is-ancestor <sha> origin/main`**, records `PREV_SHA`, tags per-service `:rollback` images, runs `./scripts/backup-db.sh` if `db` is running, checks out `TARGET_SHA`, builds and starts `compose.yaml` + `compose.prod.yaml --wait`, verifies all 5 services healthy + HTTPS smoke checks (`301` HTTP->HTTPS, OWASP headers, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; supports `--simulate-failure`), prunes dangling/superseded images while preserving `:rollback` on GREEN, or automatically rolls back to `PREV_SHA` + `:rollback` tags (`up -d --no-build --wait`), re-verifies health, and exits non-zero on RED.
 4. **Flyway Forward-Only Rollback Policy**: Flyway migrations (`V1`, `V2`, `V3`, `V5`) are strictly forward-only and never down-migrated. Standard app rollbacks keep the forward-compatible database intact; only if a future deployment applies a breaking schema change must an operator restore the pre-deploy snapshot before starting the previous code:
 
    ```bash
@@ -353,7 +363,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   Start["deploy.sh --sha TARGET_SHA"] --> Lock["Acquire flock + cd /opt/hust-power"]
-  Lock --> Preflight["Validate .env secrets, TLS certs, TARGET_SHA"]
+  Lock --> Preflight["Validate .env, TLS certs, TARGET_SHA & merge-base --is-ancestor origin/main"]
   Preflight --> Tag["Record PREV_SHA + tag :rollback images"]
   Tag --> DbUp{"Is db container running?"}
   DbUp -->|"Yes"| Backup["Run ./scripts/backup-db.sh"]
@@ -393,6 +403,10 @@ flowchart TB
   ```
 
   Both filter checks must return empty output. **Never** run `docker system prune` or modify containers/volumes outside the `hust-power` project.
+
+- **Windows Host `:5432` Port Conflicts & Live Container Logs**:
+  - If a host PostgreSQL service or Windows excluded port range blocks `:5432`, stop the host service or change `POSTGRES_PORT` in `.env`, and inspect reserved ranges with `netsh interface ipv4 show excludedportrange protocol=tcp`.
+  - Tail live runtime logs across services with `docker compose logs -f db backend ai-service frontend`.
 
 ---
 

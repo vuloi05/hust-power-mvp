@@ -315,10 +315,20 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    git config core.hooksPath .githooks
    ```
 
+5. **Lệnh Kiểm tra Từng Workspace Độc lập (Chạy Ngoài Container khi Cần)**:
+
+   ```bash
+   npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages
+   npm --workspace=frontend exec -- tsc --noEmit && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend
+   cd backend && mvn -B clean verify
+   cd ai-service && ruff check . && mypy app && pytest -q
+   cd e2e && npm run typecheck && npm run lint && npm run test:mock
+   ```
+
 ### 6.5 Quy trình GitHub Actions CI & CD (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
 
-1. **Pipeline CI (`.github/workflows/ci.yml`, `CI`)**: Kích hoạt trên `pull_request` (`main`), `push` (`main`) và `workflow_dispatch` với quyền tối thiểu `contents: read` trên `ubuntu-24.04`. Chạy `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + cache `~/.m2`), `hygiene-and-docs` (kiểm tra tương đồng, quét bí mật, `markdownlint-cli2`, `cspell`) và `docker-build` (`compose.yaml` + `compose.prod.yaml`) bằng image ghim cố định và tuyệt đối không dùng LLM thật.
-2. **Pipeline CD (`.github/workflows/cd.yml`, `CD`)**: Kích hoạt qua `workflow_run` (`workflows: ["CI"]`, `types: [completed]`) hoặc `workflow_dispatch` (nhập `sha` khi khôi phục thủ công). Thiết kế này tách biệt hoàn toàn job `CI` của PR khỏi thông tin SSH production và chỉ triển khai khi `event == 'push'`, `head_branch == 'main'`, `conclusion == 'success'` và `head_repository.full_name == github.repository`, checkout chính xác `head_sha` 40 ký tự đã qua kiểm định.
+1. **Pipeline CI (`.github/workflows/ci.yml`, `CI`)**: Chạy trên `pull_request` (`main`), `push` (`main`) và `workflow_dispatch` với quyền tối thiểu `contents: read` trên `ubuntu-24.04`. Chạy `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + cache `~/.m2`), `hygiene-and-docs` (kiểm tra tương đồng, quét bí mật, `markdownlint-cli2`, `cspell`) và `docker-build` (`compose.yaml` + `compose.prod.yaml`) bằng image ghim cố định và tuyệt đối không dùng LLM thật.
+2. **Pipeline CD — Chỉ Triển khai Duy nhất từ `main` (`.github/workflows/cd.yml`, `CD`)**: Chỉ triển khai **duy nhất từ nhánh `main`** (tuyệt đối không chạy từ PR hoặc nhánh tính năng). Kích hoạt qua `workflow_run` (`workflows: ["CI"]`, `types: [completed]`) chỉ khi `event == 'push'`, `head_branch == 'main'`, `conclusion == 'success'` và `head_repository.full_name == github.repository`, hoặc qua `workflow_dispatch` thủ công bị khóa bởi điều kiện `github.ref == 'refs/heads/main'`. Thiết kế này tách biệt hoàn toàn job `CI` của PR khỏi thông tin SSH production, xác thực `TARGET_SHA` 40 ký tự và truyền `--sha "${TARGET_SHA}"` cho script deploy trên VPS (nơi tiếp tục kiểm tra quan hệ kế thừa `origin/main`).
 3. **Bí mật Repo Mã hóa & Tuần tự hóa Concurrency**: Các thông số (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_SSH_KNOWN_HOSTS`) được lưu dưới dạng encrypted repository secrets (không khai báo `environment:` để cộng tác viên quyền ghi không gặp lỗi `403` từ `PUT /environments/production`). Quá trình deploy được khóa tuần tự qua `concurrency: group: deploy-production` (`cancel-in-progress: false`) và kết nối với `StrictHostKeyChecking=yes` (`~/.ssh/deploy_key` quyền `0600` luôn được xóa trong `if: always()`).
 
 ```mermaid
@@ -333,7 +343,7 @@ flowchart LR
     Build["docker-build - compose + compose.prod"]
   end
   CI --> CIGates
-  CIGates -->|"push main + success"| Gate["Cổng workflow_run + Kiểm tra SHA"]
+  CIGates -->|"Chỉ nhánh main: push + success hoặc dispatch refs/heads/main"| Gate["Cổng workflow_run chỉ main + Kiểm tra SHA"]
   Gate --> CD["Workflow CD - concurrency: deploy-production"]
   Secrets["Repo Secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_SSH_KNOWN_HOSTS"] --> CD
   CD -->|"SSH StrictHostKeyChecking=yes"| VPS["VPS /opt/hust-power deploy.sh --sha SHA"]
@@ -341,9 +351,9 @@ flowchart LR
 
 ### 6.6 Khởi tạo VPS, Tự động Gia hạn TLS, Deploy/Rollback Tự động & Chính sách Flyway Forward-Only
 
-1. **Khởi tạo VPS Lũy đẳng (`scripts/deploy/vps-setup.sh`)**: Cấu hình Ubuntu 24.04 (`x86_64`) với `unattended-upgrades`, UFW (`default deny incoming`, mở `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `/swapfile` dung lượng `4G` (`vm.swappiness=10`), Docker Engine + Compose v2 chính thức (xoay vòng log `json-file` `10m x 5`), tài khoản non-root `deploy` thuộc nhóm `docker`, mã nguồn HTTPS chỉ đọc tại `/opt/hust-power`, các thư mục `/etc/hust-power/certs/`, `/var/www/certbot` và tệp `/opt/hust-power/.env` quyền `chmod 600`.
+1. **Khởi tạo VPS Lũy đẳng (`scripts/deploy/vps-setup.sh`)**: Cấu hình Ubuntu 24.04 (`x86_64`) với `unattended-upgrades`, UFW (`default deny incoming`, mở `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `/swapfile` dung lượng `4G` (`vm.swappiness=10`), Docker Engine + Compose v2 chính thức (xoay vòng log `json-file` `10m x 5`), tài khoản non-root `deploy` thuộc nhóm `docker`, bản clone HTTPS chỉ đọc tại `/opt/hust-power` cấu hình chỉ theo dõi nhánh `main` (`remote.origin.fetch` giới hạn vào `main`), các thư mục `/etc/hust-power/certs/`, `/var/www/certbot` và tệp `/opt/hust-power/.env` quyền `chmod 600`.
 2. **Chứng chỉ Let's Encrypt & Hook Gia hạn**: Xác minh bản ghi DNS `A` (`hustpower.id.vn`, `www.hustpower.id.vn`) trỏ đúng IPv4 của máy chủ, cấp chứng chỉ qua `certbot certonly` (`--webroot -w /var/www/certbot` hoặc `--standalone`), sao chép bản thực (dereference symlink) `fullchain.pem` (`0644`) và `privkey.pem` (`deploy:deploy` `0640`) vào `/etc/hust-power/certs/`, đồng thời cài đặt `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` rồi `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) chạy tự động qua `certbot.timer`.
-3. **Triển khai Nguyên tử, Kiểm tra Smoke, Dọn dẹp Image & Rollback Tự động (`scripts/deploy/deploy.sh`)**: Dùng `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` và `cd "${DEPLOY_DIR}"` (an toàn khi truyền qua `ssh ... bash -s`) dưới khóa độc quyền `flock` (`/var/lock/hust-power-deploy.lock`). Kiểm tra trước `.env` và tệp TLS, lưu `PREV_SHA`, gắn nhãn `:rollback` theo từng dịch vụ, chạy `./scripts/backup-db.sh` nếu `db` đang hoạt động, chuyển sang `TARGET_SHA`, build và khởi chạy `compose.yaml` + `compose.prod.yaml --wait`, kiểm tra 5 container `healthy` cùng smoke test HTTPS (`301` HTTP->HTTPS, header OWASP, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; hỗ trợ `--simulate-failure`), dọn image dư thừa nhưng giữ nguyên `:rollback` khi XANH, hoặc tự động khôi phục `PREV_SHA` + tag `:rollback` (`up -d --no-build --wait`), kiểm tra lại sức khỏe hệ thống và thoát mã khác `0` khi ĐỎ.
+3. **Triển khai Nguyên tử, Rào chắn `origin/main`, Kiểm tra Smoke, Dọn dẹp Image & Rollback Tự động (`scripts/deploy/deploy.sh`)**: Dùng `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` và `cd "${DEPLOY_DIR}"` (an toàn khi truyền qua `ssh ... bash -s`) dưới khóa độc quyền `flock` (`/var/lock/hust-power-deploy.lock`). Kiểm tra trước `.env` và tệp TLS, nạp `main` từ `origin`, **từ chối mọi commit SHA không thuộc lịch sử `origin/main` qua `git merge-base --is-ancestor <sha> origin/main`**, lưu `PREV_SHA`, gắn nhãn `:rollback` theo từng dịch vụ, chạy `./scripts/backup-db.sh` nếu `db` đang hoạt động, chuyển sang `TARGET_SHA`, build và khởi chạy `compose.yaml` + `compose.prod.yaml --wait`, kiểm tra 5 container `healthy` cùng smoke test HTTPS (`301` HTTP->HTTPS, header OWASP, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; hỗ trợ `--simulate-failure`), dọn image dư thừa nhưng giữ nguyên `:rollback` khi XANH, hoặc tự động khôi phục `PREV_SHA` + tag `:rollback` (`up -d --no-build --wait`), kiểm tra lại sức khỏe hệ thống và thoát mã khác `0` khi ĐỎ.
 4. **Chính sách Flyway Forward-Only khi Rollback**: Các migration Flyway (`V1`, `V2`, `V3`, `V5`) tuyệt đối chỉ tiến (forward-only) và không bao giờ hạ cấp ngược. Rollback ứng dụng thông thường giữ nguyên trạng thái CSDL tương thích tiến; chỉ khi một bản phát hành sau tạo thay đổi cấu trúc phá vỡ tương thích ngược, quản trị viên mới khôi phục bản sao lưu trước deploy rồi mới chạy lại mã nguồn cũ:
 
    ```bash
@@ -353,7 +363,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   Start["deploy.sh --sha TARGET_SHA"] --> Lock["Chiếm khóa flock + cd /opt/hust-power"]
-  Lock --> Preflight["Kiểm tra bí mật .env, chứng chỉ TLS, TARGET_SHA"]
+  Lock --> Preflight["Kiểm tra .env, TLS, TARGET_SHA & merge-base --is-ancestor origin/main"]
   Preflight --> Tag["Lưu PREV_SHA + gắn tag :rollback cho image"]
   Tag --> DbUp{"Container db đang chạy?"}
   DbUp -->|"Có"| Backup["Chạy ./scripts/backup-db.sh"]
@@ -393,6 +403,10 @@ flowchart TB
   ```
 
   Cả hai lệnh lọc đều phải trả về kết quả rỗng. **Tuyệt đối không** chạy `docker system prune` hay tác động vào container/volume nằm ngoài dự án `hust-power`.
+
+- **Xung đột Cổng `:5432` trên Windows & Theo dõi Log Trực tiếp**:
+  - Nếu dịch vụ PostgreSQL trên Windows hoặc dải cổng bị loại trừ chiếm `:5432`, hãy dừng dịch vụ host hoặc đổi `POSTGRES_PORT` trong `.env`, đồng thời kiểm tra bằng `netsh interface ipv4 show excludedportrange protocol=tcp`.
+  - Theo dõi log trực tiếp của các dịch vụ qua `docker compose logs -f db backend ai-service frontend`.
 
 ---
 
