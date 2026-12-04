@@ -225,6 +225,12 @@ class HoldConcurrencyIT {
     void concurrentCreateHoldAndWalkInStaffCheckoutForSameStudentYieldExactlyOneActiveArtifact()
             throws IOException, InterruptedException {
         Long d9CounterId = findCounterId("D9-T1");
+        Integer availBefore = jdbcTemplate.queryForObject(
+                "SELECT available_batteries FROM lending_counters WHERE id = ?",
+                Integer.class,
+                d9CounterId
+        );
+        assertThat(availBefore).isNotNull();
         String staffToken = issueStaffToken();
         List<HttpRequest> requests = List.of(
                 buildCreateHoldRequest(d9CounterId, SINGLE_STUDENT),
@@ -240,8 +246,15 @@ class HoldConcurrencyIT {
                 .filter(r -> r.status() == HttpStatus.CONFLICT.value()
                         && "ACTIVE_LIMIT_REACHED".equals(r.code()))
                 .count();
-        assertThat(createdCount).isEqualTo(1L);
-        assertThat(conflictCount).isEqualTo(1L);
+        // Either staffCheckout wins first (1 created, 1 conflict) or createHold commits first and
+        // staffCheckout converts that HELD hold into an ACTIVE loan (2 created, 0 conflict).
+        assertThat(results).hasSize(2);
+        assertThat(createdCount + conflictCount).isEqualTo(2L);
+        boolean checkoutFirst = createdCount == 1L && conflictCount == 1L;
+        boolean holdThenConvert = createdCount == 2L && conflictCount == 0L;
+        assertThat(checkoutFirst || holdThenConvert)
+                .as("Expected (1 created, 1 conflict) or (2 created via hold->convert) but got %s", results)
+                .isTrue();
 
         Integer heldCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM power_holds WHERE student_code = ? AND status = 'HELD'",
@@ -253,9 +266,15 @@ class HoldConcurrencyIT {
                 Integer.class,
                 SINGLE_STUDENT
         );
+        Integer availAfter = jdbcTemplate.queryForObject(
+                "SELECT available_batteries FROM lending_counters WHERE id = ?",
+                Integer.class,
+                d9CounterId
+        );
         assertThat(heldCount).isNotNull();
         assertThat(activeLoans).isNotNull();
         assertThat(heldCount + activeLoans).isEqualTo(1);
+        assertThat(availAfter).isEqualTo(availBefore - 1);
     }
 
     private void reduceCounterToSingleAvailableBattery(long counterId, String counterCode) {
