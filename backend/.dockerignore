@@ -1,0 +1,11 @@
+.git/
+target/
+.mvn/
+.idea/
+*.iml
+*.log
+.DS_Store
+.env
+.env.*
+*.pem
+*.key

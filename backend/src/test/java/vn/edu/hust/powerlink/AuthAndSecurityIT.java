@@ -1,0 +1,471 @@
+package vn.edu.hust.powerlink;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.client.RestTestClient;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import vn.edu.hust.powerlink.security.RateLimitFilter;
+import vn.edu.hust.powerlink.security.StaffUserEntity;
+import vn.edu.hust.powerlink.security.StaffUserRepository;
+import vn.edu.hust.powerlink.security.StudentIdentityResolver;
+import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureRestTestClient
+@ActiveProfiles("test")
+@Import({PostgresTestcontainersConfig.class, AuthAndSecurityIT.SecurityProbeControllerConfig.class})
+class AuthAndSecurityIT {
+
+    private static final String TEST_STAFF_USERNAME = "it_staff_probe";
+
+    @Autowired
+    private RestTestClient restTestClient;
+
+    @Autowired
+    private StaffUserRepository staffUserRepository;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private JsonMapper jsonMapper;
+
+    @LocalServerPort
+    private int serverPort;
+
+    private String generatedTestStaffPassword;
+
+    @BeforeEach
+    void ensureTestStaffAccount() {
+        generatedTestStaffPassword = "pw-" + UUID.randomUUID();
+        StaffUserEntity staff = staffUserRepository.findByUsername(TEST_STAFF_USERNAME)
+                .orElseGet(() -> new StaffUserEntity(
+                        TEST_STAFF_USERNAME,
+                        passwordEncoder.encode(generatedTestStaffPassword),
+                        "ROLE_STAFF",
+                        1L,
+                        true
+                ));
+        staff.setPasswordHash(passwordEncoder.encode(generatedTestStaffPassword));
+        staffUserRepository.save(staff);
+    }
+
+    @Test
+    void issuesStudentAndStaffTokensWithNoStoreAndOwaspHeaders() {
+        byte[] studentBody = restTestClient.post().uri("/api/v1/auth/student-session")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20225678"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
+                .expectHeader().valueEquals("X-Frame-Options", "DENY")
+                .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
+                .expectHeader().exists("Permissions-Policy")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectBody()
+                .jsonPath("$.studentCode").isEqualTo("20225678")
+                .jsonPath("$.token").isNotEmpty()
+                .returnResult()
+                .getResponseBody();
+
+        JsonNode studentJson = jsonMapper.readTree(studentBody);
+        String studentToken = studentJson.get("token").asString();
+
+        restTestClient.post().uri("/api/v1/auth/student-session")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "bad!"))
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR")
+                .jsonPath("$.violations[0].field").isEqualTo("studentCode");
+
+        restTestClient.post().uri("/api/v1/auth/staff-login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("username", TEST_STAFF_USERNAME, "password", "wrong-pass"))
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+
+        byte[] staffBody = restTestClient.post().uri("/api/v1/auth/staff-login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("username", TEST_STAFF_USERNAME, "password", generatedTestStaffPassword))
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.role").isEqualTo("ROLE_STAFF")
+                .jsonPath("$.counterCode").isEqualTo("D9-T1")
+                .jsonPath("$.token").isNotEmpty()
+                .returnResult()
+                .getResponseBody();
+
+        String staffToken = jsonMapper.readTree(staffBody).get("token").asString();
+
+        restTestClient.get().uri("/api/v1/staff/probe")
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+
+        restTestClient.get().uri("/api/v1/staff/probe")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer invalid.token.value")
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+
+        restTestClient.get().uri("/api/v1/staff/probe")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+
+        restTestClient.get().uri("/api/v1/staff/probe")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody(String.class).isEqualTo("staff-ok");
+
+        restTestClient.post().uri("/api/v1/staff/probe")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody(String.class).isEqualTo("staff-post-ok");
+    }
+
+    @Test
+    void enforcesStudentHeaderValidationAndIdorScopeThroughSecurityFilterChain() {
+        restTestClient.get().uri("/api/v1/students/20225678/probe-scope")
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+
+        byte[] tokenBody = restTestClient.post().uri("/api/v1/auth/student-session")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20225678"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        String studentToken = jsonMapper.readTree(tokenBody).get("token").asString();
+
+        restTestClient.get().uri("/api/v1/students/20225678/probe-scope")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
+                .header("X-Student-Code", "invalid!")
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get().uri("/api/v1/students/20225678/probe-scope")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
+                .header("X-Student-Code", "20229999")
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+
+        restTestClient.get().uri("/api/v1/students/20225678/probe-scope")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("20225678");
+
+        restTestClient.get().uri("/api/v1/students/20229999/probe-scope")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+
+        byte[] staffLoginBody = restTestClient.post().uri("/api/v1/auth/staff-login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("username", TEST_STAFF_USERNAME, "password", generatedTestStaffPassword))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        String staffToken = jsonMapper.readTree(staffLoginBody).get("token").asString();
+
+        restTestClient.get().uri("/api/v1/students/20225678/probe-scope")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(StudentIdentityResolver.STUDENT_CODE_HEADER, "20225678")
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+
+        restTestClient.get().uri("/api/v1/nonexistent-route")
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
+
+        restTestClient.post().uri("/api/v1/topology/buildings")
+                .exchange()
+                .expectStatus().isEqualTo(405)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("METHOD_NOT_ALLOWED");
+
+        restTestClient.get()
+                .uri(URI.create("/api/v1/students/%3Cscript%3Ealert(1)%3C%2Fscript%3E/active-desk"))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
+                .expectHeader().valueEquals("X-Frame-Options", "DENY")
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+    }
+
+    @Test
+    void rejectsDirectGetErrorWithProblemDetailAndPreventsRateLimitPoisoningOrStaffBypass()
+            throws IOException, InterruptedException {
+        // GAP-04: direct GET /error must NOT hit BasicErrorController (status: 999); must return ProblemDetail + OWASP.
+        restTestClient.get().uri("/error")
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
+                .expectHeader().valueEquals("X-Frame-Options", "DENY")
+                .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
+                .expectHeader().exists("Permissions-Policy")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF")
+                .jsonPath("$.status").isEqualTo(401);
+
+        // GAP-10: Tomcat pre-filter rejection of %5C emits ProblemDetail + OWASP headers without HTML server info.
+        HttpResponse<String> backslashRes;
+        try (HttpClient rawClient = HttpClient.newHttpClient()) {
+            HttpRequest backslashReq = HttpRequest.newBuilder(
+                            URI.create("http://127.0.0.1:" + serverPort + "/api/v1/rooms/%5C"))
+                    .GET()
+                    .build();
+            backslashRes = rawClient.send(backslashReq, HttpResponse.BodyHandlers.ofString());
+        }
+        assertThat(backslashRes.statusCode()).isEqualTo(400);
+        assertThat(backslashRes.headers().firstValue("Content-Type").orElse(""))
+                .contains("application/problem+json");
+        assertThat(backslashRes.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
+        assertThat(backslashRes.headers().firstValue("X-Frame-Options")).contains("DENY");
+        assertThat(backslashRes.body()).doesNotContain("Apache Tomcat").contains("VALIDATION_ERROR");
+
+        // GAP-01 (a): invalid Bearer + X-Student-Code: victim must NOT consume victim's WRITE bucket.
+        String victimA = "20229801";
+        String victimAToken = issueTestStudentToken(victimA);
+        for (int i = 0; i < 3; i++) {
+            restTestClient.post().uri("/api/v1/loans/999999/extend")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer invalid.forged.token")
+                    .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimA)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("studentCode", victimA, "extendMinutes", 30))
+                    .exchange()
+                    .expectStatus().isUnauthorized();
+        }
+        restTestClient.post().uri("/api/v1/loans/999999/extend")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + victimAToken)
+                .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", victimA, "extendMinutes", 30))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "59");
+
+        // GAP-01 (b): valid student A Bearer + X-Student-Code: victimB must NOT consume victimB's WRITE bucket.
+        String studentAToken = issueTestStudentToken("20229800");
+        String victimB = "20229802";
+        String victimBToken = issueTestStudentToken(victimB);
+        for (int i = 0; i < 3; i++) {
+            restTestClient.post().uri("/api/v1/loans/999999/extend")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentAToken)
+                    .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimB)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("studentCode", victimB, "extendMinutes", 30))
+                    .exchange()
+                    .expectStatus().isForbidden();
+        }
+        restTestClient.post().uri("/api/v1/loans/999999/extend")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + victimBToken)
+                .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", victimB, "extendMinutes", 30))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "59");
+
+        // GAP-01 (c): valid staff Bearer + X-Student-Code: victimC on /api/v1/staff/** uses STAFF_WRITE (299),
+        // and leaves victimC's WRITE bucket untouched (59).
+        byte[] staffBody = restTestClient.post().uri("/api/v1/auth/staff-login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("username", TEST_STAFF_USERNAME, "password", generatedTestStaffPassword))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        String staffToken = jsonMapper.readTree(staffBody).get("token").asString();
+        String victimC = "20229803";
+        String victimCToken = issueTestStudentToken(victimC);
+        restTestClient.post().uri("/api/v1/staff/probe")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimC)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "299");
+        restTestClient.post().uri("/api/v1/loans/999999/extend")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + victimCToken)
+                .header(StudentIdentityResolver.STUDENT_CODE_HEADER, victimC)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", victimC, "extendMinutes", 30))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "59");
+    }
+
+    private String issueTestStudentToken(String studentCode) {
+        byte[] body = restTestClient.post().uri("/api/v1/auth/student-session")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", studentCode))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        return jsonMapper.readTree(body).get("token").asString();
+    }
+
+    @Test
+    void returns406And415ProblemDetailAndRejectsTraceWithOwaspHeadersAndNoStore()
+            throws IOException, InterruptedException {
+        // GAP-16: Accept: text/html on JSON endpoint returns 406 application/problem+json + 5/5 OWASP headers.
+        restTestClient.get().uri("/api/v1/topology/buildings")
+                .header(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE)
+                .exchange()
+                .expectStatus().isEqualTo(406)
+                .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
+                .expectHeader().valueEquals("X-Frame-Options", "DENY")
+                .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
+                .expectHeader().exists("Permissions-Policy")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("NOT_ACCEPTABLE")
+                .jsonPath("$.status").isEqualTo(406);
+
+        // GAP-16: Content-Type: text/plain on JSON POST endpoint returns 415 application/problem+json + 5/5 OWASP.
+        restTestClient.post().uri("/api/v1/auth/student-session")
+                .contentType(MediaType.TEXT_PLAIN)
+                .body("studentCode=20225678")
+                .exchange()
+                .expectStatus().isEqualTo(415)
+                .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
+                .expectHeader().valueEquals("X-Frame-Options", "DENY")
+                .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
+                .expectHeader().exists("Permissions-Policy")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNSUPPORTED_MEDIA_TYPE")
+                .jsonPath("$.status").isEqualTo(415);
+
+        // GAP-17: TRACE on any path returns 405 ProblemDetail + 5/5 OWASP headers + Cache-Control: no-store.
+        try (HttpClient rawClient = HttpClient.newHttpClient()) {
+            for (String path : new String[] {
+                "/api/health",
+                "/api/v1/topology/buildings",
+                "/error"
+            }) {
+                HttpRequest traceReq = HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + serverPort + path))
+                        .method("TRACE", HttpRequest.BodyPublishers.noBody())
+                        .build();
+                HttpResponse<String> traceRes = rawClient.send(traceReq, HttpResponse.BodyHandlers.ofString());
+                assertThat(traceRes.statusCode()).isEqualTo(405);
+                assertThat(traceRes.headers().firstValue("Content-Type").orElse(""))
+                        .contains("application/problem+json");
+                assertThat(traceRes.headers().firstValue("Cache-Control").orElse(""))
+                        .contains("no-store");
+                assertThat(traceRes.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
+                assertThat(traceRes.headers().firstValue("X-Frame-Options")).contains("DENY");
+                assertThat(traceRes.headers().firstValue("Referrer-Policy"))
+                        .contains("strict-origin-when-cross-origin");
+                assertThat(traceRes.headers().firstValue("Permissions-Policy")).isPresent();
+                assertThat(traceRes.headers().firstValue("Content-Security-Policy").orElse(""))
+                        .contains("default-src 'self'");
+                assertThat(traceRes.body())
+                        .contains("METHOD_NOT_ALLOWED")
+                        .doesNotContain("\"error\":\"Method Not Allowed\"");
+            }
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    @RestController
+    static class SecurityProbeControllerConfig {
+
+        private final StudentIdentityResolver resolver;
+
+        SecurityProbeControllerConfig(StudentIdentityResolver resolver) {
+            this.resolver = resolver;
+        }
+
+        @GetMapping("/api/v1/staff/probe")
+        String staffGetProbe() {
+            return "staff-ok";
+        }
+
+        @PostMapping("/api/v1/staff/probe")
+        String staffPostProbe() {
+            return "staff-post-ok";
+        }
+
+        @GetMapping("/api/v1/students/{studentCode}/probe-scope")
+        String studentScopeProbe(
+                @PathVariable String studentCode,
+                HttpServletRequest request,
+                Authentication authentication
+        ) {
+            return resolver.assertStudentScope(request, authentication, studentCode);
+        }
+    }
+}

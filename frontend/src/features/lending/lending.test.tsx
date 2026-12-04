@@ -1,0 +1,987 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CounterSummary, HoldResponse, LoanResponse } from '../../api/types';
+import { MotionShell } from '../../components/Layout';
+import { ClockProvider } from '../../config/clock';
+import { I18nProvider } from '../../i18n';
+import { useWorkspaceController } from '../workspace';
+import {
+  ActiveLoanPanel,
+  CountersGrid,
+  QuickHoldPanel,
+  StaffTerminalPanel,
+} from './index';
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  vi.restoreAllMocks();
+});
+
+const SAMPLE_COUNTERS: readonly CounterSummary[] = [
+  {
+    id: 1,
+    code: 'D9-T1',
+    buildingCode: 'D9',
+    floorNumber: 1,
+    locationNoteVi: 'Sảnh tầng 1 D9',
+    locationNoteEn: 'D9 Floor 1 Lobby',
+    locationNoteJa: 'D9棟1階ロビー',
+    availableBatteries: 6,
+    totalBatteries: 10,
+    availableExtensionCords: 4,
+    totalExtensionCords: 5,
+    spec: {
+      wattage: 100,
+      ports: '2x USB-C PD + 1x USB-A',
+      cablesIncluded: 'Built-in 100W USB-C cable',
+      roundPinAdapterAvailable: true,
+      gaming180wAdvisory: '100W PD slows battery drain under heavy gaming loads.',
+    },
+    nearestAvailableCounter: null,
+  },
+  {
+    id: 5,
+    code: 'TQB-T4',
+    buildingCode: 'TQB',
+    floorNumber: 4,
+    locationNoteVi: 'Quầy tầng 4 TQB',
+    locationNoteEn: 'TQB Floor 4 Desk',
+    locationNoteJa: 'TQB図書館4階',
+    availableBatteries: 0,
+    totalBatteries: 10,
+    availableExtensionCords: 2,
+    totalExtensionCords: 5,
+    spec: {
+      wattage: 100,
+      ports: '2x USB-C PD + 1x USB-A',
+      cablesIncluded: true,
+      roundPinAdapterAvailable: true,
+      gaming180wAdvisory: true,
+    },
+    nearestAvailableCounter: {
+      counterId: 4,
+      counterCode: 'TQB-T3',
+      buildingCode: 'TQB',
+      floorNumber: 3,
+      availableBatteries: 7,
+      availableExtensionCords: 4,
+    },
+  },
+];
+
+function StaffTestHarness() {
+  const workspace = useWorkspaceController();
+  return <StaffTerminalPanel workspace={workspace} />;
+}
+
+describe('100W Power Bank Lending & Staff Terminal', () => {
+  it('renders localized 180W advisory, unique Tier-2 SVG defs, and nearest-counter switch button', () => {
+    const onSelectCounter = vi.fn();
+
+    const { container } = render(
+      <I18nProvider initialLanguage="vi">
+        <CountersGrid
+          counters={SAMPLE_COUNTERS}
+          selectedCounterId={5}
+          onSelectCounter={onSelectCounter}
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText('Lưu ý đối với laptop gaming 180W+')).toBeTruthy();
+    expect(screen.getByText('100W PD')).toBeTruthy();
+
+    // Verify zero duplicate SVG <defs> IDs across ComplexSvg & StatusMarker instances.
+    const idElements = Array.from(container.querySelectorAll('svg [id]'));
+    const ids = idElements.map((el) => el.getAttribute('id'));
+    expect(new Set(ids).size).toBe(ids.length);
+
+    fireEvent.click(screen.getByRole('button', { name: /Chuyển sang quầy TQB-T3/ }));
+    expect(onSelectCounter).toHaveBeenCalledWith(4);
+  });
+
+  it('handles <15% urgent battery alert, 5-min Quick Hold QR countdown, expiry resync, and 409 OUT_OF_STOCK fallback', async () => {
+    const now = Date.parse('2026-12-01T08:00:00Z');
+    const onHoldExpiredResync = vi.fn();
+    const onSelectCounter = vi.fn();
+
+    const activeHold: HoldResponse = {
+      holdId: 99,
+      pickupCode: 'PL-4821',
+      qrPayload: 'POWERLINK:HOLD:99:PL-4821',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: true,
+      heldAt: '2026-12-01T08:00:00Z',
+      expiresAt: '2026-12-01T08:05:00Z',
+    };
+
+    const { rerender } = render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <QuickHoldPanel
+            selectedCounter={SAMPLE_COUNTERS[1] ?? null}
+            activeHold={null}
+            tickNowMs={now}
+            suggestedAlternatives={[
+              {
+                counterId: 4,
+                counterCode: 'TQB-T3',
+                buildingCode: 'TQB',
+                floorNumber: 3,
+                availableBatteries: 7,
+                availableExtensionCords: 4,
+              },
+            ]}
+            onCreateHold={vi.fn().mockResolvedValue(undefined)}
+            onCancelHold={vi.fn().mockResolvedValue(undefined)}
+            onSelectCounter={onSelectCounter}
+            onHoldExpiredResync={onHoldExpiredResync}
+            isHolding={false}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    // Default battery input is empty so emergency banner does NOT falsely appear on load.
+    expect(screen.queryByText(/Báo pin khẩn cấp/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Mức pin laptop hiện tại (%)'), {
+      target: { value: '12' },
+    });
+    expect(screen.getByText(/Báo pin khẩn cấp/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Chuyển sang quầy TQB-T3/ }));
+    expect(onSelectCounter).toHaveBeenCalledWith(4);
+
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <QuickHoldPanel
+            selectedCounter={SAMPLE_COUNTERS[0] ?? null}
+            activeHold={activeHold}
+            tickNowMs={now}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn().mockResolvedValue(undefined)}
+            onCancelHold={vi.fn().mockResolvedValue(undefined)}
+            onSelectCounter={onSelectCounter}
+            onHoldExpiredResync={onHoldExpiredResync}
+            isHolding={false}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByText('PL-4821')).toBeTruthy();
+    expect(screen.getByText(/05:00/)).toBeTruthy();
+
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <QuickHoldPanel
+            selectedCounter={SAMPLE_COUNTERS[0] ?? null}
+            activeHold={activeHold}
+            tickNowMs={Date.parse('2026-12-01T08:05:01Z')}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn().mockResolvedValue(undefined)}
+            onCancelHold={vi.fn().mockResolvedValue(undefined)}
+            onSelectCounter={onSelectCounter}
+            onHoldExpiredResync={onHoldExpiredResync}
+            isHolding={false}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(onHoldExpiredResync).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays 2h ActiveLoan countdown, 10-minute warning, overdue alert, and extension cap', () => {
+    const onExtend = vi.fn().mockResolvedValue(undefined);
+    const loan: LoanResponse = {
+      loanId: 77,
+      studentCode: '20225678',
+      counterCode: 'D9-T1',
+      batterySerial: 'PB100-D9-03',
+      batteryChargePercent: 98,
+      hasExtensionCord: true,
+      status: 'ACTIVE',
+      checkedOutAt: '2026-12-01T08:00:00Z',
+      dueAt: '2026-12-01T10:00:00Z',
+      extensionCount: 0,
+      maxExtensions: 2,
+    };
+
+    const { rerender } = render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveLoanPanel
+            activeLoan={loan}
+            history={[]}
+            tickNowMs={Date.parse('2026-12-01T09:52:00Z')}
+            onExtendLoan={onExtend}
+            isExtending={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText(/Còn 8 phút trước hạn trả/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Gia hạn +30 phút' }));
+    expect(onExtend).toHaveBeenCalledWith(77, 30);
+
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveLoanPanel
+            activeLoan={{ ...loan, extensionCount: 2 }}
+            history={[]}
+            tickNowMs={Date.parse('2026-12-01T10:01:00Z')}
+            onExtendLoan={onExtend}
+            isExtending={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText(/Lượt mượn đã quá hạn/)).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: 'Gia hạn +60 phút' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it('keeps staff Bearer token strictly in memory, supports 404 staff/loans fallback, and clears token on 401', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'powerlink-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify(SAMPLE_COUNTERS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'ephemeral-staff-jwt-secret-test',
+            role: 'ROLE_STAFF',
+            counterCode: 'D9-T1',
+            expiresAt: '2026-12-01T18:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans?')) {
+        return new Response(JSON.stringify({ code: 'RESOURCE_NOT_FOUND' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/staff/loans/checkout')) {
+        return new Response(
+          JSON.stringify({
+            loanId: 301,
+            studentCode: '20225678',
+            counterCode: 'D9-T1',
+            batterySerial: 'PB100-D9-01',
+            batteryChargePercent: 100,
+            hasExtensionCord: false,
+            status: 'ACTIVE',
+            checkedOutAt: '2026-12-01T08:00:00Z',
+            dueAt: '2026-12-01T10:00:00Z',
+            extensionCount: 0,
+            maxExtensions: 2,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/staff/loans/301/return')) {
+        return new Response(
+          JSON.stringify({
+            code: 'UNAUTHORIZED_STAFF',
+            status: 401,
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:00:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <MotionShell>
+            <StaffTestHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Tên đăng nhập quầy'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'demo-input' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập quầy trực' }));
+
+    expect(await screen.findByText(/Phiên quầy: D9-T1/)).toBeTruthy();
+    // F11: Unified single Operating Counter selector in StaffTerminalPanel
+    expect(screen.getAllByRole('combobox', { name: 'Quầy thao tác' })).toHaveLength(1);
+
+    // Verify Bearer token is NEVER persisted in localStorage or sessionStorage.
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key) {
+        expect(window.localStorage.getItem(key)).not.toContain('ephemeral-staff-jwt-secret-test');
+      }
+    }
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const key = window.sessionStorage.key(i);
+      if (key) {
+        expect(window.sessionStorage.getItem(key)).not.toContain('ephemeral-staff-jwt-secret-test');
+      }
+    }
+
+    // Verify D2 404 fallback notice appears cleanly.
+    expect(await screen.findByText(/Máy chủ chưa cung cấp danh sách lượt mượn tổng hợp/)).toBeTruthy();
+
+    // Execute 10s checkout.
+    fireEvent.change(screen.getByLabelText('MSSV hoặc mã QR phiếu giữ'), {
+      target: { value: '20225678' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Giao pin ngay' }));
+
+    expect(await screen.findByText(/Đã giao pin PB100-D9-01 cho lượt mượn #301/)).toBeTruthy();
+
+    // 401 on return clears staffSession from memory and returns to login screen.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Xác nhận trả pin' })[0]!);
+    await waitFor(() => {
+      expect(screen.getByText('Đăng nhập nhân viên quầy trực')).toBeTruthy();
+    });
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('PROBE-5: isolates StaffTerminalPanel state across logout and re-login (no stale loans or banners)', async () => {
+    let loginCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'powerlink-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify(SAMPLE_COUNTERS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        loginCount += 1;
+        return new Response(
+          JSON.stringify({
+            token: `ephemeral-staff-token-${loginCount}`,
+            role: 'ROLE_STAFF',
+            counterCode: 'D9-T1',
+            expiresAt: '2026-12-01T18:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans?')) {
+        // Trigger D2 fallback mode where sessionTrackedLoans is displayed.
+        return new Response(JSON.stringify({ code: 'RESOURCE_NOT_FOUND' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/staff/loans/checkout')) {
+        return new Response(
+          JSON.stringify({
+            loanId: 901,
+            studentCode: '20225678',
+            counterCode: 'D9-T1',
+            batterySerial: 'PB-901',
+            batteryChargePercent: 100,
+            hasExtensionCord: false,
+            status: 'ACTIVE',
+            checkedOutAt: '2026-12-01T08:00:00Z',
+            dueAt: '2026-12-01T10:00:00Z',
+            extensionCount: 0,
+            maxExtensions: 2,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:00:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <MotionShell>
+            <StaffTestHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    // Session 1: login and create loan #901.
+    fireEvent.change(screen.getByLabelText('Tên đăng nhập quầy'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'demo-pass-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập quầy trực' }));
+    expect(await screen.findByText(/Phiên quầy: D9-T1/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('MSSV hoặc mã QR phiếu giữ'), {
+      target: { value: '20225678' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Giao pin ngay' }));
+
+    expect(await screen.findByText(/Đã giao pin PB-901 cho lượt mượn #901/)).toBeTruthy();
+    expect(screen.getByText(/#901 · 20225678 · PB-901/)).toBeTruthy();
+
+    // Logout, then log in as Session 2.
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
+    expect(await screen.findByText('Đăng nhập nhân viên quầy trực')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Tên đăng nhập quầy'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'demo-pass-2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập quầy trực' }));
+    expect(await screen.findByText(/Phiên quầy: D9-T1/)).toBeTruthy();
+
+    // Session 1 loan and success banner MUST NOT leak into Session 2.
+    expect(screen.queryByText(/#901 · 20225678 · PB-901/)).toBeNull();
+    expect(screen.queryByText(/Đã giao pin PB-901 cho lượt mượn #901/)).toBeNull();
+  });
+
+  it('GAP-03: fetches and renders OVERDUE loans in StaffTerminalPanel with Overdue badge and Return action', async () => {
+    const requestedUrls: string[] = [];
+    let overdueReturned = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      requestedUrls.push(url);
+
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'powerlink-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify(SAMPLE_COUNTERS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'staff-token-overdue-test',
+            role: 'ROLE_STAFF',
+            counterCode: 'D9-T1',
+            expiresAt: '2026-12-01T18:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans?') && url.includes('status=OVERDUE')) {
+        const list: LoanResponse[] = overdueReturned
+          ? []
+          : [
+              {
+                loanId: 505,
+                studentCode: '20229999',
+                counterCode: 'D9-T1',
+                batterySerial: 'PL-100W-01',
+                batteryChargePercent: 40,
+                hasExtensionCord: false,
+                status: 'OVERDUE',
+                checkedOutAt: '2026-12-01T06:00:00Z',
+                dueAt: '2026-12-01T08:00:00Z',
+                extensionCount: 0,
+                maxExtensions: 2,
+              },
+            ];
+        return new Response(JSON.stringify(list), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/staff/loans?') && url.includes('status=ACTIVE')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/staff/loans/505/return')) {
+        overdueReturned = true;
+        return new Response(
+          JSON.stringify({
+            loanId: 505,
+            studentCode: '20229999',
+            counterCode: 'D9-T1',
+            batterySerial: 'PL-100W-01',
+            batteryChargePercent: 40,
+            hasExtensionCord: false,
+            status: 'RETURNED',
+            checkedOutAt: '2026-12-01T06:00:00Z',
+            dueAt: '2026-12-01T08:00:00Z',
+            returnedAt: '2026-12-01T09:00:00Z',
+            extensionCount: 0,
+            maxExtensions: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T09:00:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <MotionShell>
+            <StaffTestHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Tên đăng nhập quầy'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập quầy trực' }));
+
+    expect(await screen.findByText(/#505 · 20229999 · PL-100W-01/)).toBeTruthy();
+    expect(screen.getByText('Quá hạn')).toBeTruthy();
+    expect(requestedUrls.some((u) => u.includes('status=OVERDUE'))).toBe(true);
+
+    // Swap is disabled on OVERDUE loan while Return is enabled and succeeds.
+    const rowReturnBtn = screen.getAllByRole('button', { name: 'Xác nhận trả pin' })[1]! as HTMLButtonElement;
+    const rowSwapBtn = screen.getAllByRole('button', { name: 'Đổi viên pin đầy khác' })[1]! as HTMLButtonElement;
+    expect(rowSwapBtn.disabled).toBe(true);
+    expect(rowReturnBtn.disabled).toBe(false);
+
+    fireEvent.click(rowReturnBtn);
+    expect(await screen.findByText(/Đã hoàn trả thành công lượt mượn #505/)).toBeTruthy();
+  });
+
+  it('GAP-06: QuickHoldPanel retries onHoldExpiredResync past the 15s backend sweeper interval', () => {
+    vi.useFakeTimers();
+    const onHoldExpiredResync = vi.fn();
+    const expiredHold: HoldResponse = {
+      holdId: 777,
+      pickupCode: 'PL-0777',
+      qrPayload: 'POWERLINK:HOLD:777:PL-0777',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: false,
+      heldAt: '2026-12-01T08:00:00Z',
+      expiresAt: '2026-12-01T08:05:00Z',
+    };
+
+    render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <QuickHoldPanel
+            selectedCounter={SAMPLE_COUNTERS[0] ?? null}
+            activeHold={expiredHold}
+            tickNowMs={Date.parse('2026-12-01T08:05:01Z')}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn().mockResolvedValue(undefined)}
+            onCancelHold={vi.fn().mockResolvedValue(undefined)}
+            onSelectCounter={vi.fn()}
+            onHoldExpiredResync={onHoldExpiredResync}
+            isHolding={false}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(onHoldExpiredResync).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(16_000);
+    });
+
+    // T+0ms + T+5s + T+10s + T+15s = 4 calls, ensuring resync crosses the 15s sweeper boundary.
+    expect(onHoldExpiredResync.mock.calls.length).toBeGreaterThanOrEqual(4);
+    vi.useRealTimers();
+  });
+
+  it('M5_P2B Item #8: applies cohesive urgent red styling and Sắp hết hạn badge at <=10m loan and 5m QuickHold boundaries', () => {
+    const loan: LoanResponse = {
+      loanId: 91,
+      studentCode: '20225678',
+      counterCode: 'D9-T1',
+      batterySerial: 'PB100-D9-09',
+      batteryChargePercent: 92,
+      hasExtensionCord: false,
+      status: 'ACTIVE',
+      checkedOutAt: '2026-12-01T08:00:00Z',
+      dueAt: '2026-12-01T10:00:00Z',
+      extensionCount: 0,
+      maxExtensions: 2,
+    };
+
+    // > 10m remaining (15m): normal state, no urgent badge
+    const { container, rerender } = render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveLoanPanel
+            activeLoan={loan}
+            history={[]}
+            tickNowMs={Date.parse('2026-12-01T09:45:00Z')}
+            onExtendLoan={vi.fn().mockResolvedValue(undefined)}
+            isExtending={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(container.querySelector('[data-loan-urgency="normal"]')).not.toBeNull();
+    expect(screen.getByText('Đang mượn')).toBeTruthy();
+    expect(screen.queryByText('Sắp hết hạn')).toBeNull();
+
+    // <= 10m remaining (8m): urgent red badge, countdown, card, and warning banner
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveLoanPanel
+            activeLoan={loan}
+            history={[]}
+            tickNowMs={Date.parse('2026-12-01T09:52:00Z')}
+            onExtendLoan={vi.fn().mockResolvedValue(undefined)}
+            isExtending={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(container.querySelector('[data-loan-urgency="expiring-soon"]')).not.toBeNull();
+    expect(screen.getByText('Sắp hết hạn')).toBeTruthy();
+    expect(container.querySelector('.pl-ws-loan-countdown.is-urgent')).not.toBeNull();
+    expect(container.querySelector('.pl-ws-warning-banner.is-urgent')).not.toBeNull();
+
+    // QuickHold 5m stays normal when >= 60s left and turns urgent only when < 60s left (Bug #5 fix)
+    const hold: HoldResponse = {
+      holdId: 501,
+      pickupCode: 'PL-5010',
+      qrPayload: 'POWERLINK:HOLD:501:PL-5010',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: false,
+      heldAt: '2026-12-01T09:50:00Z',
+      expiresAt: '2026-12-01T09:55:00Z',
+    };
+
+    const holdRender = render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <QuickHoldPanel
+            selectedCounter={SAMPLE_COUNTERS[0] ?? null}
+            activeHold={hold}
+            tickNowMs={Date.parse('2026-12-01T09:51:00Z')}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn().mockResolvedValue(undefined)}
+            onCancelHold={vi.fn().mockResolvedValue(undefined)}
+            onSelectCounter={vi.fn()}
+            onHoldExpiredResync={vi.fn()}
+            isHolding={false}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(holdRender.container.querySelector('[data-hold-urgency="normal"]')).not.toBeNull();
+    expect(holdRender.container.querySelector('.pl-ws-active-hold-card.is-urgent')).toBeNull();
+    expect(holdRender.queryAllByText('Sắp hết hạn')).toHaveLength(1);
+
+    holdRender.rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <QuickHoldPanel
+            selectedCounter={SAMPLE_COUNTERS[0] ?? null}
+            activeHold={hold}
+            tickNowMs={Date.parse('2026-12-01T09:54:15Z')}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn().mockResolvedValue(undefined)}
+            onCancelHold={vi.fn().mockResolvedValue(undefined)}
+            onSelectCounter={vi.fn()}
+            onHoldExpiredResync={vi.fn()}
+            isHolding={false}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(holdRender.container.querySelector('[data-hold-urgency="urgent"]')).not.toBeNull();
+    expect(holdRender.container.querySelector('.pl-ws-active-hold-card.is-urgent')).not.toBeNull();
+    expect(holdRender.getAllByText('Sắp hết hạn').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('M4 Bug 4: QuickHoldPanel uses 5-minute pickup copy and StaffTerminalPanel clears stale loans & ignores stale responses on rapid counter switch', async () => {
+    const hold: HoldResponse = {
+      holdId: 601,
+      pickupCode: 'PL-6010',
+      qrPayload: 'POWERLINK:HOLD:601:PL-6010',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: false,
+      heldAt: '2026-12-01T08:00:00Z',
+      expiresAt: '2026-12-01T08:05:00Z',
+    };
+
+    const holdRender = render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <QuickHoldPanel
+            selectedCounter={SAMPLE_COUNTERS[0] ?? null}
+            activeHold={hold}
+            tickNowMs={Date.parse('2026-12-01T08:01:00Z')}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn().mockResolvedValue(undefined)}
+            onCancelHold={vi.fn().mockResolvedValue(undefined)}
+            onSelectCounter={vi.fn()}
+            onHoldExpiredResync={vi.fn()}
+            isHolding={false}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+    expect(holdRender.container.textContent).toContain('trong thời gian giữ chỗ 5 phút');
+    expect(holdRender.container.textContent).not.toContain('10 giây');
+    holdRender.unmount();
+
+    const counter5ActiveResolvers: Array<(res: Response) => void> = [];
+    const counter1RefreshResolvers: Array<(res: Response) => void> = [];
+    let counter1FetchCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'hust-power-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify(SAMPLE_COUNTERS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'staff-token-switch-test',
+            role: 'ROLE_STAFF',
+            counterCode: 'D9-T1',
+            expiresAt: '2026-12-01T18:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans?') && url.includes('counterId=1')) {
+        if (url.includes('status=ACTIVE')) {
+          counter1FetchCount += 1;
+          if (counter1FetchCount >= 2) {
+            return new Promise<Response>((resolve) => {
+              counter1RefreshResolvers.push(resolve);
+            });
+          }
+          return new Response(
+            JSON.stringify([
+              {
+                loanId: 101,
+                studentCode: '20221111',
+                counterCode: 'D9-T1',
+                batterySerial: 'PB-D9-101',
+                batteryChargePercent: 95,
+                hasExtensionCord: false,
+                status: 'ACTIVE',
+                checkedOutAt: '2026-12-01T07:30:00Z',
+                dueAt: '2026-12-01T09:30:00Z',
+                extensionCount: 0,
+                maxExtensions: 2,
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/staff/loans?') && url.includes('counterId=5')) {
+        if (url.includes('status=ACTIVE')) {
+          return new Promise<Response>((resolve) => {
+            counter5ActiveResolvers.push(resolve);
+          });
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:00:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <MotionShell>
+            <StaffTestHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Tên đăng nhập quầy'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập quầy trực' }));
+
+    expect(await screen.findByText(/#101 · 20221111 · PB-D9-101/)).toBeTruthy();
+
+    const counterSelect = screen.getByRole('combobox', { name: 'Quầy thao tác' });
+    fireEvent.change(counterSelect, { target: { value: '5' } });
+
+    // Stale D9-T1 loan clears immediately and loading status renders while counter 5 fetch is pending
+    expect(screen.queryByText(/#101 · 20221111 · PB-D9-101/)).toBeNull();
+    expect(screen.getByText('Đang tải danh sách lượt mượn tại quầy...')).toBeTruthy();
+
+    // Switch rapidly back to counter 1 before counter 5 resolves
+    fireEvent.change(counterSelect, { target: { value: '1' } });
+    expect(screen.getByText('Đang tải danh sách lượt mượn tại quầy...')).toBeTruthy();
+
+    // Even if stale counter 5 resolves now, it must be ignored while counter 1 is active
+    await act(async () => {
+      counter5ActiveResolvers[0]?.(
+        new Response(
+          JSON.stringify([
+            {
+              loanId: 505,
+              studentCode: '20225555',
+              counterCode: 'TQB-T4',
+              batterySerial: 'PB-TQB-505',
+              batteryChargePercent: 80,
+              hasExtensionCord: false,
+              status: 'ACTIVE',
+              checkedOutAt: '2026-12-01T07:45:00Z',
+              dueAt: '2026-12-01T09:45:00Z',
+              extensionCount: 0,
+              maxExtensions: 2,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+    expect(screen.queryByText(/#505 · 20225555 · PB-TQB-505/)).toBeNull();
+
+    await act(async () => {
+      counter1RefreshResolvers[0]?.(
+        new Response(
+          JSON.stringify([
+            {
+              loanId: 102,
+              studentCode: '20221112',
+              counterCode: 'D9-T1',
+              batterySerial: 'PB-D9-102',
+              batteryChargePercent: 90,
+              hasExtensionCord: false,
+              status: 'ACTIVE',
+              checkedOutAt: '2026-12-01T07:50:00Z',
+              dueAt: '2026-12-01T09:50:00Z',
+              extensionCount: 0,
+              maxExtensions: 2,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+    expect(await screen.findByText(/#102 · 20221112 · PB-D9-102/)).toBeTruthy();
+  });
+
+  it('M3b: renders pl-refresh icon and responsive icon-mobile semantics in CountersGrid and StaffTerminalPanel rows', async () => {
+    const onRetry = vi.fn();
+    render(
+      <I18nProvider initialLanguage="en">
+        <CountersGrid
+          counters={SAMPLE_COUNTERS}
+          selectedCounterId={1}
+          onSelectCounter={vi.fn()}
+          onRetry={onRetry}
+        />
+      </I18nProvider>,
+    );
+
+    const refreshBtn = screen.getByRole('button', { name: 'Refresh' });
+    expect(refreshBtn.classList.contains('pl-btn-icon-mobile')).toBe(true);
+    expect(refreshBtn.getAttribute('aria-label')).toBe('Refresh');
+    expect(refreshBtn.getAttribute('title')).toBe('Refresh');
+    expect(refreshBtn.querySelector('svg')).not.toBeNull();
+    expect(refreshBtn.querySelector('.pl-btn-label-desktop')?.textContent).toBe('Refresh');
+    fireEvent.click(refreshBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});

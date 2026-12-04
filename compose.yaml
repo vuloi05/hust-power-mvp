@@ -1,0 +1,309 @@
+name: hust-power
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+networks:
+  hust-power-net:
+    driver: bridge
+
+volumes:
+  hust_power_pgdata:
+    name: hust_power_pgdata
+  hust_power_m2_cache:
+    name: hust_power_m2_cache
+
+services:
+  db:
+    image: postgres:18.7-alpine3.24
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hust_power}
+      POSTGRES_USER: ${POSTGRES_USER:-hust_power}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # PostgreSQL 18 stores cluster data under /var/lib/postgresql/18/docker (VOLUME /var/lib/postgresql)
+      - hust_power_pgdata:/var/lib/postgresql
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-hust_power}\" -d \"$${POSTGRES_DB:-hust_power}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-hust_power}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-hust_power}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      HUST_POWER_PUBLIC_URL: ${HUST_POWER_PUBLIC_URL:-http://localhost:3000}
+      HUST_POWER_CORS_ALLOWED_ORIGINS: ${HUST_POWER_CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      HUST_POWER_FORWARDED_STRATEGY: ${HUST_POWER_FORWARDED_STRATEGY:-web-server}
+      HUST_POWER_INTERNAL_PROXIES: ${HUST_POWER_INTERNAL_PROXIES:-127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}}
+      HUST_POWER_AUTH_SECRET: ${HUST_POWER_AUTH_SECRET:-}
+      HUST_POWER_JWT_ISSUER: ${HUST_POWER_JWT_ISSUER:-hust-power}
+      HUST_POWER_JWT_ACCESS_TTL_MINUTES: ${HUST_POWER_JWT_ACCESS_TTL_MINUTES:-15}
+      HUST_POWER_JWT_REFRESH_TTL_DAYS: ${HUST_POWER_JWT_REFRESH_TTL_DAYS:-7}
+      HUST_POWER_COOKIE_SECURE: ${HUST_POWER_COOKIE_SECURE:-auto}
+      HUST_POWER_COOKIE_SAME_SITE: ${HUST_POWER_COOKIE_SAME_SITE:-Lax}
+      HUST_POWER_GOOGLE_MODE: ${HUST_POWER_GOOGLE_MODE:-sandbox}
+      HUST_POWER_GOOGLE_CLIENT_ID: ${HUST_POWER_GOOGLE_CLIENT_ID:-}
+      HUST_POWER_GOOGLE_CLIENT_SECRET: ${HUST_POWER_GOOGLE_CLIENT_SECRET:-}
+      HUST_POWER_GOOGLE_REDIRECT_URI: ${HUST_POWER_GOOGLE_REDIRECT_URI:-http://localhost:3000/api/v1/auth/google/callback}
+      HUST_POWER_MAIL_MODE: ${HUST_POWER_MAIL_MODE:-sandbox}
+      HUST_POWER_SMTP_HOST: ${HUST_POWER_SMTP_HOST:-}
+      HUST_POWER_SMTP_PORT: ${HUST_POWER_SMTP_PORT:-587}
+      HUST_POWER_SMTP_USERNAME: ${HUST_POWER_SMTP_USERNAME:-}
+      HUST_POWER_SMTP_PASSWORD: ${HUST_POWER_SMTP_PASSWORD:-}
+      HUST_POWER_SMTP_FROM: ${HUST_POWER_SMTP_FROM:-no-reply@powerlink.hust.edu.vn}
+      HUST_POWER_SMTP_STARTTLS: ${HUST_POWER_SMTP_STARTTLS:-true}
+      HUST_POWER_SMTP_TLS: ${HUST_POWER_SMTP_TLS:-false}
+      HUST_POWER_STUDENT_PASSWORD: ${HUST_POWER_STUDENT_PASSWORD:-}
+      HUST_POWER_STAFF_PASSWORD: ${HUST_POWER_STAFF_PASSWORD:-}
+      HUST_POWER_ADMIN_PASSWORD: ${HUST_POWER_ADMIN_PASSWORD:-}
+      HUST_POWER_DEMO_SEED_AUTH_ENABLED: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:-true}
+      HUST_POWER_SCHEDULER_ENABLED: ${HUST_POWER_SCHEDULER_ENABLED:-true}
+      HUST_POWER_RATE_LIMIT_ENABLED: ${HUST_POWER_RATE_LIMIT_ENABLED:-true}
+      HIKARI_MINIMUM_IDLE: ${HIKARI_MINIMUM_IDLE:-16}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+UseG1GC}
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/ || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  frontend-dev:
+    profiles: ["dev"]
+    image: node:26.13.1-alpine3.24
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    working_dir: /app
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0 --port 5173"
+    environment:
+      BACKEND_PROXY_TARGET: http://backend:8080
+      AI_SERVICE_PROXY_TARGET: http://ai-service:8000
+    ports:
+      - "${FRONTEND_DEV_PORT:-5173}:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:5173/ || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  backend-dev:
+    profiles: ["dev"]
+    image: maven:3.10.2-eclipse-temurin-25-alpine
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    working_dir: /app
+    command: mvn spring-boot:run
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-hust_power}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-hust_power}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      HUST_POWER_PUBLIC_URL: ${HUST_POWER_PUBLIC_URL:-http://localhost:3000}
+      HUST_POWER_CORS_ALLOWED_ORIGINS: ${HUST_POWER_CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      HUST_POWER_FORWARDED_STRATEGY: ${HUST_POWER_FORWARDED_STRATEGY:-none}
+      HUST_POWER_INTERNAL_PROXIES: ${HUST_POWER_INTERNAL_PROXIES:-127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}}
+      HUST_POWER_AUTH_SECRET: ${HUST_POWER_AUTH_SECRET:-}
+      HUST_POWER_JWT_ISSUER: ${HUST_POWER_JWT_ISSUER:-hust-power}
+      HUST_POWER_JWT_ACCESS_TTL_MINUTES: ${HUST_POWER_JWT_ACCESS_TTL_MINUTES:-15}
+      HUST_POWER_JWT_REFRESH_TTL_DAYS: ${HUST_POWER_JWT_REFRESH_TTL_DAYS:-7}
+      HUST_POWER_COOKIE_SECURE: ${HUST_POWER_COOKIE_SECURE:-auto}
+      HUST_POWER_COOKIE_SAME_SITE: ${HUST_POWER_COOKIE_SAME_SITE:-Lax}
+      HUST_POWER_GOOGLE_MODE: ${HUST_POWER_GOOGLE_MODE:-sandbox}
+      HUST_POWER_GOOGLE_CLIENT_ID: ${HUST_POWER_GOOGLE_CLIENT_ID:-}
+      HUST_POWER_GOOGLE_CLIENT_SECRET: ${HUST_POWER_GOOGLE_CLIENT_SECRET:-}
+      HUST_POWER_GOOGLE_REDIRECT_URI: ${HUST_POWER_GOOGLE_REDIRECT_URI:-http://localhost:3000/api/v1/auth/google/callback}
+      HUST_POWER_MAIL_MODE: ${HUST_POWER_MAIL_MODE:-sandbox}
+      HUST_POWER_SMTP_HOST: ${HUST_POWER_SMTP_HOST:-}
+      HUST_POWER_SMTP_PORT: ${HUST_POWER_SMTP_PORT:-587}
+      HUST_POWER_SMTP_USERNAME: ${HUST_POWER_SMTP_USERNAME:-}
+      HUST_POWER_SMTP_PASSWORD: ${HUST_POWER_SMTP_PASSWORD:-}
+      HUST_POWER_SMTP_FROM: ${HUST_POWER_SMTP_FROM:-no-reply@powerlink.hust.edu.vn}
+      HUST_POWER_SMTP_STARTTLS: ${HUST_POWER_SMTP_STARTTLS:-true}
+      HUST_POWER_SMTP_TLS: ${HUST_POWER_SMTP_TLS:-false}
+      HUST_POWER_STUDENT_PASSWORD: ${HUST_POWER_STUDENT_PASSWORD:-}
+      HUST_POWER_STAFF_PASSWORD: ${HUST_POWER_STAFF_PASSWORD:-}
+      HUST_POWER_ADMIN_PASSWORD: ${HUST_POWER_ADMIN_PASSWORD:-}
+      HUST_POWER_DEMO_SEED_AUTH_ENABLED: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:-true}
+      HUST_POWER_SCHEDULER_ENABLED: ${HUST_POWER_SCHEDULER_ENABLED:-true}
+      HUST_POWER_RATE_LIMIT_ENABLED: ${HUST_POWER_RATE_LIMIT_ENABLED:-true}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+UseG1GC}
+    ports:
+      - "${BACKEND_DEV_PORT:-8081}:8080"
+    volumes:
+      - ./backend:/app
+      - hust_power_m2_cache:/root/.m2
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "8000"
+      POSTGRES_DB: ${POSTGRES_DB:-hust_power}
+      POSTGRES_USER: ${POSTGRES_USER:-hust_power}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      DB_HOST: db
+      DB_PORT: "5432"
+      BACKEND_BASE_URL: http://backend:8080
+      HUST_POWER_AUTH_SECRET: ${HUST_POWER_AUTH_SECRET:-}
+      HUST_POWER_JWT_ISSUER: ${HUST_POWER_JWT_ISSUER:-hust-power}
+      HUST_POWER_PUBLIC_URL: ${HUST_POWER_PUBLIC_URL:-http://localhost:3000}
+      HUST_POWER_CORS_ALLOWED_ORIGINS: ${HUST_POWER_CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      HUST_POWER_DEMO_SEED_AUTH_ENABLED: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:-true}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      GROQ_MODEL_FALLBACK: ${GROQ_MODEL_FALLBACK:-qwen/qwen3.8-27b}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-nvidia/nemotron-3-ultra-550b-a55b:free}
+      OPENROUTER_MODEL_FALLBACK: ${OPENROUTER_MODEL_FALLBACK:-nvidia/nemotron-3-super-120b-a12b:free}
+      OPENROUTER_API_URL: ${OPENROUTER_API_URL:-https://openrouter.ai/api/v1/chat/completions}
+      ORCAROUTER_MODEL: ${ORCAROUTER_MODEL:-deepseek/deepseek-v4-flash-free}
+      ORCAROUTER_MODEL_FALLBACK: ${ORCAROUTER_MODEL_FALLBACK:-tencent/hy4-preview-free}
+      ORCAROUTER_API_URL: ${ORCAROUTER_API_URL:-https://api.orcarouter.ai/v1/chat/completions}
+      GROQ_REASONING_EFFORT_DEFAULT: ${GROQ_REASONING_EFFORT_DEFAULT:-medium}
+    ports:
+      - "${AI_SERVICE_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ai/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  ai-service-dev:
+    profiles: ["dev"]
+    image: python:3.12.16-slim-bookworm
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    working_dir: /app
+    command: sh -c "pip install --no-cache-dir -r requirements.txt && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "8000"
+      POSTGRES_DB: ${POSTGRES_DB:-hust_power}
+      POSTGRES_USER: ${POSTGRES_USER:-hust_power}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      DB_HOST: db
+      DB_PORT: "5432"
+      BACKEND_BASE_URL: http://backend:8080
+      HUST_POWER_AUTH_SECRET: ${HUST_POWER_AUTH_SECRET:-}
+      HUST_POWER_JWT_ISSUER: ${HUST_POWER_JWT_ISSUER:-hust-power}
+      HUST_POWER_PUBLIC_URL: ${HUST_POWER_PUBLIC_URL:-http://localhost:3000}
+      HUST_POWER_CORS_ALLOWED_ORIGINS: ${HUST_POWER_CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      HUST_POWER_DEMO_SEED_AUTH_ENABLED: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:-true}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      GROQ_MODEL_FALLBACK: ${GROQ_MODEL_FALLBACK:-qwen/qwen3.8-27b}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-nvidia/nemotron-3-ultra-550b-a55b:free}
+      OPENROUTER_MODEL_FALLBACK: ${OPENROUTER_MODEL_FALLBACK:-nvidia/nemotron-3-super-120b-a12b:free}
+      OPENROUTER_API_URL: ${OPENROUTER_API_URL:-https://openrouter.ai/api/v1/chat/completions}
+      ORCAROUTER_MODEL: ${ORCAROUTER_MODEL:-deepseek/deepseek-v4-flash-free}
+      ORCAROUTER_MODEL_FALLBACK: ${ORCAROUTER_MODEL_FALLBACK:-tencent/hy4-preview-free}
+      ORCAROUTER_API_URL: ${ORCAROUTER_API_URL:-https://api.orcarouter.ai/v1/chat/completions}
+      GROQ_REASONING_EFFORT_DEFAULT: ${GROQ_REASONING_EFFORT_DEFAULT:-medium}
+    ports:
+      - "${AI_SERVICE_DEV_PORT:-8001}:8000"
+    volumes:
+      - ./ai-service:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ai/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 25s

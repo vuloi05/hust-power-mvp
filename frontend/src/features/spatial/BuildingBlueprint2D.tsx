@@ -1,0 +1,225 @@
+import { ComplexSvg, type ComplexSvgName } from '../../components/Icon/ComplexSvg';
+import { Icon } from '../../components/Icon/Icon';
+import { StatusMarker } from '../../components/Icon/StatusMarker';
+import { pickLocalizedName, useI18n } from '../../i18n';
+import type {
+  CampusBuildingItem,
+  CounterFloorItem,
+  RoomFloorItem,
+} from './contracts';
+import { getSpatialCopy, resolveBuildingZoneLabel } from './spatialI18n';
+
+export interface BuildingBlueprint2DProps {
+  readonly mode: 'isometric' | '2d';
+  readonly buildings: readonly CampusBuildingItem[];
+  readonly selectedBuildingCode: string | null;
+  readonly selectedFloorNumber: number | null;
+  readonly onSelectFloor: (floorNumber: number) => void;
+  readonly buildingRooms: readonly RoomFloorItem[];
+  readonly buildingCounters: readonly CounterFloorItem[];
+  readonly onSelectRoom: (roomCode: string) => void;
+  readonly ariaLabel: string;
+}
+
+function resolveBuildingSvg(code: string): ComplexSvgName {
+  switch (code) {
+    case 'TQB':
+      return 'building-silhouette-tqb';
+    case 'C7':
+      return 'building-silhouette-c7';
+    case 'TC':
+      return 'building-silhouette-tc';
+    case 'D4':
+      return 'building-silhouette-d4';
+    default:
+      return 'building-silhouette-d9';
+  }
+}
+
+export function BuildingBlueprint2D({
+  mode,
+  buildings,
+  selectedBuildingCode,
+  selectedFloorNumber,
+  onSelectFloor,
+  buildingRooms,
+  buildingCounters,
+  onSelectRoom,
+  ariaLabel,
+}: BuildingBlueprint2DProps) {
+  const { language, t } = useI18n();
+  const extraCopy = getSpatialCopy(language);
+  const activeBuilding =
+    buildings.find((item) => item.code === selectedBuildingCode) ?? null;
+  const totalFloors = Math.max(1, activeBuilding?.floors ?? 5);
+  const floorsDesc = Array.from({ length: totalFloors }, (_, idx) => totalFloors - idx);
+
+  return (
+    <div
+      className="pl-spatial-viewport pl-spatial-viewport-frame"
+      role="region"
+      aria-label={ariaLabel}
+      data-spatial-mode={mode}
+      data-spatial-level="building"
+    >
+      <div className="pl-spatial-level2">
+        <div className="pl-spatial-level2-header">
+          <div>
+            <h3 className="pl-spatial-level2-title">
+              {activeBuilding
+                ? `${activeBuilding.code} — ${pickLocalizedName(language, activeBuilding)}`
+                : extraCopy.level2.floorsHeading}
+            </h3>
+            {activeBuilding && (
+              <p className="pl-spatial-level2-meta">
+                {resolveBuildingZoneLabel(language, t, activeBuilding.zone)} ·{' '}
+                <span className="pl-tabular">
+                  {t.spatial.buildingSummaryPorts(
+                    activeBuilding.availablePortsCount,
+                    activeBuilding.totalDesks,
+                  )}
+                </span>
+              </p>
+            )}
+          </div>
+          {activeBuilding && (
+            <ComplexSvg
+              name={resolveBuildingSvg(activeBuilding.code)}
+              width={120}
+              height={84}
+            />
+          )}
+        </div>
+
+        <div className="pl-bp-cutaway-frame">
+          <div className="pl-bp-roof-crown">
+            <span>{t.spatial.blueprint.roofCrownLabel}</span>
+            <span className="pl-mono pl-tabular">
+              {activeBuilding ? `${activeBuilding.floors}F` : `${totalFloors}F`}
+            </span>
+          </div>
+
+          <div className="pl-bp-cutaway-body">
+            <div className="pl-bp-stair-core" aria-hidden="true">
+              <span>{t.spatial.blueprint.stairCoreLabel}</span>
+            </div>
+
+            <div className="pl-spatial-floor-stack">
+              {floorsDesc.map((floorNum) => {
+                const isSelected = floorNum === selectedFloorNumber;
+                const floorCounters = buildingCounters.filter(
+                  (counter) => counter.floorNumber === floorNum,
+                );
+                const floorRooms = buildingRooms.filter(
+                  (room) => room.floorNumber === floorNum,
+                );
+                const hasCounter = floorCounters.length > 0;
+                const hasRooms = floorRooms.length > 0;
+
+                return (
+                  <div
+                    key={floorNum}
+                    data-floor-number={floorNum}
+                    className={[
+                      'pl-spatial-floor-layer',
+                      isSelected ? 'pl-spatial-floor-layer--selected' : '',
+                      hasCounter ? 'pl-spatial-floor-layer--counter' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                  >
+                    <div className="pl-spatial-floor-row">
+                      <div className="pl-bp-floor-controls">
+                        <button
+                          type="button"
+                          className="pl-spatial-floor-btn"
+                          aria-pressed={isSelected}
+                          onClick={() => onSelectFloor(floorNum)}
+                        >
+                          <Icon name="pl-layers" size={16} />
+                          <span className="pl-tabular">
+                            {t.spatial.controls.floorOption(floorNum)}
+                          </span>
+                          {isSelected && (
+                            <span className="pl-chip">{extraCopy.level2.floorBadgeActive}</span>
+                          )}
+                        </button>
+                        {hasCounter && (
+                          <span className="pl-bp-floor-kind is-counter">
+                            {t.spatial.blueprint.counterFloorTag}
+                          </span>
+                        )}
+                        {hasRooms && (
+                          <span className="pl-bp-floor-kind is-study">
+                            {t.spatial.blueprint.lectureFloorTag}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="pl-spatial-floor-items">
+                        {floorCounters.map((counter) => (
+                          <span key={counter.id} className="pl-spatial-counter-pill">
+                            <StatusMarker status="powerbank-ready" />
+                            <span>{counter.code}</span>
+                            <span>
+                              {extraCopy.level2.batteriesRatio(
+                                counter.availableBatteries,
+                                counter.totalBatteries,
+                              )}
+                            </span>
+                            <span className="pl-bp-counter-cords">
+                              {extraCopy.level2.cordsRatio(
+                                counter.availableExtensionCords,
+                                counter.totalExtensionCords,
+                              )}
+                            </span>
+                          </span>
+                        ))}
+
+                        {floorRooms.map((room) => {
+                          const freePorts = room.freePorts ?? 0;
+                          const totalPorts = room.totalPorts ?? 0;
+                          return (
+                            <button
+                              key={room.code}
+                              type="button"
+                              className="pl-spatial-room-btn"
+                              onClick={() => onSelectRoom(room.code)}
+                            >
+                              <Icon name="pl-desk" size={16} />
+                              <span>{room.code}</span>
+                              <span
+                                className={`pl-bp-room-ports ${
+                                  freePorts > 0 ? 'has-free' : 'is-full'
+                                }`}
+                              >
+                                {freePorts}/{totalPorts} {t.common.portsUnit}
+                              </span>
+                              <span className="pl-bp-room-profile-tag">
+                                {t.roomProfiles[room.roomProfile].label}
+                              </span>
+                            </button>
+                          );
+                        })}
+
+                        {!hasCounter && !hasRooms && (
+                          <span className="pl-spatial-level2-meta">
+                            {extraCopy.level2.noRoomsOnFloor}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pl-bp-ground-plinth">
+            <span>{t.spatial.blueprint.groundPlinthLabel}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

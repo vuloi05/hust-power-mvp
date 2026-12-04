@@ -1,0 +1,11 @@
+spring:
+  datasource:
+    hikari:
+      leak-detection-threshold: 5000
+
+powerlink:
+  security:
+    google-mode: sandbox
+    student-bootstrap-password: ${HUST_POWER_STUDENT_PASSWORD:TestStudent#It2026}
+    staff-bootstrap-password: ${HUST_POWER_STAFF_PASSWORD:TestStaff#It2026}
+    admin-bootstrap-password: ${HUST_POWER_ADMIN_PASSWORD:TestAdmin#It2026}

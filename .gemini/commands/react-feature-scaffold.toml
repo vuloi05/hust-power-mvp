@@ -1,0 +1,4 @@
+description = "Scaffold or review React 19.3, TS 6.0, Vite 8.4 modules with lazy 3D/Motion, vi/en/ja i18n, self-hosted fonts, and zero-warning ESLint."
+prompt = """Read and follow @{.gemini/skills/react-feature-scaffold/SKILL.md} and @{.gemini/rules/05-frontend-react-typescript.md} before executing this task:
+
+{{args}}"""

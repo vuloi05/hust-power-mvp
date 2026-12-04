@@ -1,0 +1,196 @@
+# 01 — 製品仕様書（`docs/ja/01-product-specification.md`）
+
+**ナビゲーション**: [README](../../README.md) | **01. 製品仕様書** | [02. アーキテクチャ・バックエンド](02-architecture-and-backend.md) | [03. API・データベース設計](03-api-and-database.md) | [04. フロントエンド3D・UI設計](04-frontend-3d-and-design.md) | [05. Dockerデモ手順書](05-docker-demo-runbook.md) | [English Baseline](../en/01-product-specification.md)
+
+---
+
+## 1. 製品ビジョンと適用範囲（`[EXISTS]` vs `[TARGET]`）
+
+**Hust Power**（リポジトリ：`D:\GitHub\hust-power-mvp`、Composeプロジェクト名：`hust-power`）は、ハノイ工科大学（HUST / Trường Đại học Bách khoa Hà Nội）の学生・窓口スタッフ・管理者向けに設計されたキャンパスユーティリティWebアプリケーションです。現地インタビュー調査（`docs/MVP資料_水1_名前なし.xlsx` およびライブGoogleスプレッドシート `17i1B6v_wkf8uPZDlRNv1xcRYb1xsGL-O1SbqUmbElqA` **リビジョン `1273`**、`2026-12-02T06:30:00.703Z`、**`17` シート**）で裏付けられた2つの相互関連するボトルネックを解決します。
+
+1. **シフト連動の電源コンセント不足**: 講義室や図書館のフロアに空席が残っているにもかかわらず、壁際・窓際のコンセントが届く座席がすべて埋まっている問題を解消します。
+2. **100WノートPC用モバイルバッテリー・延長コード貸出の摩擦**: 高負荷なIDE、Docker、シミュレーションツールを動かす学生が授業途中でバッテリー切れを起こした際、各貸出カウンターで100W PDモバイルバッテリー、丸ピンPC用変換アダプタ、延長コードを即座に確認・予約できる仕組みを提供します。
+
+### 提供スコープの境界
+
+| スコープ区分 | 状態 | 内容 |
+| --- | --- | --- |
+| **Round 1 基盤** | `[EXISTS]` | Docker Compose（R4移行後 `name: hust-power`）、PostgreSQL `18.7`、Spring Boot `4.2.0`（`GET /api/health`、`GET /actuator/health`）、React `19.3.1` + TypeScript `6.0.3` + Vite `8.4.0`、初期 `tokens.css`、Tier 1 カスタム `24x24` SVGアイコン6種、静的 `vi.ts`。 |
+| **Round 2 フルMVP Phase 2** | `[EXISTS]` | 動的階層トポロジ `Campus -> Building -> Room -> Desk -> Outlet`（対応棟 `D9`・`TC`・`D4`・`TQB` + HUST周辺棟10棟）、12時限HUSTシフト制御、空占有・データ乖離防止機構（チェックイン / **「Rời chỗ」**（離席する）/ 現場報告 / 自動リセット）、5カウンターの100W貸出（5分間クイック予約、10秒学生証・QR窓口端末、2時間カウントダウン、`+30分` / `+60分` 延長）、3言語UI（`vi` / `en` / `ja`）、セキュリティ・レート制限、ゼロ警告リントゲート。 |
+| **Round 3 フルスタック刷新（`M1`–`M5`）** | `[EXISTS]` | 製品ブランドを **Hust Power** へ刷新、独自Tier-2 `HustPowerLogo` + `favicon.svg`、統合Cookie/Bearer認証・3ロールRBAC（`STUDENT`・`STAFF`・`ADMIN`）、ネイティブ History API 明示的SPAルーター（明示的 `17` パスルート + `*` ワイルドカード、`/403`/`/404` を含む）、管理者コンソール（`/admin/*`）、格子・方眼（Caro/Grid）全面禁止のクリーンなミニマルサーフェス（`antiCaroGuard.test.ts` 検証済み）、`assetsInlineLimit: 0` によるCSPフォントエラー解消、**2D建築設計図** + **リアルHUST 3D** デュアル表示（WebGL非対応時は `'2d'` へ自動フォールバック）、`1920x1080` + コンパクト `375x812` レイアウト、Googleスプレッドシート rev `1273`（`17` シート・`FB No.7` 4チャネル凡例）。 |
+| **Round 4 本番VPS対応・JWT/Google認証・ミニマルUX（`F2`–`F12`）** | `[EXISTS]` | `D:\GitHub\hust-power-mvp` への移行（`hust-power`・`HUST_POWER_*`・標準ポート `3000`/`8080`/`5432` 内部 `expose`）、RFC 7519 3部構成 HS256 JWT（`HUST_POWER_SESSION` + `HUST_POWER_REFRESH`）と `user_refresh_tokens` ローテーション・`token_version` 失効管理、クイック新規登録（`/register`）、Google OAuth2 RS256 JWKS / ローカルSandbox認証 + 初回必須パスワード設定ポップアップ `PasswordSetupModal`（`mustSetPassword: true`）、`17` 教室 + `5` 窓口スタッフ + `6` 学生、ミニマルヘッダー（言語ドロップダウン・テーマアイコンスイッチ・統合アカウント/ユーティリティメニュー）+ 中央単一カード `/login`、`compose.prod.yaml` + `infra/nginx/vps-tls.conf` + `scripts/backup-db.sh`/`restore-db.sh`。 |
+| **Round 5 認証UX改善・パスワード再設定（`M1`–`M3`）** | `[EXISTS]` | パスワード再設定トークンスキーマ（`password_reset_tokens`）、外部依存ゼロの JDK 25 SMTP + Sandbox メール基盤（`JdkSmtpMailSender`・`HUST_POWER_MAIL_MODE=sandbox\|smtp\|disabled`・`prod` での `sandbox` 完全抑止）、`POST /api/v1/auth/forgot-password` & `/reset-password`（アカウント列挙防止・`REQUIRES_NEW` 5回失敗ロック・`token_version` と `user_refresh_tokens` 失効）、公式4色 `GoogleBrandMark`（`--pl-brand-google-*`）、`/login` のクイックデモ入力欄削除と学生向けプレースホルダー整理（`vi`/`en`/`ja`）、「パスワードをお忘れですか？」リンク -> 2ステップ `/forgot-password` 画面、`.env.example`。 |
+| **マイクロサービス・HustPower AI・キネティックSplash・2フォルダFlyway統合** | `[EXISTS]` | 2フォルダ偶数/奇数Flyway統合（`spring.flyway.locations: classpath:db/migration/schema,classpath:db/migration/seed`、`schema/V1__init_schema.sql` + `schema/V3__hardening_constraints.sql`：全 `20` テーブル・明示 `28` インデックス・`5` つの時系列 `CHECK` 制約・`ai_config.guest_chat_enabled=FALSE`、`seed/V2__seed_initial_data.sql`：`14` 棟・`5` 時限・`17` 教室・`287` 席（`CENTER_NO_OUTLET` 延長コード推奨ルール含む）・`288` コンセント口・`5` カウンター（`TQB-T4=0/10`）・`46` バッテリー・`1` `staff_users` + `13` `app_users` `!BOOTSTRAP_PENDING!`）、動的マルチキー自動検出（`GROQ_API_KEY*`・`ORCAROUTER_API_KEY*`・`OPENROUTER_API_KEY*`）対応 Groq/OrcaRouter/OpenRouter 6層フォールバック・`RtkCompressor`・認証必須3ロールRBAC（未認証 `/chat`・`/history`・`/actions/confirm` は `401 UNAUTHORIZED_STAFF`）を備えた Python 3.12 + FastAPI `ai-service`（`8000` / dev `8001`）、3段階キネティック `BrandIntroSplash`（`HustPowerLogo variant="splash"` `128x128`、格子背景・進捗バー・四隅ブラケット・バッジ排除）+ `antiCaroGuard`、彫刻3D `AiRobotTrigger` + コンパクト Big-Tech 風 `AiAssistantDrawer`（`52–56px` 単一行ヘッダー、`>=72%` チャット領域、クイックチップ3種、`pl-ai-history-popover`、Grammarly無効化 `rows=1` ピル入力欄、`/login`・`/forgot-password`・`/`・`/403`・`/404` および未認証時は非表示）、`/admin/ai` 設定 & ピュアSVGトークン分析、レスポンシブ Icon+Text/Icon-Only ボタン（`43` 種の Tier-1 アイコン）、`113` Backend UT + `66` Testcontainers IT、`76` 件の `ai-service` pytest（`5` ファイル）、`253` 件の Vitest（`35` ファイル）、および **`288` 件**のE2Eテストスイート（`39` ファイル）。 |
+
+---
+
+## 2. 定量ユーザー調査のエビデンス（`docs/MVP資料_水1_名前なし.xlsx` & ライブシート `rev 1273`）
+
+MVP Phase 2のすべての機能優先度は、**18名のHUST学生**に対する構造化インタビュー（`Sheet 1`、`Sheet 2`、`Sheet 5`、`Sheet 6`、`Sheet 7`）に直接基づいており、ライブGoogleスプレッドシートリビジョン **`1273`**（`17` シート、MVP Phase 2進捗シート4種 `MVP(Phase2)開発進捗管理シート`・`のA`・`のB`・`（例）` および `16/12` デモマイルストーン向け `2回目のソリューションインタビュー...` 4シートを追加）へと拡張されています。
+
+### 2.1 インタビュー回答者の属性
+
+| 項目 | 内訳（`n = 18`） | 割合 |
+| --- | --- | --- |
+| **性別・主要端末** | 男性（`18/18`）、WindowsノートPC（`18/18`） | `100%` / `100%` |
+| **専攻 — 日越ITプログラム（HEDSPI）** | `15` 名 | `83.3%` |
+| **専攻 — コンピュータ工学** | `1` 名 | `5.6%` |
+| **専攻 — 自動車工学** | `1` 名 | `5.6%` |
+| **専攻 — 制御・自動化工学** | `1` 名 | `5.6%` |
+| **入学期 — K67** | `7` 名 | `38.9%` |
+| **入学期 — K68** | `10` 名 | `55.6%` |
+| **入学期 — K69** | `1` 名 | `5.6%` |
+
+### 2.2 ハードウェアの消費電力と授業時間とのギャップ
+
+- **バッテリー持続時間 vs 履修・自習時間**: 高負荷な開発・工学ツール（IDE、Docker、VMware、MATLAB・シミュレーション）を稼働させると、学生のWindowsノートPCは **`1.5〜2時間`** で消耗します。一方、標準的な講義ブロックは **`3〜4時間`**、タ・クアン・ブー図書館（TQB / Thư viện Tạ Quang Bửu）での自習は **`3〜8時間`** に及びます。
+- **100W PD vs 180WゲーミングPC（`Sheet 6 R8 N8, L8, R9` & `rev 1273`）**: 高出力のゲーミングノートPCは通常 `180W` ACアダプタを前提としています。`100W` USB-C PDモバイルバッテリーは、高負荷なコンパイルやシミュレーション実行中の満充電ではなく「バッテリー消耗速度の緩和」として機能するため、Hust Powerでは各カウンターカードにこの注意喚起を明示します。
+- **端子・ケーブルの多様性**: 一部の薄型・旧型ノートPCではUSB-C PDに加えて丸ピンDC電源端子が使用されているため、貸出カウンターでは内蔵USB-Cケーブルだけでなく丸ピンPC用変換アダプタの在庫も管理する必要があります。
+
+### 2.3 困りごとの発生頻度・場所・既存対処の限界（`Sheet 2 R4–R6`）
+
+| 指標 | 定量結果 | 運用上の詳細 |
+| --- | --- | --- |
+| **発生率** | **`100%`（`18/18`）** | `55.6%`（`10/18`）が週 `4〜6` コマで電源不足に直面。`44.4%`（`8/18`）が週 `1〜3` 回直面。 |
+| **旧講義棟（`D9`・`TC`・`D4`）** | **`61.1%`（`11/18`）** | `D9-306`、`D9-401`、`D9-501` など `50〜60` 名以上を収容する教室でも教壇・壁際に `1〜2` 口しかなく、中央列には電源がありません。 |
+| **タ・クアン・ブー図書館（`TQB` 4〜5階）** | **`38.9%`（`7/18`）** | 空席自体は残っていても、使用可能なコンセントに隣接する座席がすべて埋まっています。 |
+| **重大な発生タイミング** | **`> 55%`** | 実験・実習（Lab）、課題の緊急提出（Web技術など）、またはリアルタイム出席確認の瞬間にバッテリー低下が発生します。 |
+| **ネガティブな感情影響** | **`94.4%`（`17/18`）** | `44.4%` が学習の中断による強いストレス、`22.2%` が他人に電源共有やPC借用を頼む際の気まずさ・遠慮、`11.1%` が設備への不満を回答。 |
+| **既存対処への不満足** | **`88.9%`（`16/18`）** | 下宿・寮への一時帰宅（往復 `20〜30` 分）、カフェ移動（1回 `30,000〜50,000 VND`）、PC終了、スマートフォンでの代替など。 |
+
+### 2.4 2つの中核課題とMVP Phase 1検証結果（`Sheet 5, 6, 7`）
+
+- **課題1**: 突然のバッテリー切れによる成績減点、提出遅延、作業データ消失の不安を取り除くこと。
+- **課題2**: 見知らぬ学生に電源共有やPC借用を頼む気まずさや遠慮をなくし、自分のペースで自律的に学習できるようにすること。
+
+**事前説明なしのPhase 1検証結果（`18/18` 名によるテスト）:**
+
+- **`100%`（`18/18`）** がコンセプトを即座に理解しました。
+- **`83.3%`（`15/18`）** が2つの機能系統（コンセントマップ + 100Wモバイルバッテリー貸出）を自力で把握しました。
+- **`83.3%`（`15/18`）** が製品の魅力度を `65%` 以上と評価しました（うち **`61.1%`** が `80%〜95%` と高評価）。
+- **機能の優先度（`Sheet 7 R7`）**: **`61.1%`（`11/18`）** がソリューション2を最優先に選択（`44.4%` コンセントマップ・フィルタ + `16.7%` 離席ボタン）、**`38.9%`（`7/18`）** がソリューション1を選択（100W在庫確認、5分間クイック予約、10秒学生証・QR窓口貸出）。
+- **主な利用トリガー**: `55.6%` が授業開始前の確認、`27.8%` が長時間のグループ学習・試験対策、`16.7%` がバッテリー残量 `15%` 未満での緊急貸出と回答しています。
+
+---
+
+## 3. HUST空間スコープ・教室番号規則・12時限スケジュール
+
+### 3.1 動的データ階層（`Sheet 7 C32`）
+
+Hust Powerは画面へのハードコードを避け、データベース駆動の階層モデルでキャンパス設備を表現します。
+
+`Campus -> Building -> Floor / Room -> Desk -> Outlet / Power Strip`
+
+### 3.2 Hust Power対応棟（`4` 棟）vs HUST周辺棟（`10` 棟）
+
+| 区分 | 建物コード | APIフラグ（`powerLinkEnabled`） | 詳細および統合初期シード（`seed/V2`） |
+| --- | --- | --- | --- |
+| **Hust Power対応棟（`4`）** | `D9`、`TC`、`D4`、`TQB` | `true`（座席・電源・カウンター在庫のリアルタイム管理） | 4対応棟に **17教室** + **5窓口スタッフアカウント** を配置：`D9`（`D9-T1` / `staff_d9`；`D9-201`・`D9-302` 84席・`D9-306` 144席・`D9-401`/`D9-501` 224席）、`TC`（`TC-T1` / `staff_tc`；`TC-204` 156席・`TC-301`・`TC-402`）、`D4`（`D4-T1` / `staff_d4`；`D4-201`・`D4-302` 40席・`D4-402`）、`TQB`（`TQB-T3` / `staff_tqb3`・`TQB-T4` / `staff_tqb4`；`TQB-301`・`TQB-302`・`TQB-303`・`TQB-401`・`TQB-402`・`TQB-501`）。`ADMIN` による動的切替に対応。 |
+| **HUST周辺棟（`10`）** | `C1`、`C2`、`C7`、`D3`、`D3-5`、`D5`、`D6`、`D7`、`D8`、`B1` | `false`（建築コンテキスト表示のみ） | **2D建築設計図**および**リアルHUST 3D**双方に、5本の主要道路（`Đại Cồ Việt`・`Giải Phóng`・`Trần Đại Nghĩa`・`Tạ Quang Bửu`・`Lê Thanh Nghị`）、3つの門（`Cổng Parabol`（パラボラ門・約20m後退）を含む）、`Quảng trường C1`（C1広場）、`Hồ Tiền`（ホーティエン池）、`Sân vận động Bách Khoa`（ハノイ工科大学スタジアム）とともに配置。クリック時は建築情報カードと拡張予定メッセージを表示し、最寄りの対応棟へ **1タップジャンプ** できます。 |
+
+> **HUST教室番号の例（`D3,5-201`・`C7-E301`・`B1-301a`）に関する補足**: デフォルトでライブの座席・電源・カウンターデータを持つのは **`D9`・`TC`・`D4`・`TQB`** の4棟です。`D3,5-201`（151.98 m²・192席）、`C7-E301`（E棟）、`B1-301a`（分割教室 `a/b`）はHUSTの実在する教室番号規則であり、検索正規化・パーサー（`D3,5` <-> `D3-5`、棟翼プレフィックス、分割サフィックス）が Phase 3 拡張候補として対応します。これらを検索した場合、曖昧な404ではなく周辺棟ガイダンスと最寄りHust Power対応棟への1タップ誘導を返します。
+
+### 3.3 リアルタイム12時限シフト変換（`Clock`、`Asia/Ho_Chi_Minh`）
+
+HUSTは毎日12時限の授業時間割（`06:45–17:35`）に加えて昼休み・夜間の自習時間帯で運用されています（`Sheet 7 C31`）。Hust Powerは注入可能な `java.time.Clock`（`UTC+7`）から現在のシフトを判定します。
+
+| HUST時限 | 現地時間帯 `[start, end)` | シフトコード | `active` | 動作仕様 |
+| --- | --- | --- | --- | --- |
+| 1〜3時限 | `06:45 – 09:15` | `CA_1` | `true` | 1限シフト（朝前半）。次シフトは `CA_2`。 |
+| 休憩 | `09:15 – 09:20` | `BETWEEN_SHIFTS` | `false` | `CA_1` の講義室座席をリセット（`SKIP LOCKED`）。UIは `CA_2` をプレビュー表示。 |
+| 4〜6時限 | `09:20 – 11:50` | `CA_2` | `true` | 2限シフト（朝後半）。次シフトは `SELF_STUDY`。 |
+| 昼自習 | `11:50 – 12:30` | `SELF_STUDY` | `true` | `CA_2` の講義室座席をリセットしつつ `TQB`・開放自習席を維持。次は `CA_3`。 |
+| 7〜9時限 | `12:30 – 15:00` | `CA_3` | `true` | 3限シフト（午後前半）。次シフトは `CA_4`。 |
+| 休憩 | `15:00 – 15:05` | `BETWEEN_SHIFTS` | `false` | `CA_3` の座席をリセット。UIは `CA_4` をプレビュー表示。 |
+| 10〜12時限 | `15:05 – 17:35` | `CA_4` | `true` | 4限シフト（午後後半）。次シフトは `SELF_STUDY`。 |
+| 休憩 | `17:35 – 17:45` | `BETWEEN_SHIFTS` | `false` | `CA_4` の講義室座席をリセット。UIは夜間 `SELF_STUDY` をプレビュー表示。 |
+| 夜間自習 | `17:45 – 21:30` | `SELF_STUDY` | `true` | 夜間図書館・自習時間帯（`TQB` 3〜5階）。次は `CA_1`。 |
+| 夜間閉館 | `21:30 – 06:45` | `BETWEEN_SHIFTS` | `false` | `21:30` に日次リセットを実行。`GET /api/v1/rooms` で `shiftCode` 省略時は `nextShiftCode`（`CA_1`）を解決し、`previewNextShift: true` を返却。 |
+
+### 3.4 HUST 12時限シフト・自動リセットのライフサイクル
+
+```mermaid
+stateDiagram-v2
+  [*] --> CA_1: "06:45 ICT (1-3時限)"
+  CA_1 --> Break_0915: "09:15 Sweeper SKIP LOCKED"
+  Break_0915 --> CA_2: "09:20 ICT (4-6時限)"
+  CA_2 --> Midday_SelfStudy: "11:50 講義室座席リセット"
+  Midday_SelfStudy --> CA_3: "12:30 ICT (7-9時限)"
+  CA_3 --> Break_1500: "15:00 Sweeper SKIP LOCKED"
+  Break_1500 --> CA_4: "15:05 ICT (10-12時限)"
+  CA_4 --> Break_1735: "17:35 Sweeper SKIP LOCKED"
+  Break_1735 --> Evening_SelfStudy: "17:45 ICT (TQB・自習)"
+  Evening_SelfStudy --> Overnight_Between: "21:30 日次一括リセット"
+  Overnight_Between --> CA_1: "06:45 翌日 (CA_1 プレビュー)"
+```
+
+---
+
+## 4. MVP Phase 2 機能要件 — 系統1：シフト連動コンセントマップ
+
+1. **2D建築設計図 & リアルHUST 3D デュアル空間マップ**:
+   - **2D Blueprint**（`CampusBlueprint2D`・`BuildingBlueprint2D`・`RoomBlueprint2D`：`wall-top` 教壇/出入口、`wall-left` 廊下側電源、`wall-right` 窓際、`.pl-plug-strip` 座席グリッド）と **3D Campus**（`<gridHelper>` を排したリアルHUST建築）を即座に切替可能。WebGL非対応や `webglcontextlost` 時は自動的に `'2d'` へフォールバックします。
+   - 4つの教室プロファイル（`LECTURE_TIERED`・`CLASSROOM_COMPACT`・`LIBRARY_STUDY`・`LIBRARY_GROUP`）内で、`WALL_OUTLET`（壁側座席・電源あり）、`WINDOW_OUTLET`（窓側座席・電源あり）、`CENTER_NO_OUTLET`（中央列座席・電源なし）を明確に区別します。
+   - 端子種別（`TWO_PIN`・`THREE_PIN`・`USB_C`）、`totalPorts`、`freePorts`、`noiseLevel`、`hasNearWindow`、`extensionCordRecommended` を表示します。
+2. **グループ・空き状況フィルタリング（`Sheet 7 C33`）**:
+   - `buildingCode`、`shiftCode`、`onlyAvailable`、`minFreePorts >= 1 / 2 / 3`（`TQB-501` 等のグループ学習や講義室コーナーに対応）、および `outletType` で教室・座席を絞り込みます。
+3. **`FB No.7` 4チャネル色覚バリアフリーと3ステップ簡単ガイド（`Sheet 6 K4/I8`、`Sheet 7 E4`、`rev 1273`）**:
+   - **「使用中」** と **「電源なし」** の見分けづらさを解消するため、すべての状態を **4つの独立チャネル**（セマンティックカラー・幾何シルエット・線種/ハッチングパターン・多言語テキスト `vi`/`en`/`ja`）でエンコードします。
+   - 常設の4チャネル凡例と、簡潔な3ステップ・インタラクティブオンボーディングを提供します。
+4. **空占有・データ乖離防止機構（`Sheet 7 C34` — 学生 `38.9%` の懸念への対策）**:
+   - **1タップ・チェックイン**: 認証済みアカウント（`STUDENT` または `ADMIN`）に対して座席・ポートをアトミックに `IN_USE` へ更新します。
+   - **固定バー + 1タップ離席（「Rời chỗ」 / Leave Desk）**: モバイルのコンパクトな `44px` `PinnedActiveBar` およびデスクトップのバナーにより、離席操作と同時に電源を即座に解放します。
+   - **現場からの状態報告（Crowd Report）**: 現地の学生が `AVAILABLE`・`IN_USE`・`MAINTENANCE`（破損・故障）を任意メモ付きで報告でき、`lastVerifiedAt` を更新して管理者コンソール向け `'OPEN'` トリアージ項目を生成します。
+   - **シフト終了時自動リセット**: スケジュール済みスイーパー（`FOR UPDATE SKIP LOCKED`）がシフト切替時に期限切れの座席セッションを自動解放します。
+   - **同階の最寄り空き教室提案**: 現在の教室が満席の場合、すべての教室マップレスポンスに同階または同棟の `nearbyAvailableRooms` を含めて案内します。
+
+---
+
+## 5. MVP Phase 2 機能要件 — 系統2：100W貸出・ロール別ワークスペース
+
+1. **5か所のリアルタイムHUST貸出カウンター（`Sheet 7 C35`）**:
+   - `D9-T1`、`TC-T1`、`D4-T1`、`TQB-T3`、`TQB-T4` における100Wバッテリーおよび3口延長コードの在庫数をリアルタイム表示します。
+   - 透明性の高いハードウェア仕様カードを提供：`100W PD`（`USB-C PD x2 + USB-A x1`）、内蔵USB-Cケーブル、丸ピンPC用変換アダプタの対応状況、および **`180W` ゲーミングPCに対する明確な注意書き**。
+2. **アトミックな5分間クイック予約と最寄りカウンター案内（`Sheet 7 C36`）**:
+   - 学生（特にバッテリー残量 `< 15%` の緊急時）が本体および任意の延長コードを `5分間` 仮押さえし、`pickupCode` と `qrPayload` を取得できます。
+   - 選択したカウンターの在庫が `0/10` の場合、APIは RFC 9457 `409 Conflict`（`OUT_OF_STOCK`）を返し、在庫のある最寄りカウンター（例：`TQB-T4` -> `TQB-T3`）を `suggestedAlternatives` として埋め込むことで1タップ切替を可能にします。
+3. **10秒窓口端末と2時間貸出カウントダウン（`Sheet 7 C37`）**:
+   - **スタッフ窓口端末（`/staff`・`/staff/terminal`、`STAFF` または `ADMIN`）**: QRスキャンまたは学籍番号（`MSSV`）入力により、`checkout`（貸出確定）、`return`（返却完了）、`swap`（交換）、`restock`（在庫補充）を `10秒未満` で完了します。
+   - **2時間貸出ライフサイクル（`120分`）**: サーバー側の `dueAt` を基準にしたライブカウントダウンを表示し、**返却期限10分前アラート**（5分間予約の `< 60秒` 緊急閾値とは分離）を通知します。カウンターに予備在庫があり `extensionCount < maxExtensions` の場合は **1タップ `+30分` / `+60分` 延長** を許可し、期限超過時は `OVERDUE` へ遷移します。
+4. **3ロールRBAC・セルフ登録・パスワード再設定・ミニマルUX（`Round 3`–`Round 5`）**:
+   - **セルフ登録・パスワード再設定・初回パスワード設定（`/login`・`/forgot-password`）**: `[ログイン | クイック登録]` タブを備えた本番準拠の `/login` カード（`POST /api/v1/auth/register` で `ROLE_STUDENT` を作成）、公式4色 `GoogleBrandMark` 付き **Googleで続行**（本番VPSは `oauth2` リダイレクト、ローカル開発は `GoogleSandboxModal`）、学生向けのみの簡潔なプレースホルダー（`vi`/`en`/`ja`、内部ハンドル非露出）、パスワード欄横の「パスワードをお忘れですか？」リンクから遷移する2ステップの `/forgot-password` 再設定フロー（ローカル `sandbox` プレビューコードは `prod` で抑止、再設定時は `token_version` と `user_refresh_tokens` により旧セッションを即時失効）、および初回Googleログイン時（`mustSetPassword: true`）に必須表示される閉じられない **初回パスワード設定ポップアップ**（`PasswordSetupModal`）を提供します。
+   - **`STUDENT`**（`/map`・`/map/:buildingCode`・`/map/:buildingCode/:roomCode`・`/lending`）：デュアル2D/3Dマップ、座席チェックイン・離席・報告、100Wクイック予約と返却タイマー。
+   - **`STAFF`**（`/staff`・`/staff/terminal`）：5カウンターすべて（`staff_d9`・`staff_tc`・`staff_d4`・`staff_tqb3`・`staff_tqb4`）対応の10秒貸出・返却・交換・補充専用端末。`/admin/*` へのアクセスは `403` で遮断。
+   - **`ADMIN`**（`/admin`・`/admin/overview`・`/admin/buildings`・`/admin/users`・`/admin/reports`・`/admin/ai` および全ロール横断アクセス）：システムKPI概要、建物の `powerLinkEnabled` と多言語名称管理、ユーザーCRUD・ロール・担当カウンター割当（最終管理者保護あり）、座席故障報告のトリアージ、およびAI設定・9Router状態・トークン利用分析。
+
+### 5.1 ロール別エンドツーエンド業務フロー
+
+```mermaid
+flowchart TD
+  Unauth["未認証ユーザー"] -->|"AIウィジェット非表示 / API 401"| AuthGate["/login または /forgot-password -> HS256 JWT / Google"]
+  AuthGate -->|"ROLE_STUDENT"| Student["学生 - ROLE_STUDENT"]
+  AuthGate -->|"ROLE_STAFF"| Staff["窓口スタッフ - ROLE_STAFF"]
+  AuthGate -->|"ROLE_ADMIN"| Admin["システム管理者 - ROLE_ADMIN"]
+  Student -->|"/map 2D/3D ドリルダウン"| DeskFlow["チェックイン -> 固定バー -> 離席・報告"]
+  Student -->|"/lending 5カウンター"| HoldFlow["5分予約 -> 409 最寄り代替提案"]
+  Student -->|"認証限定 AiRobotTrigger"| StudentAI["ReActツール -> pendingAction承認"]
+  Staff -->|"/staff/terminal < 10秒"| CounterFlow["QR/学籍番号 貸出 -> 交換 -> 返却 -> 補充"]
+  HoldFlow -->|"pickupCode 読取"| CounterFlow
+  Admin -->|"/admin/* 8エンドポイント"| AdminFlow["powerLinkEnabled切替 / 報告処理 / ユーザー管理"]
+  Admin -->|"/admin/ai"| AiOps["9Router設定・トークン分析"]
+```
+
+---
+
+## 6. 非機能要件および不正利用防止ルール
+
+- **3言語ライブ切替とミニマルヘッダー**: ページリロードなしで言語ドロップダウン（`VI`/`EN`/`JA`）、テーマアイコンスイッチ（`role="switch"`）、統合アカウント/ユーティリティメニューを即時切替。教室番号・在庫数・タイマーには `tabular-nums` を適用します。
+- **4デバイス・レスポンシブUXと WCAG 2.2 AA**: `375x812` モバイル、`768x1024` タブレット、`1024–1439px` ノートPC、`1440–1920px+` 外部デスクトップ（`1920x1080` 最適化）の各環境において、ライト／ダーク両テーマで検証します。
+- **並行性・不正利用防止の不変条件**:
+  - 学生1名（`studentCode`）あたり同時保持可能な仮予約・貸出は最大 `1` 件、利用中座席セッションも最大 `1` 件（PostgreSQL 部分一意インデックスで強制）。
+  - 高並列アクセス下でも過剰貸出ゼロ（単一文アトミック `UPDATE ... RETURNING` + `CHECK >= 0`）。
+  - 書き込み・認証エンドポイントに対するトークンバケット・レート制限（`Bucket4j` -> HTTP `429` + `Retry-After`）、RFC 7519 HS256 JWT Cookie（`HUST_POWER_SESSION` + `HUST_POWER_REFRESH`）、`user_refresh_tokens` ファミリー失効・`token_version` ログアウト無効化、および全ルートでの Bearer RBAC 保護。
+
+---
+
+**関連仕様**: [技術スタック決定と固定バージョン](../TECH_STACK_DECISIONS.md) | [フロントエンド設計方針](../DESIGN_DIRECTION.md) | [Round 3 調査出典](../research/ROUND3_SOURCES.md)

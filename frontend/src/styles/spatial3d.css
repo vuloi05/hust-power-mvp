@@ -1,0 +1,142 @@
+/*
+ * GPU-composited CSS 3D Isometric & 2D Blueprint spatial stage styles.
+ *
+ * preserve-3d Flattening Guard:
+ * NEVER place `overflow: hidden`, `opacity < 1`, `filter`, or `clip-path`
+ * on `.pl-spatial-perspective`, `.pl-spatial-world`, `.pl-spatial-ground`,
+ * `.pl-iso-prism`, or any ancestor between `.pl-spatial-perspective` and `.pl-iso-face`.
+ * Clipping is restricted strictly to the outer `.pl-spatial-viewport` frame.
+ */
+
+.pl-spatial-viewport {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--pl-border-subtle);
+  border-radius: var(--pl-radius-lg);
+  background-color: var(--pl-bg-canvas);
+  min-height: 320px;
+}
+
+.pl-spatial-perspective {
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  perspective: 1100px;
+  perspective-origin: 50% 42%;
+  display: grid;
+  place-items: center;
+}
+
+.pl-spatial-world {
+  position: relative;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--pl-iso-rx, 56deg)) rotateZ(var(--pl-iso-rz, -36deg))
+    scale(var(--pl-iso-scale, 1));
+  transition: transform var(--pl-duration-scene) var(--pl-ease-standard);
+  will-change: transform;
+}
+
+.pl-spatial-world--2d {
+  --pl-iso-rx: 0deg;
+  --pl-iso-rz: 0deg;
+}
+
+.pl-spatial-ground {
+  position: relative;
+  transform-style: preserve-3d;
+  background-color: var(--pl-bg-surface);
+  border: 1px solid var(--pl-border-control);
+}
+
+/* Keep C1 plaza strictly below C1 building plinth (translateZ(3px)) to avoid Z-fighting. */
+.pl-spatial-plaza {
+  position: absolute;
+  transform: translateZ(1px);
+  background-color: var(--pl-bg-subtle);
+  border: 1px solid var(--pl-border-subtle);
+}
+
+.pl-iso-prism {
+  position: absolute;
+  transform-style: preserve-3d;
+  cursor: pointer;
+}
+
+.pl-iso-prism--elevated {
+  transform: translateZ(3px);
+}
+
+.pl-iso-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  border: 1px solid var(--pl-border-control);
+  background-color: var(--pl-bg-surface);
+  transition:
+    background-color var(--pl-duration-fast) var(--pl-ease-standard),
+    border-color var(--pl-duration-fast) var(--pl-ease-standard);
+}
+
+.pl-iso-face--top {
+  transform: translateZ(var(--pl-iso-height, 18px));
+  background-color: var(--pl-bg-surface);
+}
+
+.pl-iso-face--south {
+  transform-origin: bottom center;
+  transform: rotateX(-90deg);
+  height: var(--pl-iso-height, 18px);
+  top: auto;
+  background-color: var(--pl-bg-subtle);
+}
+
+.pl-iso-face--east {
+  transform-origin: right center;
+  transform: rotateY(90deg);
+  width: var(--pl-iso-height, 18px);
+  left: auto;
+  background-color: var(--pl-bg-grid);
+}
+
+.pl-iso-face--active {
+  border-color: var(--pl-brand-primary);
+  background-color: var(--pl-brand-subtle);
+}
+
+.pl-iso-face--contextual {
+  border-color: var(--pl-border-subtle);
+  background-color: var(--pl-bg-subtle);
+}
+
+.pl-iso-beacon {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background-color: var(--pl-status-outlet-available-solid);
+  border: 2px solid var(--pl-status-outlet-available-solid-ink);
+  transform: translateZ(calc(var(--pl-iso-height, 18px) + 6px)) scale(1);
+  animation: pl-beacon-pulse 2.2s var(--pl-ease-standard) infinite;
+  will-change: transform;
+}
+
+@keyframes pl-beacon-pulse {
+  0%,
+  100% {
+    transform: translateZ(calc(var(--pl-iso-height, 18px) + 6px)) scale(1);
+  }
+  50% {
+    transform: translateZ(calc(var(--pl-iso-height, 18px) + 10px)) scale(1.18);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-spatial-world,
+  .pl-iso-face {
+    transition-duration: 0ms;
+  }
+
+  .pl-iso-beacon {
+    animation: none;
+  }
+}

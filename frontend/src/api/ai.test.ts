@@ -1,0 +1,314 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  confirmAiAction,
+  createApiClient,
+  getAiAdminConfig,
+  getAiHealth,
+  getAiHistory,
+  getAiRouterStatus,
+  getAiUsageAnalytics,
+  streamAiChat,
+  updateAiAdminConfig,
+} from './index';
+import { ApiError } from './problemDetail';
+import type { AiChatResponse } from './types';
+
+function sseStreamFromChunks(chunks: readonly string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+}
+
+describe('AI Service API client', () => {
+  it('streams SSE meta, status, delta (CRLF + multiline), action, and done events sequentially', async () => {
+    const donePayload: AiChatResponse = {
+      conversationId: 'conv-101',
+      role: 'ROLE_STUDENT',
+      reply: 'Line 1\nLine 2',
+      toolsUsed: ['search_available_rooms'],
+      pendingAction: {
+        actionId: 'act-1',
+        tool: 'create_quick_hold',
+        summary: 'Hold 100W battery at D9-T1',
+        params: { counterId: 1 },
+        status: 'PENDING',
+      },
+      stateChanged: ['lending'],
+      links: [{ label: 'Open Lending', to: '/lending' }],
+      usage: {
+        provider: 'groq',
+        model: 'openai/gpt-oss-120b',
+        promptTokens: 120,
+        completionTokens: 45,
+        totalTokens: 165,
+        latencyMs: 320,
+      },
+    };
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        sseStreamFromChunks([
+          'event: meta\r\ndata: {"conversationId":"conv-101","role":"ROLE_STUDENT"}\r\n\r\n',
+          'event: status\r\ndata: {"step":1,"tool":"search_available_rooms","label":"Checking D9"}\r\n\r\n',
+          'event: delta\r\ndata: {"text":"Line 1"}\r\n\r\n',
+          'event: action\r\ndata: {"actionId":"act-1","tool":"create_quick_hold","summary":"Hold 100W battery at D9-T1","params":{"counterId":1},"status":"PENDING"}\r\n\r\n',
+          `event: done\r\ndata: ${JSON.stringify(donePayload)}\r\n\r\n`,
+        ]),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        },
+      ),
+    );
+
+    const events: string[] = [];
+    const result = await streamAiChat({
+      request: { message: 'Check D9 outlets', language: 'en', stream: true },
+      basePath: '/api',
+      getLanguage: () => 'en',
+      getAuthToken: () => 'jwt-student',
+      fetchImpl: fetchMock,
+      onMeta: (m) => events.push(`meta:${m.conversationId}`),
+      onStatus: (s) => events.push(`status:${s.tool}`),
+      onDelta: (d) => events.push(`delta:${d.text}`),
+      onAction: (a) => events.push(`action:${a.actionId}`),
+      onDone: (r) => events.push(`done:${r.usage.totalTokens}`),
+    });
+
+    expect(result?.conversationId).toBe('conv-101');
+    expect(events).toEqual([
+      'meta:conv-101',
+      'status:search_available_rooms',
+      'delta:Line 1',
+      'action:act-1',
+      'done:165',
+    ]);
+
+    const [calledUrl, init] = fetchMock.mock.calls[0]!;
+    expect(calledUrl).toBe('/api/v1/ai/chat');
+    expect(init?.credentials).toBe('include');
+    expect((init?.headers as Headers).get('Authorization')).toBe('Bearer jwt-student');
+  });
+
+  it('handles JSON fallback response when stream=true returns application/json', async () => {
+    const payload: AiChatResponse = {
+      conversationId: 'conv-json',
+      role: 'ANONYMOUS',
+      reply: 'D9-306 has 4 free ports.',
+      toolsUsed: [],
+      pendingAction: null,
+      stateChanged: [],
+      links: [],
+      usage: {
+        provider: 'groq',
+        model: 'openai/gpt-oss-120b',
+        promptTokens: 50,
+        completionTokens: 20,
+        totalTokens: 70,
+        latencyMs: 110,
+      },
+    };
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    let doneCalled = false;
+    const res = await streamAiChat({
+      request: { message: 'D9 free outlets?' },
+      fetchImpl: fetchMock,
+      onDone: () => {
+        doneCalled = true;
+      },
+    });
+
+    expect(doneCalled).toBe(true);
+    expect(res?.reply).toBe('D9-306 has 4 free ports.');
+  });
+
+  it('surfaces SSE error event as typed ApiError (PROVIDER_UNAVAILABLE / FORBIDDEN_GUEST_CHAT)', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        sseStreamFromChunks([
+          'event: error\ndata: {"status":503,"code":"PROVIDER_UNAVAILABLE","detail":"All providers busy"}\n\n',
+        ]),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        },
+      ),
+    );
+
+    await expect(
+      streamAiChat({
+        request: { message: 'Hello' },
+        fetchImpl: fetchMock,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 503,
+      code: 'PROVIDER_UNAVAILABLE',
+    });
+  });
+
+  it('retries streamAiChat once on 401 when refreshAuth succeeds and notifies on failure', async () => {
+    let callCount = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          conversationId: 'conv-refreshed',
+          role: 'ROLE_STUDENT',
+          reply: 'Refreshed ok',
+          toolsUsed: [],
+          pendingAction: null,
+          stateChanged: [],
+          links: [],
+          usage: {
+            provider: 'groq',
+            model: 'openai/gpt-oss-120b',
+            promptTokens: 10,
+            completionTokens: 5,
+            totalTokens: 15,
+            latencyMs: 50,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const refreshed = await streamAiChat({
+      request: { message: 'Retry test' },
+      getAuthToken: () => 'expired-token',
+      refreshAuth: async () => 'fresh-token',
+      fetchImpl: fetchMock,
+    });
+
+    expect(callCount).toBe(2);
+    expect(refreshed?.conversationId).toBe('conv-refreshed');
+
+    const onUnauthorized = vi.fn();
+    const failFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ status: 403, code: 'FORBIDDEN_GUEST_CHAT' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/problem+json' },
+      }),
+    );
+
+    try {
+      await streamAiChat({
+        request: { message: 'Guest disabled' },
+        onUnauthorized,
+        fetchImpl: failFetch,
+      });
+      expect.unreachable('Expected ApiError');
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).code).toBe('FORBIDDEN_GUEST_CHAT');
+    }
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('calls all JSON REST AI endpoints with proper paths, queries, and staffAuth tokens', async () => {
+    const calls: Array<{ url: string; method: string; auth: string | null }> = [];
+    const client = createApiClient({
+      getStaffToken: () => 'admin-jwt',
+      fetchImpl: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url,
+          method: init?.method ?? 'GET',
+          auth: headers.get('Authorization'),
+        });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    await getAiHealth(client);
+    await getAiHistory('conv-9', client);
+    await confirmAiAction({ actionId: 'act-9', conversationId: 'conv-9' }, client);
+    await getAiAdminConfig(client);
+    await updateAiAdminConfig({ temperature: 0.3 }, client);
+    await getAiRouterStatus(client);
+    await getAiUsageAnalytics('7d', client);
+
+    expect(calls).toEqual([
+      { url: '/api/v1/ai/health', method: 'GET', auth: null },
+      { url: '/api/v1/ai/history?conversationId=conv-9', method: 'GET', auth: null },
+      { url: '/api/v1/ai/actions/confirm', method: 'POST', auth: null },
+      { url: '/api/v1/ai/admin/config', method: 'GET', auth: 'Bearer admin-jwt' },
+      { url: '/api/v1/ai/admin/config', method: 'PUT', auth: 'Bearer admin-jwt' },
+      { url: '/api/v1/ai/admin/router-status', method: 'GET', auth: 'Bearer admin-jwt' },
+      { url: '/api/v1/ai/admin/usage?range=7d', method: 'GET', auth: 'Bearer admin-jwt' },
+    ]);
+  });
+
+  it('throws AbortError and skips onUnauthorized/onError when aborted during 401 refreshAuth or JSON parse', async () => {
+    const controller = new AbortController();
+    const onUnauthorized = vi.fn();
+    const onError = vi.fn();
+    const refreshAuth = vi.fn(async () => {
+      controller.abort();
+      return 'refreshed-jwt';
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        headers: new Headers({ 'Content-Type': 'application/json' }),
+        json: () => Promise.reject(new DOMException('Aborted', 'AbortError')),
+      } as unknown as Response);
+
+    await expect(
+      streamAiChat({
+        request: { message: 'Abort during refresh' },
+        signal: controller.signal,
+        refreshAuth,
+        onUnauthorized,
+        onError,
+        fetchImpl: fetchMock,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    await expect(
+      streamAiChat({
+        request: { message: 'Abort during json parse' },
+        onUnauthorized,
+        onError,
+        fetchImpl: fetchMock,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onError).not.toHaveBeenCalled();
+  });
+});

@@ -1,0 +1,736 @@
+package vn.edu.hust.powerlink.outlet;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import vn.edu.hust.powerlink.common.util.JdbcTimeConverters;
+import vn.edu.hust.powerlink.topology.OutletType;
+import vn.edu.hust.powerlink.topology.RoomSummaryResponse;
+import vn.edu.hust.powerlink.topology.TopologyQueryRepository;
+
+@Repository
+public class DeskMutationRepository {
+
+    private static final String PARAM_DESK_ID = "deskId";
+    private static final String PARAM_ROOM_ID = "roomId";
+    private static final String PARAM_STUDENT_CODE = "studentCode";
+    private static final String PARAM_PORT_COUNT = "portCount";
+    private static final String PARAM_NOW = "now";
+    private static final String PARAM_STATUS = "status";
+    private static final String PARAM_SESSION_ID = "sessionId";
+    private static final String PARAM_ROOM_CODE_KEY = "roomCode";
+
+    private static final String COL_ID = "id";
+    private static final String COL_DESK_ID = "desk_id";
+    private static final String COL_DESK_CODE = "desk_code";
+    private static final String COL_ROOM_CODE = "room_code";
+    private static final String COL_STUDENT_CODE = "student_code";
+    private static final String COL_STATUS = "status";
+    private static final String COL_CHECKED_IN_AT = "checked_in_at";
+    private static final String COL_AUTO_RESET_AT = "auto_reset_at";
+    private static final String COL_LAST_VERIFIED_AT = "last_verified_at";
+
+    private static final String FIND_ROOM_CONTEXT_SQL = """
+            SELECT r.id AS room_id,
+                   r.code,
+                   r.name_vi,
+                   r.name_en,
+                   r.name_ja,
+                   b.code AS building_code,
+                   r.floor_number,
+                   r.room_profile,
+                   r.capacity_seats,
+                   r.layout_width,
+                   r.layout_height,
+                   r.noise_level,
+                   r.has_near_window,
+                   b.map_x,
+                   b.map_z
+            FROM rooms r
+            JOIN buildings b ON b.id = r.building_id
+            WHERE r.code = :roomCode
+            """;
+
+    private static final String FIND_DESKS_BY_ROOM_SQL = """
+            SELECT d.id,
+                   d.room_id,
+                   d.desk_code,
+                   d.grid_x,
+                   d.grid_y,
+                   d.elevation_level,
+                   d.zone,
+                   d.has_outlet,
+                   d.status,
+                   d.total_ports,
+                   d.free_ports,
+                   d.extension_cord_recommended,
+                   d.last_verified_at
+            FROM desks d
+            WHERE d.room_id = :roomId
+            ORDER BY d.desk_code ASC
+            """;
+
+    private static final String FIND_DESK_BY_ID_SQL = """
+            SELECT d.id,
+                   d.room_id,
+                   d.desk_code,
+                   d.grid_x,
+                   d.grid_y,
+                   d.elevation_level,
+                   d.zone,
+                   d.has_outlet,
+                   d.status,
+                   d.total_ports,
+                   d.free_ports,
+                   d.extension_cord_recommended,
+                   d.last_verified_at
+            FROM desks d
+            WHERE d.id = :deskId
+            """;
+
+    private static final String FIND_PORTS_BY_ROOM_SQL = """
+            SELECT op.id,
+                   op.desk_id,
+                   op.port_index,
+                   op.outlet_type,
+                   op.status
+            FROM outlet_ports op
+            JOIN desks d ON d.id = op.desk_id
+            WHERE d.room_id = :roomId
+            ORDER BY op.desk_id ASC, op.port_index ASC
+            """;
+
+    private static final String FIND_PORTS_BY_DESK_SQL = """
+            SELECT op.id,
+                   op.desk_id,
+                   op.port_index,
+                   op.outlet_type,
+                   op.status
+            FROM outlet_ports op
+            WHERE op.desk_id = :deskId
+            ORDER BY op.port_index ASC
+            """;
+
+    private static final String FIND_ACTIVE_HOLDERS_BY_ROOM_SQL = """
+            SELECT ds.desk_id,
+                   ds.student_code
+            FROM desk_sessions ds
+            JOIN desks d ON d.id = ds.desk_id
+            WHERE d.room_id = :roomId
+              AND ds.status = 'ACTIVE'
+            ORDER BY ds.checked_in_at DESC, ds.id DESC
+            """;
+
+    private static final String FIND_ACTIVE_HOLDER_BY_DESK_SQL = """
+            SELECT ds.student_code
+            FROM desk_sessions ds
+            WHERE ds.desk_id = :deskId
+              AND ds.status = 'ACTIVE'
+            ORDER BY ds.checked_in_at DESC, ds.id DESC
+            LIMIT 1
+            """;
+
+    private static final String FIND_NEARBY_AVAILABLE_ROOMS_SQL = """
+            SELECT r.code,
+                   r.name_vi,
+                   r.name_en,
+                   r.name_ja,
+                   b.code AS building_code,
+                   r.floor_number,
+                   r.room_profile,
+                   r.capacity_seats,
+                   r.layout_width,
+                   r.layout_height,
+                   r.noise_level,
+                   r.has_near_window,
+                   b.map_x,
+                   b.map_z,
+                   COALESCE(ds.total_desks, 0) AS total_desks,
+                   COALESCE(ds.free_ports, 0) AS free_ports,
+                   COALESCE(ds.total_ports, 0) AS total_ports,
+                   COALESCE(ds.available_desks_count, 0) AS available_desks_count,
+                   ot.outlet_types
+            FROM rooms r
+            JOIN buildings b ON b.id = r.building_id
+            JOIN (
+                SELECT d.room_id,
+                       COUNT(*) AS total_desks,
+                       COALESCE(SUM(CASE
+                           WHEN d.has_outlet = TRUE AND d.status IN ('AVAILABLE', 'IN_USE')
+                           THEN d.free_ports
+                           ELSE 0
+                       END), 0) AS free_ports,
+                       COALESCE(SUM(d.total_ports), 0) AS total_ports,
+                       COUNT(*) FILTER (
+                           WHERE d.has_outlet = TRUE
+                             AND d.status IN ('AVAILABLE', 'IN_USE')
+                             AND d.free_ports >= 1
+                       ) AS available_desks_count
+                FROM desks d
+                GROUP BY d.room_id
+            ) ds ON ds.room_id = r.id
+            LEFT JOIN (
+                SELECT d.room_id,
+                       ARRAY_AGG(DISTINCT op.outlet_type ORDER BY op.outlet_type) AS outlet_types
+                FROM desks d
+                JOIN outlet_ports op ON op.desk_id = d.id
+                GROUP BY d.room_id
+            ) ot ON ot.room_id = r.id
+            WHERE b.powerlink_enabled = TRUE
+              AND r.id <> :roomId
+              AND r.building_id = (SELECT r2.building_id FROM rooms r2 WHERE r2.id = :roomId)
+              AND ds.free_ports > 0
+            """;
+
+    private static final String ATOMIC_CLAIM_DESK_SQL = """
+            UPDATE desks d
+            SET free_ports = d.free_ports - :portCount,
+                status = CASE WHEN d.free_ports - :portCount = 0 THEN 'IN_USE' ELSE 'AVAILABLE' END,
+                last_verified_at = :now
+            FROM rooms r
+            WHERE d.id = :deskId
+              AND r.id = d.room_id
+              AND d.has_outlet = TRUE
+              AND d.status IN ('AVAILABLE', 'IN_USE')
+              AND d.free_ports >= :portCount
+            RETURNING d.id, d.desk_code, r.code AS room_code
+            """;
+
+    private static final String CLAIM_PORTS_SQL = """
+            WITH claimed AS (
+                SELECT id
+                FROM outlet_ports
+                WHERE desk_id = :deskId AND status = 'AVAILABLE'
+                ORDER BY port_index ASC, id ASC
+                LIMIT :portCount
+                FOR UPDATE
+            )
+            UPDATE outlet_ports op
+            SET status = 'IN_USE'
+            FROM claimed
+            WHERE op.id = claimed.id
+            RETURNING op.id
+            """;
+
+    private static final String RELEASE_PORTS_SQL = """
+            WITH released AS (
+                SELECT id
+                FROM outlet_ports
+                WHERE desk_id = :deskId AND status = 'IN_USE'
+                ORDER BY port_index ASC, id ASC
+                LIMIT :portCount
+                FOR UPDATE
+            )
+            UPDATE outlet_ports op
+            SET status = 'AVAILABLE'
+            FROM released
+            WHERE op.id = released.id
+            RETURNING op.id
+            """;
+
+    private final NamedParameterJdbcTemplate jdbcTemplate;
+
+    public DeskMutationRepository(NamedParameterJdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    public Optional<RoomContext> findRoomContextByCode(String normalizedRoomCode) {
+        List<RoomContext> rows = jdbcTemplate.query(
+                FIND_ROOM_CONTEXT_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_CODE_KEY, normalizedRoomCode),
+                (rs, rowNum) -> new RoomContext(
+                        rs.getLong("room_id"),
+                        new RoomDetailDto(
+                                rs.getString("code"),
+                                rs.getString("name_vi"),
+                                rs.getString("name_en"),
+                                rs.getString("name_ja"),
+                                rs.getString("building_code"),
+                                rs.getInt("floor_number"),
+                                rs.getString("room_profile"),
+                                rs.getInt("capacity_seats"),
+                                rs.getDouble("layout_width"),
+                                rs.getDouble("layout_height"),
+                                rs.getString("noise_level"),
+                                rs.getBoolean("has_near_window")
+                        ),
+                        rs.getDouble("map_x"),
+                        rs.getDouble("map_z")
+                )
+        );
+        return rows.stream().findFirst();
+    }
+
+    public List<DeskRow> findDesksByRoomId(long roomId) {
+        return jdbcTemplate.query(
+                FIND_DESKS_BY_ROOM_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_ID, roomId),
+                (rs, _) -> mapDeskRow(rs)
+        );
+    }
+
+    public Optional<DeskRow> findDeskById(long deskId) {
+        return jdbcTemplate.query(
+                FIND_DESK_BY_ID_SQL,
+                new MapSqlParameterSource(PARAM_DESK_ID, deskId),
+                (rs, _) -> mapDeskRow(rs)
+        ).stream().findFirst();
+    }
+
+    public Map<Long, List<OutletPortDto>> findPortsByRoomId(long roomId) {
+        Map<Long, List<OutletPortDto>> byDesk = new ConcurrentHashMap<>();
+        jdbcTemplate.query(
+                FIND_PORTS_BY_ROOM_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_ID, roomId),
+                (rs, _) -> {
+                    long deskId = rs.getLong(COL_DESK_ID);
+                    OutletPortDto port = mapPortDto(rs);
+                    byDesk.computeIfAbsent(deskId, ignored -> new java.util.ArrayList<>()).add(port);
+                    return port;
+                }
+        );
+        return byDesk;
+    }
+
+    public List<OutletPortDto> findPortsByDeskId(long deskId) {
+        return jdbcTemplate.query(
+                FIND_PORTS_BY_DESK_SQL,
+                new MapSqlParameterSource(PARAM_DESK_ID, deskId),
+                (rs, _) -> mapPortDto(rs)
+        );
+    }
+
+    public Map<Long, String> findActiveHoldersByRoomId(long roomId) {
+        Map<Long, String> holders = new ConcurrentHashMap<>();
+        jdbcTemplate.query(
+                FIND_ACTIVE_HOLDERS_BY_ROOM_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_ID, roomId),
+                (rs, _) -> {
+                    holders.putIfAbsent(rs.getLong(COL_DESK_ID), rs.getString(COL_STUDENT_CODE));
+                    return null;
+                }
+        );
+        return holders;
+    }
+
+    public Optional<String> findActiveHolderByDeskId(long deskId) {
+        return jdbcTemplate.query(
+                FIND_ACTIVE_HOLDER_BY_DESK_SQL,
+                new MapSqlParameterSource(PARAM_DESK_ID, deskId),
+                (rs, rowNum) -> rs.getString(COL_STUDENT_CODE)
+        ).stream().findFirst();
+    }
+
+    public List<NearbyRoomCandidate> findNearbyAvailableRooms(long excludedRoomId) {
+        return jdbcTemplate.query(
+                FIND_NEARBY_AVAILABLE_ROOMS_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_ID, excludedRoomId),
+                (rs, rowNum) -> {
+                    int availableDesks = rs.getInt("available_desks_count");
+                    return new NearbyRoomCandidate(
+                            new RoomSummaryResponse(
+                                    rs.getString("code"),
+                                    rs.getString("name_vi"),
+                                    rs.getString("name_en"),
+                                    rs.getString("name_ja"),
+                                    rs.getString("building_code"),
+                                    rs.getInt("floor_number"),
+                                    rs.getString("room_profile"),
+                                    rs.getInt("capacity_seats"),
+                                    rs.getDouble("layout_width"),
+                                    rs.getDouble("layout_height"),
+                                    rs.getString("noise_level"),
+                                    rs.getBoolean("has_near_window"),
+                                    rs.getInt("free_ports"),
+                                    rs.getInt("total_ports"),
+                                    availableDesks,
+                                    rs.getInt("total_desks"),
+                                    availableDesks,
+                                    TopologyQueryRepository.mapOutletTypes(rs)
+                            ),
+                            rs.getDouble("map_x"),
+                            rs.getDouble("map_z")
+                    );
+                }
+        );
+    }
+
+    public boolean hasActiveSession(String studentCode) {
+        Boolean exists = jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM desk_sessions WHERE student_code = :studentCode AND status = 'ACTIVE')",
+                new MapSqlParameterSource(PARAM_STUDENT_CODE, studentCode),
+                Boolean.class
+        );
+        return Boolean.TRUE.equals(exists);
+    }
+
+    public Optional<DeskClaimResult> atomicClaimPortsOnDesk(long deskId, int portCount, Instant now) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_PORT_COUNT, portCount)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        return jdbcTemplate.query(
+                ATOMIC_CLAIM_DESK_SQL,
+                params,
+                (rs, _) -> new DeskClaimResult(
+                        rs.getLong(COL_ID),
+                        rs.getString(COL_DESK_CODE),
+                        rs.getString(COL_ROOM_CODE)
+                )
+        ).stream().findFirst();
+    }
+
+    public List<Long> claimAvailableOutletPorts(long deskId, int portCount) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_PORT_COUNT, portCount);
+        return jdbcTemplate.queryForList(CLAIM_PORTS_SQL, params, Long.class);
+    }
+
+    public long insertActiveSession(
+            long deskId,
+            String studentCode,
+            long shiftId,
+            int portCount,
+            Instant checkedInAt,
+            Instant autoResetAt
+    ) {
+        String sql = """
+                INSERT INTO desk_sessions (
+                    desk_id, student_code, shift_id, port_count, status, checked_in_at, auto_reset_at
+                )
+                VALUES (:deskId, :studentCode, :shiftId, :portCount, 'ACTIVE', :checkedInAt, :autoResetAt)
+                RETURNING id
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_STUDENT_CODE, studentCode)
+                .addValue("shiftId", shiftId)
+                .addValue(PARAM_PORT_COUNT, portCount)
+                .addValue("checkedInAt", JdbcTimeConverters.toOffsetDateTime(checkedInAt))
+                .addValue("autoResetAt", JdbcTimeConverters.toOffsetDateTime(autoResetAt));
+        Long id = jdbcTemplate.queryForObject(sql, params, Long.class);
+        if (id == null) {
+            throw new IllegalStateException("Inserted desk_sessions row returned null id.");
+        }
+        return id;
+    }
+
+    public Optional<DeskLockState> lockDeskForUpdate(long deskId) {
+        String sql = """
+                SELECT d.id,
+                       r.code AS room_code,
+                       d.desk_code,
+                       d.has_outlet,
+                       d.status,
+                       d.total_ports,
+                       d.free_ports
+                FROM desks d
+                JOIN rooms r ON r.id = d.room_id
+                WHERE d.id = :deskId
+                FOR UPDATE OF d
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_DESK_ID, deskId),
+                (rs, rowNum) -> new DeskLockState(
+                        rs.getLong(COL_ID),
+                        rs.getString(COL_ROOM_CODE),
+                        rs.getString(COL_DESK_CODE),
+                        rs.getBoolean("has_outlet"),
+                        DeskStatus.valueOf(rs.getString(COL_STATUS)),
+                        rs.getInt("total_ports"),
+                        rs.getInt("free_ports")
+                )
+        ).stream().findFirst();
+    }
+
+    public Optional<LockedSession> findSessionForLeaveById(long sessionId, long deskId) {
+        String sql = """
+                SELECT id, desk_id, student_code, port_count, status, checked_in_at, auto_reset_at
+                FROM desk_sessions
+                WHERE id = :sessionId AND desk_id = :deskId
+                FOR UPDATE
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_SESSION_ID, sessionId)
+                .addValue(PARAM_DESK_ID, deskId);
+        return jdbcTemplate.query(sql, params, (rs, _) -> mapLockedSession(rs)).stream().findFirst();
+    }
+
+    public Optional<LockedSession> findActiveSessionForLeave(long deskId, String studentCode) {
+        String sql = """
+                SELECT id, desk_id, student_code, port_count, status, checked_in_at, auto_reset_at
+                FROM desk_sessions
+                WHERE desk_id = :deskId
+                  AND student_code = :studentCode
+                  AND status = 'ACTIVE'
+                ORDER BY id ASC
+                LIMIT 1
+                FOR UPDATE
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_STUDENT_CODE, studentCode);
+        return jdbcTemplate.query(sql, params, (rs, _) -> mapLockedSession(rs)).stream().findFirst();
+    }
+
+    public int markSessionLeft(long sessionId, Instant now) {
+        String sql = """
+                UPDATE desk_sessions
+                SET status = 'LEFT',
+                    ended_at = :now
+                WHERE id = :sessionId
+                  AND status = 'ACTIVE'
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_SESSION_ID, sessionId)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        return jdbcTemplate.update(sql, params);
+    }
+
+    public List<Long> releaseInUseOutletPorts(long deskId, int portCount) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_PORT_COUNT, portCount);
+        return jdbcTemplate.queryForList(RELEASE_PORTS_SQL, params, Long.class);
+    }
+
+    public void restoreDeskPorts(long deskId, int releasedCount, Instant now) {
+        String sql = """
+                UPDATE desks
+                SET free_ports = LEAST(total_ports, free_ports + :releasedCount),
+                    status = CASE
+                        WHEN LEAST(total_ports, free_ports + :releasedCount) > 0 THEN 'AVAILABLE'
+                        ELSE status
+                    END,
+                    last_verified_at = :now
+                WHERE id = :deskId
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue("releasedCount", releasedCount)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        jdbcTemplate.update(sql, params);
+    }
+
+    public void applyReportState(long deskId, ReportableDeskStatus targetStatus, Instant now) {
+        String deskSql = switch (targetStatus) {
+            case AVAILABLE -> """
+                    UPDATE desks
+                    SET status = 'AVAILABLE',
+                        free_ports = total_ports,
+                        last_verified_at = :now
+                    WHERE id = :deskId
+                    """;
+            case IN_USE -> """
+                    UPDATE desks
+                    SET status = 'IN_USE',
+                        free_ports = 0,
+                        last_verified_at = :now
+                    WHERE id = :deskId
+                    """;
+            case MAINTENANCE -> """
+                    UPDATE desks
+                    SET status = 'MAINTENANCE',
+                        free_ports = 0,
+                        last_verified_at = :now
+                    WHERE id = :deskId
+                    """;
+        };
+        MapSqlParameterSource deskParams = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        jdbcTemplate.update(deskSql, deskParams);
+
+        MapSqlParameterSource portParams = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_STATUS, targetStatus.name());
+        jdbcTemplate.update("UPDATE outlet_ports SET status = :status WHERE desk_id = :deskId", portParams);
+
+        if (targetStatus == ReportableDeskStatus.MAINTENANCE || targetStatus == ReportableDeskStatus.AVAILABLE) {
+            jdbcTemplate.update(
+                    """
+                    UPDATE desk_sessions
+                    SET status = 'AUTO_RESET',
+                        ended_at = :now
+                    WHERE desk_id = :deskId
+                      AND status = 'ACTIVE'
+                    """,
+                    deskParams
+            );
+        }
+    }
+
+    public void touchDeskLastVerifiedAt(long deskId, Instant now) {
+        String sql = """
+                UPDATE desks
+                SET last_verified_at = :now
+                WHERE id = :deskId
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        jdbcTemplate.update(sql, params);
+    }
+
+    public void insertDeskReport(
+            long deskId,
+            String studentCode,
+            ReportableDeskStatus reportedStatus,
+            String note,
+            Instant createdAt
+    ) {
+        String sql = """
+                INSERT INTO desk_reports (desk_id, student_code, reported_status, note, created_at)
+                VALUES (:deskId, :studentCode, :status, :note, :createdAt)
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_STUDENT_CODE, studentCode)
+                .addValue(PARAM_STATUS, reportedStatus.name())
+                .addValue("note", note)
+                .addValue("createdAt", JdbcTimeConverters.toOffsetDateTime(createdAt));
+        jdbcTemplate.update(sql, params);
+    }
+
+    public Optional<DeskSessionResponse> findActiveSessionByStudentCode(String studentCode) {
+        String sql = """
+                SELECT ds.id AS session_id,
+                       ds.desk_id,
+                       d.desk_code,
+                       r.code AS room_code,
+                       ds.status,
+                       ds.checked_in_at,
+                       ds.auto_reset_at
+                FROM desk_sessions ds
+                JOIN desks d ON d.id = ds.desk_id
+                JOIN rooms r ON r.id = d.room_id
+                WHERE ds.student_code = :studentCode
+                  AND ds.status = 'ACTIVE'
+                ORDER BY ds.id DESC
+                LIMIT 1
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_STUDENT_CODE, studentCode),
+                (rs, rowNum) -> new DeskSessionResponse(
+                        rs.getLong("session_id"),
+                        rs.getLong(COL_DESK_ID),
+                        rs.getString(COL_DESK_CODE),
+                        rs.getString(COL_ROOM_CODE),
+                        DeskSessionStatus.valueOf(rs.getString(COL_STATUS)),
+                        JdbcTimeConverters.toInstant(rs, COL_CHECKED_IN_AT),
+                        JdbcTimeConverters.toInstant(rs, COL_AUTO_RESET_AT),
+                        null
+                )
+        ).stream().findFirst();
+    }
+
+    private DeskRow mapDeskRow(ResultSet rs) throws SQLException {
+        return new DeskRow(
+                rs.getLong(COL_ID),
+                rs.getLong("room_id"),
+                rs.getString(COL_DESK_CODE),
+                rs.getDouble("grid_x"),
+                rs.getDouble("grid_y"),
+                rs.getDouble("elevation_level"),
+                DeskZone.valueOf(rs.getString("zone")),
+                rs.getBoolean("has_outlet"),
+                DeskStatus.valueOf(rs.getString(COL_STATUS)),
+                rs.getInt("total_ports"),
+                rs.getInt("free_ports"),
+                rs.getBoolean("extension_cord_recommended"),
+                JdbcTimeConverters.toInstant(rs, COL_LAST_VERIFIED_AT)
+        );
+    }
+
+    private OutletPortDto mapPortDto(ResultSet rs) throws SQLException {
+        return new OutletPortDto(
+                rs.getLong(COL_ID),
+                rs.getInt("port_index"),
+                OutletType.valueOf(rs.getString("outlet_type")),
+                PortStatus.valueOf(rs.getString(COL_STATUS))
+        );
+    }
+
+    private LockedSession mapLockedSession(ResultSet rs) throws SQLException {
+        return new LockedSession(
+                rs.getLong(COL_ID),
+                rs.getLong(COL_DESK_ID),
+                rs.getString(COL_STUDENT_CODE),
+                rs.getInt("port_count"),
+                DeskSessionStatus.valueOf(rs.getString(COL_STATUS)),
+                JdbcTimeConverters.toInstant(rs, COL_CHECKED_IN_AT),
+                JdbcTimeConverters.toInstant(rs, COL_AUTO_RESET_AT)
+        );
+    }
+
+    public record RoomContext(
+            long roomId,
+            RoomDetailDto detail,
+            double mapX,
+            double mapZ
+    ) {
+    }
+
+    public record DeskRow(
+            long id,
+            long roomId,
+            String deskCode,
+            double gridX,
+            double gridY,
+            double elevationLevel,
+            DeskZone zone,
+            boolean hasOutlet,
+            DeskStatus status,
+            int totalPorts,
+            int freePorts,
+            boolean extensionCordRecommended,
+            Instant lastVerifiedAt
+    ) {
+    }
+
+    public record NearbyRoomCandidate(
+            RoomSummaryResponse summary,
+            double mapX,
+            double mapZ
+    ) {
+    }
+
+    public record DeskClaimResult(
+            long deskId,
+            String deskCode,
+            String roomCode
+    ) {
+    }
+
+    public record DeskLockState(
+            long deskId,
+            String roomCode,
+            String deskCode,
+            boolean hasOutlet,
+            DeskStatus status,
+            int totalPorts,
+            int freePorts
+    ) {
+    }
+
+    public record LockedSession(
+            long sessionId,
+            long deskId,
+            String studentCode,
+            int portCount,
+            DeskSessionStatus status,
+            Instant checkedInAt,
+            Instant autoResetAt
+    ) {
+    }
+}

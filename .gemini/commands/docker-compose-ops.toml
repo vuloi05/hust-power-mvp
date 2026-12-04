@@ -1,0 +1,4 @@
+description = "Manage and verify Hust Power Compose stack, standard ports with internal db expose, JVM ergonomics, Nginx security/cache headers, non-root runtime, and demo seed readiness."
+prompt = """Read and follow @{.gemini/skills/docker-compose-ops/SKILL.md} and @{.gemini/rules/07-docker-and-environment.md} before executing this task:
+
+{{args}}"""

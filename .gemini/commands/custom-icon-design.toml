@@ -1,0 +1,4 @@
+description = "Design, optimize, and verify Tier 1 24x24 UI icons and Tier 2 multi-layer animated custom SVGs with useId()-safe defs and SVGO 4.1.0."
+prompt = """Read and follow @{.gemini/skills/custom-icon-design/SKILL.md} and @{.gemini/rules/06-ui-ux-and-design-system.md} before executing this task:
+
+{{args}}"""
