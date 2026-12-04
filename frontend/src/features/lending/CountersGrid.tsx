@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import type { SuggestedCounter } from '../../api/problemDetail';
 import type { CounterSummary } from '../../api/types';
 import { ComplexSvg, Icon, StatusMarker } from '../../components/Icon';
@@ -11,7 +12,7 @@ export interface CountersGridProps {
   readonly onRetry?: () => void;
 }
 
-export function CountersGrid({
+export const CountersGrid = memo(function CountersGrid({
   counters,
   selectedCounterId,
   onSelectCounter,
@@ -20,8 +21,10 @@ export function CountersGrid({
 }: CountersGridProps) {
   const { language, t } = useI18n();
 
-  const selectedCounter =
-    counters.find((c) => c.id === selectedCounterId) ?? counters[0] ?? null;
+  const selectedCounter = useMemo(
+    () => counters.find((c) => c.id === selectedCounterId) ?? counters[0] ?? null,
+    [counters, selectedCounterId],
+  );
 
   const resolveCableCopy = (counter: CounterSummary): string => {
     if (
@@ -268,4 +271,4 @@ export function CountersGrid({
       )}
     </section>
   );
-}
+});

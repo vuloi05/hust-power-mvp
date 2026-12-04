@@ -280,7 +280,7 @@ class PasswordResetServiceTest {
                 clock,
                 txManager,
                 AuthRateLimiter.disabled(),
-                Runnable::run
+                command -> command.run()
         );
     }
 

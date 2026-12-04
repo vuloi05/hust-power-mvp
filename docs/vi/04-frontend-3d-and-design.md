@@ -20,13 +20,14 @@
 
 ## 2. Design Tokens (`v2.0.0`, Round 3) & Ma trận Tương phản WCAG 2.2 AA
 
-### 2.1 Đồng bộ Token Round 3 (`frontend/src/styles/tokens.css`)
+### 2.1 Đồng bộ Token Round 3 & Round 11 (`frontend/src/styles/tokens.css`)
 
-| Chỉ số / Token | Nền tảng Round 1–2 | Đồng bộ Round 3 (`tokens.css` & `DESIGN_DIRECTION.md`) |
+| Chỉ số / Token | Nền tảng Round 1–2 | Đồng bộ Round 3–11 (`tokens.css` & `DESIGN_DIRECTION.md`) |
 | --- | --- | --- |
 | **Bề mặt & Viền Chế độ Sáng** | `#F6F7F9` / `#EAEEF3` / `#D0D7E2` / `#647284` | `--pl-bg-canvas: #F6F6F3`, `--pl-bg-subtle: #EFEFE9`, `--pl-bg-grid: #E3E3DC`, `--pl-border-subtle: #E2E2DA`, `--pl-border-control: #6B7280` |
 | **Bề mặt & Viền Chế độ Tối** | `#0D131A` / `#151E29` / `#1E2938` / `#2A374A` | `--pl-bg-canvas: #0B0F17`, `--pl-bg-surface: #111827`, `--pl-bg-subtle: #1A2232`, `--pl-bg-grid: #243044`, `--pl-border-subtle: #243044` |
-| **Nhấn Thương hiệu & Độ rộng Tối đa** | `--pl-max-workspace: 1680px` | Bổ sung `--pl-brand-accent` (`#B45309` Sáng / `#FBBF24` Tối) cho `HustPowerLogo`, 4 token Google `--pl-brand-google-{blue,green,yellow,red}` (`#4285f4` / `#34a853` / `#fbbc05` / `#ea4335`) ở cả Sáng & Tối cho `GoogleBrandMark`; mở rộng `--pl-max-workspace: 1840px` cho màn hình `1920x1080` |
+| **Nhấn Thương hiệu & Độ rộng Tối đa** | `--pl-max-workspace: 1680px` | Bổ sung `--pl-brand-accent` (`#B45309` Sáng / `#FBBF24` Tối) cho `HustPowerLogo`, 4 token Google `--pl-brand-google-{blue,green,yellow,red}` (`#4285f4` / `#34a853` / `#fbbc05` / `#ea4335`) ở cả Sáng & Tối cho `GoogleBrandMark`, và `--pl-qr-bg: #FFFFFF` / `--pl-qr-fg: #111827` bảo toàn cực nền sáng mô-đun tối cho mã QR trên cả hai giao diện; mở rộng `--pl-max-workspace: 1840px` cho màn hình `1920x1080` |
+| **Token Mật độ & Chuyển động TopCV Round 11 (`[TARGET]`)** | Nút cố định `44px`, bo góc `4–8px` | `--pl-control-h: 38px` (khung `36–40px`) và `--pl-control-compact-h: 34px` trong `@media (pointer: fine) and (min-width: 768px)` (giữ nguyên `--pl-touch-min: 44px` trên `< 768px`, `pointer: coarse` và `.pl-auth-shell`); bổ sung `--pl-radius-card: 12px`, `--pl-radius-pill: 999px`, `--pl-duration-hover: 160ms` (`0ms` khi `prefers-reduced-motion: reduce`), `--pl-shadow-hover` (`0 8px 24px rgba(17,24,39,0.10)` sáng / `0 10px 28px rgba(0,0,0,0.55)` tối) |
 | **Chuỗi Font Tự lưu trữ** | `@fontsource/*` | `@fontsource/be-vietnam-pro`, `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@fontsource-variable/noto-sans-jp` (`build.assetsInlineLimit: 0`) |
 
 ### 2.2 Ma trận 26 Cặp màu Đạt chuẩn WCAG 2.2 AA (`>= 4.5:1` Chữ, `>= 3.0:1` Đồ họa/UI)
@@ -78,8 +79,9 @@ Mọi ký hiệu trên bản đồ và nhãn chú giải đều kết hợp 4 k�
 
 ### 3.2 Quy trình SVG Custom Tier 1 (`24x24`), Tier 2 (`>= 32px`) & `HustPowerLogo`
 
-- **Tier 1 (`Icon.tsx` + `svgo.config.mjs`)**: `viewBox="0 0 24 24"`, vùng đệm an toàn `2px`, nét vẽ `1.75px`, chỉ dùng `currentColor`, `focusable="false"`, không chứa thẻ `<title>`, bao gồm **`43` biểu tượng** (`pl-outlet`, `pl-power-bank`, `pl-desk`, `pl-building`, `pl-laptop-low-battery`, `pl-extension-cord`, `pl-refresh` cùng cặp `pl-zoom-in` / `pl-zoom-out` và biểu tượng điều hướng). `StatusMarker.tsx` sử dụng `React.useId()` cho các `<pattern>` lặp lại.
-- **Tier 2 (`HustPowerLogo.tsx`, `GoogleBrandMark.tsx`, `public/favicon.svg`, `ComplexSvg.tsx`, `svgo.tier2.config.mjs`)**:
+- **Tier 1 (`Icon.tsx` + `svgo.config.mjs`)**: `viewBox="0 0 24 24"`, vùng đệm an toàn `2px`, nét vẽ `1.75px`, chỉ dùng `currentColor`, `focusable="false"`, không chứa thẻ `<title>`, bao gồm **`45` biểu tượng** (`pl-outlet`, `pl-power-bank`, `pl-desk`, `pl-building`, `pl-laptop-low-battery`, `pl-extension-cord`, `pl-refresh`, `pl-camera`, `pl-upload` cùng cặp `pl-zoom-in` / `pl-zoom-out` và biểu tượng điều hướng). `StatusMarker.tsx` sử dụng `React.useId()` cho các `<pattern>` lặp lại.
+- **Tier 2 & QR Nội bộ (`HustPowerLogo.tsx`, `GoogleBrandMark.tsx`, `QrMatrixSvg.tsx`, `public/favicon.svg`, `ComplexSvg.tsx`, `svgo.tier2.config.mjs`)**:
+  - **Hiển thị & Quét Mã QR Chuẩn ISO/IEC 18004 (`@hust-power/qr-encoder`, `@hust-power/qr-decoder`, `QrMatrixSvg.tsx`, `QrScannerModal.tsx`, `qrDecodeWorker.ts`, `qrPayload.ts`)**: `QrMatrixSvg.tsx` mã hóa trực tiếp payload phiếu giữ chỗ (`powerlink://hold/<pickupCode>/<studentCode>`) bằng `@hust-power/qr-encoder` (`0` phụ thuộc runtime, `<path>` gộp nét ngang gọn nhẹ, `viewBox` động với `quietZone >= 4`, `data-qr-version`, `data-qr-modules`) và luôn hiển thị mô-đun tối trên nền sáng (`--pl-qr-bg`/`--pl-qr-fg`) ở cả chế độ Sáng và Tối. Trên `/staff/terminal`, `QrScannerModal.tsx` tải lười theo nhu cầu và dùng `@hust-power/qr-decoder` (`BarcodeDetector` có cache + giải mã TS thuần ISO/IEC 18004 GF(256) RS, `0` phụ thuộc runtime) cùng các nâng cấp `[TARGET]` Round 11: bộ đệm tái sử dụng `QrScratchBuffers`, thu nhỏ ảnh box-average, làm nét unsharp-mask `3x3` cứu khung hình mờ, chuẩn hóa tương phản theo phân vị histogram, tháp đa tỷ lệ (`720px`/`1280px` ở `'fast-video'` và tối đa `2048px` ở `'thorough'`), theo dõi vùng ROI an toàn kèm fallback toàn khung hình bắt buộc, lập lịch khung hình `requestVideoFrameCallback`, cấu hình camera `1280x720` + lấy nét liên tục, và tách giải mã khỏi main thread bằng module Web Worker (`qrDecodeWorker.ts` qua `OffscreenCanvas` + dự phòng `ImageData` dưới CSP `worker-src 'self'`), kết hợp `"Tải ảnh lên để quét"` (`decodeImageFile`), chuẩn hóa HID `parsePowerLinkQrPayload` và tra cứu chéo quầy.
   - **Biểu tượng Thương hiệu Thủ công (`HustPowerLogo.tsx`)**: Hỗ trợ `'mark'`/`'lockup'` (`viewBox="0 0 64 64"`, kết hợp cổng Parabol đặc trưng của HUST với mạch dẫn nguồn `100W` qua 4 lớp `<g>` ngữ nghĩa và `useId()` `hp-arch-*`, `hp-bolt-*`, `hp-ring-*`, `hp-clip-*`) VÀ biến thể **`'splash'` (`128x128` SVG, không thẻ `<rect>`, dùng `m.path`/`m.circle` + `useId()` `hp-splash-*`)** cho `BrandIntroSplash` động học 3 pha, đi kèm `frontend/public/favicon.svg` tự thích ứng Sáng/Tối (`@media (prefers-color-scheme: dark)`).
   - **Biểu tượng Google 4 Màu Chính thức (`GoogleBrandMark.tsx`)**: Render 4 phần tử `<path>` chuẩn của chữ `"G"` Google (`viewBox="0 0 24 24"`, `stroke="none"`, `focusable="false"`, `aria-hidden="true"`, không `<title>`) tham chiếu `fill="var(--pl-brand-google-{blue,green,yellow,red})"` (không mã hex cứng trong TSX, vượt kiểm thử SVGO Tier 2), thay thế icon đơn sắc `pl-google` trước đây trên `LoginPage.tsx` và `GoogleSandboxModal.tsx`.
   - **Mặt cắt Phần cứng & Kiến trúc (`ComplexSvg.tsx`)**: Cấu tạo pin `100W PD`, đầu chuyển cổng tròn, dây nối dài 3 ổ và hình khối HUST (`D9`, `TQB`, `C7` hình chữ E, `Cổng Parabol`) trên nền sạch `--pl-bg-subtle`/`--pl-bg-canvas` (tuyệt đối không chứa `<pattern>` giấy kẻ ô).
@@ -118,9 +120,9 @@ Hệ tọa độ tay phải: `X` Tây -> Đông (`-62..+62`), `Z` Bắc -> Nam (
 ### 4.3 Bản vẽ Kiến trúc 2D + 3D HUST Thực tế & Dự phòng WebGL về `'2d'`
 
 - **Bộ chuyển Đôi `'2d'` / `'3d'` (`OutletMapWorkspace.tsx` -> `SpatialStage.tsx`)**: `OutletMapWorkspace.tsx` (`SPATIAL_VIEW_MODE_STORAGE_KEY`) lưu tùy chọn `'powerlink.spatial.viewMode'` vào `localStorage` (mặc định `'3d'`, chỉ ghi khi người dùng chủ động chuyển) rồi truyền `viewMode` / `onViewModeChange` xuống `SpatialStage.tsx`.
-- **Bản vẽ Kiến trúc 2D (`CampusBlueprint2D`, `BuildingBlueprint2D`, `RoomBlueprint2D`)**: Phát triển từ bản thiết kế nguyên mẫu Phase 1 (commit `0fe2f51`, đã thay thế bởi `frontend/index.html` + `frontend/src/features/spatial/`) — sơ đồ khuôn viên `800x800` kèm la bàn, 5 trục đường, 3 cổng và 14 tòa nhà; mặt cắt tầng tòa nhà phân biệt tầng quầy pin (`T1`/`T3`/`T4`) với tầng phòng học; và mặt bằng phòng với `wall-top` (bục giảng/khu thủ thư + cửa), `wall-left` (nguồn hành lang), `wall-right` (cửa sổ), lưới bàn gắn `.pl-plug-strip` và chú giải 4 kênh `FB No.7`.
-- **3D HUST Thực tế (`CampusScene3D`, `BuildingCutaway3D`, `RoomBlueprint3D`)**: Không dùng `<gridHelper>`; dựng cây xanh, vỉa hè, đường phố 5 trục có biển tên, mặt đứng nhiều vật liệu có cửa sổ/mái và nội thất chi tiết cho 4 `roomProfile` (`LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
-- **Tải lười & Phục hồi WebGL**: `@react-three/fiber@9.8.2` + `three@0.187.0` tải lười qua `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups`. Khi thiếu WebGL, gặp `ErrorBoundary` hoặc `webglcontextlost` (`event.preventDefault()`), hệ thống chuyển thẳng sang chế độ **`'2d'`** kèm banner `.pl-spatial-notice` và nút `Retry 3D`. Chủ động `.dispose()` toàn bộ geometry, material và renderer khi unmount (tương thích React 19 `StrictMode`).
+- **Bản vẽ Kiến trúc 2D (`CampusBlueprint2D`, `BuildingBlueprint2D`, `RoomBlueprint2D`)**: Phát triển từ bản thiết kế nguyên mẫu Phase 1 (commit `0fe2f51`, đã thay thế bởi `frontend/index.html` + `frontend/src/features/spatial/`) — sơ đồ khuôn viên `800x800` kèm la bàn, 5 trục đường, 3 cổng và 14 tòa nhà; mặt cắt tầng tòa nhà phân biệt tầng quầy pin (`T1`/`T3`/`T4`) với các nút quầy tương tác `<button type="button">` (`>= 44px`, `onSelectCounter` chuyển thẳng sang `/lending` với quầy đã chọn); và mặt bằng phòng với `wall-top` (bục giảng/khu thủ thư + cửa), `wall-left` (nguồn hành lang), `wall-right` (cửa sổ), lưới bàn gắn `.pl-plug-strip` và chú giải 4 kênh `FB No.7`.
+- **3D HUST Thực tế (`CampusScene3D`, `BuildingCutaway3D`, `RoomBlueprint3D`)**: Không dùng `<gridHelper>`; dựng cây xanh, vỉa hè, đường phố 5 trục có biển tên, mặt đứng nhiều vật liệu có cửa sổ/mái, mô hình quầy pin Cấp 2 có thể nhấn để chuyển thẳng sang `/lending` (`onSelectCounter`) và nội thất chi tiết cho 4 `roomProfile` (`LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
+- **Tải lười, Vòng lặp `demand` & Phục hồi WebGL**: `@react-three/fiber@9.8.2` + `three@0.187.0` tải lười qua `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups`, kết hợp `[TARGET]` chia nhỏ route bằng `React.lazy` (`AdminLayout`, `OutletMapWorkspace`, `LendingWorkspace`, `StaffTerminalPanel`, `AiAssistantDrawer`) và `import()` động cho `@hust-power/qr-decoder` để giữ gói khởi tạo `/login` gọn nhẹ. `[TARGET]` `SpatialCanvas3D` chạy `<Canvas frameloop="demand" shadows ... preserveDrawingBuffer: false>` (`PCFSoftShadowMap`, `dpr={[1, 1.5]}`) kèm gọi `invalidate()` chủ động khi chuyển camera, `OrbitControls` damping, gán `CanvasTexture`/`ExtrudeGeometry` sau mount, và nhịp beacon `~20–30fps` khi `!reducedMotion`. Khi thiếu WebGL, gặp `ErrorBoundary` hoặc `webglcontextlost` (`event.preventDefault()`), hệ thống chuyển thẳng sang chế độ **`'2d'`** kèm banner `.pl-spatial-notice` và nút `Retry 3D`. Chủ động `.dispose()` toàn bộ geometry, material và renderer khi unmount (tương thích React 19 `StrictMode`).
 
 ### 4.4 Luồng Component Frontend, Drill-Down 2D/3D & Dự phòng WebGL 4 Lớp
 
@@ -144,11 +146,14 @@ flowchart TD
 
 ---
 
-## 5. Chuyển động Choreography (`motion@14.14.0`)
+## 5. Chuyển động Choreography (`motion@14.14.0`) & Hoàn thiện Bề mặt kiểu TopCV
 
 - Bọc gốc ứng dụng bằng `<MotionConfig reducedMotion="user">` và `<LazyMotion features={domAnimation}>` (dùng component `m` chỉ `~5 KB` thay vì `~43 KB` trọn gói).
-- Chỉ animate các thuộc tính chạy trên GPU compositor (`transform`, `opacity`, `stroke-dashoffset` gọn nhẹ), hướng tới `60fps` và `CLS <= 0.05`. Tuyệt đối không animate `width`, `height`, `top`, `left`, `margin` hay `padding`.
-- Tôn trọng `useReducedMotion()` bên trong cảnh R3F bằng cách dừng chuyển động `useFrame` khi người dùng bật chế độ giảm chuyển động.
+- **Điều khiển & Bề mặt Mượt kiểu TopCV (`[TARGET]`, Bảo toàn Thương hiệu Đỏ HUST & Luật Cấm Nền Caro)**:
+  - Áp dụng nút bấm/chip lọc/bộ chuyển phân đoạn dạng viên thuốc mềm (`--pl-radius-pill: 999px`), nút bước/icon tròn (`999px`) và thẻ bo góc (`--pl-radius-card: 12px`) kèm viền mảnh + `--pl-shadow-sm`.
+  - Dưới `@media (hover: hover)`, nút/pill tương tác nâng nhẹ `transform: translateY(-1px)` và thẻ phòng/quầy nâng `transform: translateY(-2px); box-shadow: var(--pl-shadow-hover)` trong `--pl-duration-hover: 160ms` theo `var(--pl-ease-standard)`; trạng thái `:active:not(:disabled)` phản hồi `transform: translateY(0) scale(0.985)`.
+- Chỉ animate các thuộc tính chạy trên GPU compositor và màu/bóng đổ (`transform`, `opacity`, `background-color`, `border-color`, `color`, `box-shadow`, `stroke-dashoffset` gọn nhẹ), hướng tới `60fps` và `CLS <= 0.05`. Tuyệt đối không animate `width`, `height`, `top`, `left`, `margin` hay `padding`.
+- Tuân thủ nghiêm ngặt `prefers-reduced-motion: reduce` và `useReducedMotion()` bằng cách đưa `--pl-duration-hover`/`--pl-duration-fast`/`--pl-duration-base` về `0ms`, tắt `transform` nâng thẻ và dừng chuyển động nền R3F `useFrame` / nhịp `demand`.
 
 ### 5.1 Máy Trạng thái Splash Động học 3 Pha (`2.7s-3.02s`), Robot 3D Chỉ cho Phiên Đăng nhập & Popup Gọn
 
@@ -184,21 +189,23 @@ stateDiagram-v2
 
 ---
 
-## 7. Kiến trúc Responsive 4 Nhóm Thiết bị (`1920x1080` & Tối ưu `375x812`)
+## 7. Kiến trúc Responsive 4 Nhóm Thiết bị & Mật độ Desktop so với Chạm (`1920x1080` & `375x812`)
+
+- **Phân tỷ lệ Mật độ Round 11 (`[TARGET]`)**: Trên desktop/tablet dùng con trỏ chính xác (`@media (pointer: fine) and (min-width: 768px)`), các điều khiển workspace ngoài `.pl-auth-shell` thu gọn về `36–40px` (`--pl-control-h: 38px`, `--pl-control-compact-h: 34px`) kèm cỡ chữ `14px` cho `.pl-ws-shell`, khoảng đệm/gap `12px–14px` và header 1 dòng `48–54px`. Thiết bị di động (`< 768px`), con trỏ thô (`@media (pointer: coarse)`) và `.pl-auth-shell` (`/login`, `/forgot-password`) giữ nguyên `--pl-touch-min: 44px` (`>= 44x44px` vùng chạm và giữ nguyên 100% giao diện `/login`).
 
 | Nhóm thiết bị | Kích thước Viewport | Quy chuẩn Bố cục |
 | --- | --- | --- |
 | **Mobile** | `375x812` (`375–430px`) | Header 1 dòng gọn (`<= 56px`), thanh ghim `PinnedActiveBar` gọn `44px` kèm nút **"Rời chỗ"**, thanh điều hướng `MobileBottomNav` gọn `<= 54px`, bộ lọc thu gọn, ngăn kéo bottom-sheet, vùng chạm `>= 44x44px`, `scrollWidth <= innerWidth`. |
-| **Tablet** | `768–1023px` | Bố cục chia 2 khung giữ sân khấu kép 2D/3D làm trung tâm đi kèm thanh lọc thu gọn và bảng chi tiết trượt ngang. |
-| **Laptop** | `1024–1439px` (`720–768px` chiều cao) | Thanh tiêu đề gọn (`52–56px`), dải bộ lọc 1 hàng và sân khấu cao `clamp(380px, 50vh, 450px)` giữ bản đồ và thao tác chính **100% phía trên nếp gấp**. |
-| **External Desktop** | `1440–1920px+` | Không gian chỉ huy 3 khung giới hạn `--pl-max-workspace: 1840px` (`300px / 1fr / 360px` từ `1440px`, mở rộng thành **`320px / 1fr / 380px`** từ `1720px` phục vụ `1920x1080`) với sân khấu cao `clamp(480px, 62vh, 720px)` + bảng chi tiết & chú giải 4 kênh bên phải. |
+| **Tablet** | `768–1023px` | Bố cục chia 2 khung giữ sân khấu kép 2D/3D làm trung tâm đi kèm thanh lọc thu gọn và bảng chi tiết trượt ngang (`34–38px` với chuột; `>= 44px` với màn hình chạm). |
+| **Laptop** | `1024–1439px` (`720–768px` chiều cao) | Thanh tiêu đề gọn (`48–54px`), dải bộ lọc 1 hàng, nút `34–38px` cho `pointer: fine`, và sân khấu cao `clamp(380px, 50vh, 450px)` giữ bản đồ và thao tác chính **100% phía trên nếp gấp**. |
+| **External Desktop** | `1440–1920px+` | Không gian chỉ huy 3 khung giới hạn `--pl-max-workspace: 1840px` (`300px / 1fr / 360px` từ `1440px`, mở rộng thành **`320px / 1fr / 380px`** từ `1720px` phục vụ `1920x1080`) với sân khấu cao `clamp(480px, 62vh, 720px)`, mật độ desktop gọn, + bảng chi tiết & chú giải 4 kênh bên phải. |
 
 ---
 
 ## 8. Cổng Chất lượng Mã nguồn, Lint & Kiểm thử Frontend (`[EXISTS]`)
 
-- **Lint & Kiểm tra kiểu 0 Cảnh báo**: `npm run lint` (`eslint@9.39.5` `--max-warnings=0`), `npx tsc --noEmit` (`typescript@6.0.3`, `strict: true`, `moduleResolution: "bundler"`), `npm run svgo:check` (xác thực SVGO Tier 1 & Tier 2 với `svgo@4.1.0`), `npm run build` (`vite@8.4.0`).
-- **Bộ Kiểm thử Vitest**: `35` tệp kiểm thử, **`253` test Vitest** đạt 100% (`node:26.13.1`, bao phủ `antiCaroGuard`, Router, `BrandIntroSplash` động học, `AiRobotTrigger` chỉ cho phiên đăng nhập + `AiRobotCanvas3D` + popup `AiAssistantDrawer` gọn, nút đáp ứng Icon-Only/Icon+Text, JWT/Đăng ký nhanh/Google/PasswordSetup/Quên mật khẩu, biểu đồ SVG thuần `AdminAiPage`, Header Dropdown/Switch/Menu tài khoản, Admin modal & RBAC, `HustPowerLogo` + `GoogleBrandMark` 4 màu, Dual 2D/3D, StrictMode disposal, WebGL fallback, Lending và i18n).
+- **Lint & Kiểm tra kiểu 0 Cảnh báo**: Lệnh workspace gốc `npm run lint:packages && npm run typecheck:packages && npm run build:packages` cùng lệnh frontend `npm run lint --workspace=frontend` (`eslint@9.39.5` `--max-warnings=0`), `npm --workspace=frontend exec -- tsc --noEmit` (`typescript@6.0.3`, `strict: true`, `moduleResolution: "bundler"`), `npm run svgo:check --workspace=frontend` (xác thực SVGO Tier 1 & Tier 2 với `svgo@4.1.0`), `npm run build --workspace=frontend` (`vite@8.4.0`).
+- **Bộ Kiểm thử Vitest**: Bộ kiểm thử đơn vị và đối chứng chéo gói QR (`npm run test:packages`) cùng bộ Vitest frontend (`node:26.13.1`, bao phủ `antiCaroGuard`, `QrMatrixSvg` giải mã vòng lặp ISO/IEC 18004, `QrScannerModal` camera/tải ảnh & giải phóng luồng, `qrPayload`, chọn quầy từ bản đồ Cấp 2, Router, `BrandIntroSplash` động học, `AiRobotTrigger` + `AiAssistantDrawer`, JWT/Đăng ký nhanh/Google/PasswordSetup/Quên mật khẩu, `AdminAiPage`, Dual 2D/3D, StrictMode disposal, WebGL fallback, Lending và i18n).
 
 ---
 

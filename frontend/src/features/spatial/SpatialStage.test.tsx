@@ -669,4 +669,64 @@ describe('SpatialStage', () => {
     expect(onViewModeChange).toHaveBeenCalledWith('2d', 'webgl-error');
     expect(screen.getByRole('status').textContent).toContain('Bản vẽ 2D');
   });
+
+  it('R10 Audit Fix: makes Level-2 lending counters clickable in 2D and threads onSelectCounter into 3D cutaway', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: true,
+      contextVersion: 2,
+      reason: 'webgl-ready',
+    });
+    const onSelectCounter = vi.fn();
+    const counters = [
+      {
+        id: 4,
+        code: 'TQB-T3',
+        buildingCode: 'TQB',
+        floorNumber: 3,
+        availableBatteries: 7,
+        totalBatteries: 10,
+        availableExtensionCords: 4,
+        totalExtensionCords: 5,
+      },
+    ];
+
+    const { rerender } = renderStage(
+      {
+        level: 'building',
+        viewMode: '2d',
+        selectedBuildingCode: 'TQB',
+        selectedFloorNumber: 3,
+        buildingCounters: counters,
+        onSelectCounter,
+      },
+      'vi',
+    );
+
+    const counterBtn = screen.getByRole('button', { name: /TQB-T3/ });
+    expect(counterBtn.getAttribute('data-counter-id')).toBe('4');
+    fireEvent.click(counterBtn);
+    expect(onSelectCounter).toHaveBeenCalledWith(4);
+
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'building',
+                viewMode: '3d',
+                selectedBuildingCode: 'TQB',
+                selectedFloorNumber: 3,
+                buildingCounters: counters,
+                onSelectCounter,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByTestId('mock-canvas-3d')).toBeTruthy();
+    expect(mockCanvasState.lastProps?.onSelectCounter).toBe(onSelectCounter);
+  });
 });

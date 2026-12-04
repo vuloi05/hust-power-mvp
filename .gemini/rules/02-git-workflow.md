@@ -21,3 +21,9 @@
 - Verify `git branch --show-current` matches the assigned branch.
 - Inspect `git status --short` and `git diff` to confirm zero `.env`, `*.pem`, `*.key`, `.agents/`, IDE caches, build outputs (`target/`, `dist/`, `node_modules/`), or temporary screenshots in tracked/untracked output.
 - Confirm `.claude/rules/` == `.gemini/rules/` and `.claude/skills/` == `.gemini/skills/` parity before handoff.
+
+## 4. Mandatory Local Docker CI Before Commit/Push
+
+- **Full Docker CI Gate**: Before any `git commit` or `git push` (whenever commits/pushes are permitted), the full CI pipeline MUST pass green inside Docker locally via `./scripts/ci/run-ci-docker.ps1` (Windows PowerShell) or `./scripts/ci/run-ci-docker.sh` (Linux/macOS/Git Bash) using `compose.ci.yaml` (`name: hust-power-ci`), with raw command output recorded and zero live LLM API keys passed (`e2e` runs `--mock` only).
+- **Versioned Git Hook Setup**: Configure the repository hook path once per clone with `git config core.hooksPath .githooks` so `.githooks/pre-push` automatically enforces secret/forbidden-file checks, `.gemini` == `.claude` parity, and `./scripts/ci/run-ci-docker.sh` before any push.
+- **Pre-Commit Staging & Secret Scan**: Always inspect `git diff --cached --name-only` and run a secret-pattern scan on staged/tracked files before committing; never commit `.env`, `*.pem`, `*.key`, or `Server/`.

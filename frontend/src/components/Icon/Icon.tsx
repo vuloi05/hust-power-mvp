@@ -44,6 +44,8 @@ export const ICON_NAMES = [
   'pl-send',
   'pl-refresh',
   'pl-plus',
+  'pl-camera',
+  'pl-upload',
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -284,6 +286,18 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   'pl-plus': <path d="M12 5v14M5 12h14" />,
+  'pl-camera': (
+    <>
+      <path d="M3.5 8.5a2 2 0 0 1 2-2h2.25l1.5-2h5.5l1.5 2H18.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </>
+  ),
+  'pl-upload': (
+    <>
+      <path d="M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+      <path d="M12 3.5v11.5M7.5 8L12 3.5 16.5 8" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 24, label, className }: IconProps) {

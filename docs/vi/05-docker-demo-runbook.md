@@ -148,12 +148,13 @@ Cổng host và container dùng giá trị tiêu chuẩn (`5432`, `3000`, `8080`
 
 ## 3. Tăng cường Bảo mật Container & Tối ưu JVM (`[EXISTS]`)
 
-- **`[EXISTS]` Chạy Non-Root & SCRAM-SHA-256**: `db` chạy với `--auth-host=scram-sha-256 --auth-local=scram-sha-256`; `backend` chạy bằng `appuser:appgroup`; `frontend` chạy bằng `nginx`; mọi dịch vụ đều bật `security_opt: no-new-privileges:true` và xoay vòng log JSON (`10m x 5`).
+- **`[EXISTS]` Chạy Non-Root & SCRAM-SHA-256**: `db` chạy với `--auth-host=scram-sha-256 --auth-local=scram-sha-256`; `backend` chạy bằng `appuser:appgroup`; `frontend` chạy bằng `nginx`; mọi dịch vụ đều bật `security_opt: no-new-privileges:true` và xoay vòng log JSON (`10m x 5`) (`[TARGET]` Round 11 bổ sung `cap_drop: [ALL]` cùng `read_only: true` + `tmpfs` giới hạn cho `backend`, `ai-service`, `frontend` và `tls-proxy`, bảo toàn quyền `NET_BIND_SERVICE` / entrypoint của Nginx).
 - **`[EXISTS]` Tối ưu JVM trong Container**: `compose.yaml` và `backend/Dockerfile` cấu hình `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"` không bóp giới hạn CPU hay RAM nhân tạo, kết hợp `spring.threads.virtual.enabled=true` và `hikari.minimum-idle: 16` (qua `HIKARI_MINIMUM_IDLE=16` trong `compose.yaml`; giá trị dự phòng của `application.yml` là `4`).
-- **`[EXISTS]` Tăng cường Bảo mật Nginx (`frontend/nginx.conf`, `frontend/nginx.security-headers.conf`, `infra/nginx/vps-tls.conf`)**:
+- **`[EXISTS]` Tăng cường Bảo mật Nginx & Ngữ cảnh Build Docker (`frontend/Dockerfile`, `.dockerignore`, `frontend/nginx.conf`, `frontend/nginx.security-headers.conf`, `infra/nginx/vps-tls.conf`)**:
+  - `frontend` build từ ngữ cảnh thư mục gốc kho mã nguồn (`context: .`, `dockerfile: frontend/Dockerfile`, được `.dockerignore` gốc giới hạn vào `package.json`, `package-lock.json`, `packages/`, và `frontend/`, loại trừ hoàn toàn `Server/`, `.env*`, `backend/`, `ai-service/`, `e2e/` và `node_modules/`), biên dịch `@hust-power/qr-encoder` và `@hust-power/qr-decoder` trước khi chạy `tsc --noEmit`, `eslint --max-warnings=0` và `vite build`. Với `--profile dev`, `frontend-dev` mount `package.json`, `package-lock.json`, `./packages` và `./frontend` cùng các volume ẩn danh `node_modules` riêng và build hai gói QR trước khi khởi chạy Vite HMR.
   - `server_tokens off;`, đường dẫn đệm `/tmp/*_temp` cho non-root và `gzip on` cho JS, CSS, JSON, `application/problem+json`, SVG.
   - `Cache-Control: public, max-age=31536000, immutable` cho `/assets/*` và `Cache-Control: no-cache` cho `/index.html` cùng các route SPA.
-  - `client_max_body_size 1m`, chặn regex `(%5c|\\\\|%00)` (`400`), chuyển tiếp header (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` chống trùng lặp, và đầy đủ header OWASP (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` `'self'`).
+  - `client_max_body_size 1m`, chặn regex `(%5c|\\\\|%00)` (`400`), chuyển tiếp header (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` chống trùng lặp, và đầy đủ header OWASP (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, `Content-Security-Policy` `'self'`).
 
 ---
 
@@ -180,6 +181,7 @@ curl -i http://localhost:8000/api/v1/ai/health
 curl -i http://localhost:3000/api/v1/ai/health
 curl -i http://localhost:3000/api/v1/topology/buildings
 curl -s http://localhost:3000/api/v1/counters
+curl -sSI http://localhost:3000/ | grep -i permissions-policy
 ```
 
 Kết quả kỳ vọng:
@@ -188,6 +190,7 @@ Kết quả kỳ vọng:
 - Cả ba lệnh `id` xác nhận `uid != 0` (không chạy bằng quyền root).
 - `/api/v1/ai/health` (trên cả `8000` và `3000`) trả về `status: "UP"`, `db: "UP"`, `backend: "UP"`.
 - `/api/v1/topology/buildings` qua `localhost:3000` trả về `ETag`, `gzip` (khi gửi `Accept-Encoding: gzip`) và các header bảo mật OWASP của Nginx.
+- `http://localhost:3000/` trả về `Permissions-Policy: camera=(self), microphone=(), geolocation=()`.
 - `/api/v1/counters` trả về đầy đủ 5 quầy (`D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`).
 
 ---
@@ -210,7 +213,7 @@ Mở `http://localhost:3000` (tự động chuyển hướng tới `/login`, nơ
 2. **Header Tối giản & Sân khấu Kép `'3d'` / `'2d'`**: Giới thiệu **Dropdown chọn ngôn ngữ** (`VI`/`EN`/`JA`), **Công tắc icon Sáng/Tối** (`role="switch"`) và **Menu Tài khoản/Tiện ích** hợp nhất (`HealthBadge` chỉ nổi trên thanh Header khi hệ thống `down`). Trình diễn `Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, 4 tòa nhà kích hoạt (`D9`, `TC`, `D4`, `TQB` với **17 phòng**) và 10 tòa nhà ngữ cảnh (`C1`–`B1`), chuyển đổi trực tiếp giữa **3D Campus** và **2D Blueprint**.
 3. **Xử lý Tòa nhà Ngữ cảnh**: Nhấn vào `C7` hoặc `C1` để hiển thị thẻ thông tin kiến trúc đã bản địa hóa và bấm nút **chuyển nhanh 1 chạm** tới `D9` (xác nhận `searchQuery` được đặt lại sạch sẽ).
 4. **Đa ngôn ngữ, Giao diện Sáng/Tối & Chú giải 4 Kênh `FB No.7`**: Đổi trực tiếp `vi` -> `en` -> `ja` từ Dropdown ngôn ngữ, chuyển Sáng <-> Tối bằng Công tắc icon, rồi mở **Chú giải 4 kênh** và **Hướng dẫn 3 bước** trong Menu Tài khoản/Tiện ích.
-5. **Mặt cắt Tòa nhà & Mặt bằng Phòng 2D/3D**: Đi sâu vào `/map/D9/D9-401` hoặc `/map/TQB/TQB-501`, lọc theo `onlyAvailable` và `minFreePorts >= 2`, bấm **Check-In**, mở form báo cáo thu gọn trong `DeskInspectorDrawer`, rồi bấm 1 chạm **"Rời chỗ"**.
+5. **Mặt cắt Tòa nhà, Quầy Pin Tương tác & Mặt bằng Phòng 2D/3D**: Đi sâu vào `/map/D9/D9-401` hoặc `/map/TQB/TQB-501` (hoặc nhấn trực tiếp thẻ/mô hình quầy mượn pin ở màn hình Cấp 2 `BuildingBlueprint2D` / `BuildingCutaway3D` để nhảy sang `/lending` với quầy đó được chọn sẵn), lọc theo `onlyAvailable` và `minFreePorts >= 2`, bấm **Check-In**, mở form báo cáo thu gọn trong `DeskInspectorDrawer`, rồi bấm 1 chạm **"Rời chỗ"**.
 
 ### Phần B — Luồng Sinh viên: Giữ chỗ nhanh 100W & Gợi ý Quầy lân cận (`/lending`)
 
@@ -220,7 +223,7 @@ Mở `http://localhost:3000` (tự động chuyển hướng tới `/login`, nơ
 ### Phần C — Quầy trực Nhân viên (`/staff/terminal`) & Vòng đời Mượn pin 2 giờ
 
 1. Đăng nhập bằng bất kỳ nhân viên quầy nào (`staff_d9`..`staff_tqb4`) -> vào `/staff` với 1 bộ chọn quầy duy nhất.
-2. Nhập/quét `pickupCode` hoặc MSSV để hoàn tất **Xuất kho (Checkout)** trong `< 10 giây`, quay lại phiên sinh viên kiểm tra **đếm ngược 2 giờ (`120 phút`)** và **nhắc nhở trước 10 phút**, bấm **`+30 phút`**, rồi thực hiện **Đổi pin (Swap)** và **Hoàn trả (Return)** tại `/staff/terminal`.
+2. Mở **Quét mã QR** (`QrScannerModal` hỗ trợ camera `getUserMedia`, tải ảnh lên `"Tải ảnh lên để quét"` và máy quét HID) hoặc nhập `powerlink://hold/<pickupCode>/<studentCode>` / MSSV 8 chữ số (gồm khách lẻ như `20235776`) để hoàn tất **Xuất kho (Checkout)** trong `< 10 giây`, quay lại phiên sinh viên kiểm tra **đếm ngược 2 giờ (`120 phút`)** và **nhắc nhở trước 10 phút**, bấm **`+30 phút`**, rồi quét QR/MSSV ở khung Trả/Đổi pin (hỗ trợ tra cứu chéo quầy) để thực hiện **Đổi pin (Swap)** và **Hoàn trả (Return)** sạch sẽ.
 
 ### Phần D — Bảng điều khiển Quản trị (`/admin/*`) & Bảo vệ Phân quyền RBAC
 
@@ -230,10 +233,14 @@ Mở `http://localhost:3000` (tự động chuyển hướng tới `/login`, nơ
 
 ### Bộ Kiểm thử E2E Hộp đen (`39` Tệp, `288` Ca kiểm thử) — `76` Ca pytest `ai-service` (`5` Tệp)
 
+> **Chính sách Vĩnh viễn Chống Spam API AI Miễn phí**: TUYỆT ĐỐI KHÔNG gửi yêu cầu spam thử nghiệm tới các API key LLM thật (`GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, `ORCAROUTER_API_KEY*` hoặc 9Router) từ kiểm thử đơn vị, kiểm thử tích hợp, E2E, kiểm thử chịu tải hay script `/browser` tự động. Toàn bộ kiểm thử AI tự động phải chạy qua mock/fake (`e2e npm run test:mock`, `ai-service pytest` dùng client giả lập/fixture DB) và phải loại trừ `/api/v1/ai/chat` khỏi mọi kịch bản load test trên stack thật (tối đa `1` câu hỏi smoke thủ công mỗi vòng và chỉ khi có yêu cầu đổi nhà cung cấp AI).
+
 ```bash
-cd e2e
-npm run typecheck && npm run lint && npm run test:mock
-# Chế độ stack Docker thực tế tại http://localhost:3000 & http://localhost:8080:
+# Kiểm thử AI & E2E ngoại tuyến / dùng mock (không gọi LLM thật):
+cd ai-service && ruff check . && mypy app && pytest -q
+cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
+
+# Chế độ stack Docker thực tế không spam AI tại http://localhost:3000 & http://localhost:8080:
 # npm test
 ```
 
@@ -284,6 +291,85 @@ npm run typecheck && npm run lint && npm run test:mock
   ```
 
   Tự động kiểm tra `.sha256`, tạm dừng `backend`, chạy `pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction`, rồi khởi động lại `backend`.
+
+### 6.4 Cổng CI Docker Cục bộ & Hook Pre-Push (`compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, `.githooks/pre-push`)
+
+1. **Ngăn xếp CI Cô lập (`compose.ci.yaml`, `name: hust-power-ci`)**: Chạy toàn bộ bộ kiểm thử xác minh trong các container ghim phiên bản (`ci-node` `node:26.13.1-alpine3.24` với volume `node_modules` ẩn danh tách riêng cho cả 5 workspace JS, `ci-python` `python:3.12.16-slim-bookworm`, `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine` gắn `/var/run/docker.sock` và `hust_power_ci_m2_cache`, cùng `ci-docs` `node:26.13.1-alpine3.24`) mà không làm ảnh hưởng tới stack `hust-power` hay `hust_power_pgdata` cục bộ.
+2. **Chạy CI Docker Cục bộ Bằng Một Lệnh**:
+
+   ```bash
+   # Linux / macOS / Git Bash:
+   ./scripts/ci/run-ci-docker.sh
+   ```
+
+   ```powershell
+   # Windows PowerShell:
+   ./scripts/ci/run-ci-docker.ps1
+   ```
+
+   Thực thi tuần tự theo cơ chế fail-fast: kiểm tra tương đồng `.gemini` == `.claude` (`18/18` SHA-256) và quét lộ bí mật/tệp cấm trên git -> `packages` + `frontend` (`tsc`, `eslint --max-warnings=0`, `svgo:check`, `test`, `build`) -> `e2e` (`typecheck`, `lint`, `test:mock`) -> `ai-service` (`ruff check .`, `mypy app`, `pytest -q`) -> `backend` (`mvn -B clean verify` cùng Testcontainers `postgres:18.7-alpine3.24`) -> kiểm lỗi tài liệu (`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`) -> build thử image production (`docker compose -f compose.yaml -f compose.prod.yaml build`) -> dọn dẹp `hust-power-ci`.
+3. **Không Gọi LLM Thật**: Cả `compose.ci.yaml`, `scripts/ci/run-ci-docker.*` lẫn `.githooks/pre-push` đều không truyền `GROQ_API_KEY*`, `OPENROUTER_API_KEY*` hay `ORCAROUTER_API_KEY*`; toàn bộ kiểm thử AI và E2E chạy hoàn toàn qua mock/fake (`npm run test:mock`, `pytest` giả lập).
+4. **Hook Pre-Push Quản lý Phiên bản**: Kích hoạt một lần cho mỗi bản clone để `git push` luôn kiểm tra bí mật, đối chiếu `.gemini`/`.claude` và chạy CI Docker cục bộ trước khi đẩy mã:
+
+   ```bash
+   git config core.hooksPath .githooks
+   ```
+
+### 6.5 Quy trình GitHub Actions CI & CD (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
+
+1. **Pipeline CI (`.github/workflows/ci.yml`, `CI`)**: Kích hoạt trên `pull_request` (`main`), `push` (`main`) và `workflow_dispatch` với quyền tối thiểu `contents: read` trên `ubuntu-24.04`. Chạy `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + cache `~/.m2`), `hygiene-and-docs` (kiểm tra tương đồng, quét bí mật, `markdownlint-cli2`, `cspell`) và `docker-build` (`compose.yaml` + `compose.prod.yaml`) bằng image ghim cố định và tuyệt đối không dùng LLM thật.
+2. **Pipeline CD (`.github/workflows/cd.yml`, `CD`)**: Kích hoạt qua `workflow_run` (`workflows: ["CI"]`, `types: [completed]`) hoặc `workflow_dispatch` (nhập `sha` khi khôi phục thủ công). Thiết kế này tách biệt hoàn toàn job `CI` của PR khỏi thông tin SSH production và chỉ triển khai khi `event == 'push'`, `head_branch == 'main'`, `conclusion == 'success'` và `head_repository.full_name == github.repository`, checkout chính xác `head_sha` 40 ký tự đã qua kiểm định.
+3. **Bí mật Repo Mã hóa & Tuần tự hóa Concurrency**: Các thông số (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_SSH_KNOWN_HOSTS`) được lưu dưới dạng encrypted repository secrets (không khai báo `environment:` để cộng tác viên quyền ghi không gặp lỗi `403` từ `PUT /environments/production`). Quá trình deploy được khóa tuần tự qua `concurrency: group: deploy-production` (`cancel-in-progress: false`) và kết nối với `StrictHostKeyChecking=yes` (`~/.ssh/deploy_key` quyền `0600` luôn được xóa trong `if: always()`).
+
+```mermaid
+flowchart LR
+  Trigger["PR / Push lên main / Thủ công"] --> CI["Workflow CI trên ubuntu-24.04"]
+  subgraph CIGates["Các Cổng CI Trong Container - Không Gọi LLM Thật"]
+    Node["node-packages-frontend - node:26.13.1"]
+    E2E["e2e-mock - test:mock"]
+    AI["ai-service - ruff + mypy + pytest"]
+    BE["backend - mvn clean verify + Testcontainers"]
+    Docs["hygiene-and-docs - parity + secrets + md + cspell"]
+    Build["docker-build - compose + compose.prod"]
+  end
+  CI --> CIGates
+  CIGates -->|"push main + success"| Gate["Cổng workflow_run + Kiểm tra SHA"]
+  Gate --> CD["Workflow CD - concurrency: deploy-production"]
+  Secrets["Repo Secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_SSH_KNOWN_HOSTS"] --> CD
+  CD -->|"SSH StrictHostKeyChecking=yes"| VPS["VPS /opt/hust-power deploy.sh --sha SHA"]
+```
+
+### 6.6 Khởi tạo VPS, Tự động Gia hạn TLS, Deploy/Rollback Tự động & Chính sách Flyway Forward-Only
+
+1. **Khởi tạo VPS Lũy đẳng (`scripts/deploy/vps-setup.sh`)**: Cấu hình Ubuntu 24.04 (`x86_64`) với `unattended-upgrades`, UFW (`default deny incoming`, mở `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `/swapfile` dung lượng `4G` (`vm.swappiness=10`), Docker Engine + Compose v2 chính thức (xoay vòng log `json-file` `10m x 5`), tài khoản non-root `deploy` thuộc nhóm `docker`, mã nguồn HTTPS chỉ đọc tại `/opt/hust-power`, các thư mục `/etc/hust-power/certs/`, `/var/www/certbot` và tệp `/opt/hust-power/.env` quyền `chmod 600`.
+2. **Chứng chỉ Let's Encrypt & Hook Gia hạn**: Xác minh bản ghi DNS `A` (`hustpower.id.vn`, `www.hustpower.id.vn`) trỏ đúng IPv4 của máy chủ, cấp chứng chỉ qua `certbot certonly` (`--webroot -w /var/www/certbot` hoặc `--standalone`), sao chép bản thực (dereference symlink) `fullchain.pem` (`0644`) và `privkey.pem` (`deploy:deploy` `0640`) vào `/etc/hust-power/certs/`, đồng thời cài đặt `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` rồi `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) chạy tự động qua `certbot.timer`.
+3. **Triển khai Nguyên tử, Kiểm tra Smoke, Dọn dẹp Image & Rollback Tự động (`scripts/deploy/deploy.sh`)**: Dùng `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` và `cd "${DEPLOY_DIR}"` (an toàn khi truyền qua `ssh ... bash -s`) dưới khóa độc quyền `flock` (`/var/lock/hust-power-deploy.lock`). Kiểm tra trước `.env` và tệp TLS, lưu `PREV_SHA`, gắn nhãn `:rollback` theo từng dịch vụ, chạy `./scripts/backup-db.sh` nếu `db` đang hoạt động, chuyển sang `TARGET_SHA`, build và khởi chạy `compose.yaml` + `compose.prod.yaml --wait`, kiểm tra 5 container `healthy` cùng smoke test HTTPS (`301` HTTP->HTTPS, header OWASP, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; hỗ trợ `--simulate-failure`), dọn image dư thừa nhưng giữ nguyên `:rollback` khi XANH, hoặc tự động khôi phục `PREV_SHA` + tag `:rollback` (`up -d --no-build --wait`), kiểm tra lại sức khỏe hệ thống và thoát mã khác `0` khi ĐỎ.
+4. **Chính sách Flyway Forward-Only khi Rollback**: Các migration Flyway (`V1`, `V2`, `V3`, `V5`) tuyệt đối chỉ tiến (forward-only) và không bao giờ hạ cấp ngược. Rollback ứng dụng thông thường giữ nguyên trạng thái CSDL tương thích tiến; chỉ khi một bản phát hành sau tạo thay đổi cấu trúc phá vỡ tương thích ngược, quản trị viên mới khôi phục bản sao lưu trước deploy rồi mới chạy lại mã nguồn cũ:
+
+   ```bash
+   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --yes
+   ```
+
+```mermaid
+flowchart TB
+  Start["deploy.sh --sha TARGET_SHA"] --> Lock["Chiếm khóa flock + cd /opt/hust-power"]
+  Lock --> Preflight["Kiểm tra bí mật .env, chứng chỉ TLS, TARGET_SHA"]
+  Preflight --> Tag["Lưu PREV_SHA + gắn tag :rollback cho image"]
+  Tag --> DbUp{"Container db đang chạy?"}
+  DbUp -->|"Có"| Backup["Chạy ./scripts/backup-db.sh"]
+  DbUp -->|"Không - deploy lần đầu"| BuildUp
+  Backup --> BuildUp["git checkout TARGET_SHA + compose build + up -d --wait"]
+  BuildUp --> Smoke["Kiểm tra 5 container healthy + smoke HTTPS"]
+  Smoke --> Green{"Mọi kiểm tra XANH?"}
+  Green -->|"Có"| Prune["Dọn image treo & cũ - giữ nguyên :rollback"]
+  Prune --> Done(["Hoàn tất Deploy - exit 0"])
+  Green -->|"Không"| HasPrev{"Có PREV_SHA / :rollback?"}
+  HasPrev -->|"Không - lỗi lần đầu"| FailInit(["In chẩn đoán - exit 1"])
+  HasPrev -->|"Có"| Rollback["Checkout PREV_SHA + gắn lại :rollback sang :latest + up -d --no-build --wait"]
+  Rollback --> SchemaNote["Lưu ý: Flyway forward-only - chỉ dùng restore-db.sh khi DDL phá vỡ tương thích"]
+  SchemaNote --> VerifyRB["Kiểm tra lại health + smoke HTTPS"]
+  VerifyRB --> FailRB(["Rollback Đạt - exit 1 để báo ĐỎ CD"])
+```
 
 ---
 

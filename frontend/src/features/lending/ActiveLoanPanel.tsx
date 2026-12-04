@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import type { LoanResponse } from '../../api/types';
@@ -22,7 +23,7 @@ export interface ActiveLoanPanelProps {
 const RING_RADIUS = 38;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-export function ActiveLoanPanel({
+export const ActiveLoanPanel = memo(function ActiveLoanPanel({
   activeLoan,
   history,
   tickNowMs,
@@ -217,4 +218,4 @@ export function ActiveLoanPanel({
       </div>
     </section>
   );
-}
+});

@@ -555,7 +555,7 @@ export function getLendingStatus(
 export async function getStaffLoans(
   params: {
     readonly counterId?: number;
-    readonly status?: LoanStatus;
+    readonly status?: LoanStatus | readonly LoanStatus[];
     readonly studentCode?: string;
   } = {},
   client: ApiClient = apiClient,

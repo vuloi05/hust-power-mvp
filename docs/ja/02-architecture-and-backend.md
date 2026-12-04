@@ -53,7 +53,7 @@ flowchart TB
 | コンポーネント | `[EXISTS]` Round 1–2 基盤 | `[EXISTS]` Round 3–5 & デプロイ前統合実装（`M1` + `F2`–`F8` + `R5` + `Flyway 2フォルダ`） |
 | --- | --- | --- |
 | `backend/pom.xml` | `spring-boot-starter-parent:4.2.0`、Java `25`、`flyway-database-postgresql:12.11.0`、`validation`、`security`、`cache` + `caffeine:3.3.1`、`bucket4j_jdk17-*:8.23.0`、`springdoc-openapi:3.2.1`、`testcontainers-postgresql:2.0.5`、`-Xlint:all,-processing -Werror`、Checkstyle `14.5.0`、SpotBugs `4.10.5`、PMD `7.30.0`。 | 新規外部依存追加なし（RFC 7519 JWT、Google RS256 JWKS、および SMTP/TLS メール送信はすべて JDK `Mac`/`Signature`/`Socket`/`SSLSocketFactory`・Spring `RestClient`・Jackson 3 を使用）。すべてのコンパイラおよび静的解析ゲートで `0 errors, 0 warnings` を維持（メインJava `167` ファイル + テストJava `36` ファイル）。 |
-| `backend/src/...` | `vn.edu.hust.powerlink` 配下の機能スライス：`config/`・`security/`・`common/`・`topology/`・`outlet/`・`lending/`・`scheduler/`。 | `admin/`、`AppUserEntity`/`AppUserRepository`、`AuthController`、`BearerAuthFilter`、`StaffBootstrapInitializer`、`StudentIdentityResolver`、`BuildingArchitecturalCueRegistry`、`ProblemLocalization`、`TokenService`、`RefreshTokenService`、`GoogleOAuthService`、`AuthService`、`SecurityConfig` CORS、`PowerlinkSecurityProperties`、`application-prod.yml`、`mail/`（`PowerlinkMailProperties`・`MailMessage`・`MailDeliveryException`・`MailSender`・`JdkSmtpMailSender`・`PasswordResetMailService`）、`PasswordResetTokenEntity`/`Repository`、`PasswordResetService`、`PasswordResetController`（`/forgot-password`・`/reset-password`）、`PasswordResetInvalidException`、`BucketGroup.PASSWORD_RESET` を追加。デプロイ前整理としてマイグレーションを2フォルダ偶数/奇数方式 `db/migration/schema/V1__init_schema.sql`（奇数DDL）および `db/migration/seed/V2__seed_initial_data.sql`（偶数DML）へ統合済み。 |
+| `backend/src/...` | `vn.edu.hust.powerlink` 配下の機能スライス：`config/`・`security/`・`common/`・`topology/`・`outlet/`・`lending/`・`scheduler/`。 | `admin/`、`AppUserEntity`/`AppUserRepository`、`AuthController`、`BearerAuthFilter`、`StaffBootstrapInitializer`、`StudentIdentityResolver`、`BuildingArchitecturalCueRegistry`、`ProblemLocalization`、`TokenService`、`RefreshTokenService`、`GoogleOAuthService`、`AuthService`、`SecurityConfig` CORS、`PowerlinkSecurityProperties`、`application-prod.yml`、`mail/`（`PowerlinkMailProperties`・`MailMessage`・`MailDeliveryException`・`MailSender`・`JdkSmtpMailSender`・`PasswordResetMailService`）、`PasswordResetTokenEntity`/`Repository`、`PasswordResetService`、`PasswordResetController`（`/forgot-password`・`/reset-password`）、`PasswordResetInvalidException`、`BucketGroup.PASSWORD_RESET`、`LendingService.normalizeCheckoutLookup`（`HOLD_URI`・`LEGACY_HOLD_URI`・`PICKUP_CODE` 予約専用ガード・`STUDENT_CODE` ウォークイン）+ `LendingRepository.findStudentCodeByQrOrPickup`、および `SecurityHeaders` の `Permissions-Policy: camera=(self)` を追加。デプロイ前整理としてマイグレーションを2フォルダ偶数/奇数方式 `db/migration/schema/V1__init_schema.sql`（奇数DDL）および `db/migration/seed/V2__seed_initial_data.sql`（偶数DML）へ統合済み。 |
 
 ### クリーンコードとレイヤリング規約（`[TARGET]`）
 
@@ -107,7 +107,7 @@ spring:
 - **2フォルダ偶数/奇数分割**:
   - `db/migration/schema/`（奇数バージョン `V1, V3, V5...`、DDL専用）：`schema/V1__init_schema.sql` に全 `20` テーブル・`CHECK` 制約・外部キー・明示的 `27` インデックス（部分/一意/`INCLUDE` カバリング）・`ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE` を統合定義し、`schema/V3__hardening_constraints.sql` で部分一意インデックス `ux_power_loans_active_battery`（計 `28` インデックス）および `5` つの時系列 `CHECK` 制約（`chk_class_shifts_time_order`・`chk_desk_sessions_time_order`・`chk_power_holds_time_order`・`chk_power_loans_time_order`・`chk_user_refresh_tokens_time_order`）を追加します。
   - `db/migration/seed/`（偶数バージョン `V2, V4, V6...`、DML専用）：`seed/V2__seed_initial_data.sql` に `14` 棟（対応棟 `4` + 周辺 `10`）、`5` `class_shifts`、`17` `rooms`、`287` `desks`（全 `CENTER_NO_OUTLET` に `extension_cord_recommended = TRUE` を付与）、`288` `outlet_ports`、`1` `desk_session`、`5` `lending_counters`（`TQB-T4 = 0/10`）、`46` `battery_units`（`AVAILABLE` 数を保つため `-07` `CHARGING` を使用）、`1` `staff_users` + `13` `app_users`（`!BOOTSTRAP_PENDING!`）、`3` `power_holds`、`4` `power_loans`、`4` `desk_reports`、`ai_config(id=1, guest_chat_enabled=FALSE)`、`rtk_stats(id=1)` を統合投入します。
-- **不変性ルール**: デプロイ前統合後、一度適用された `V<N>__*.sql` は決して編集・改名せず、今後のスキーマDDL追加は `schema/V5__*.sql`、今後のシード/データ投入は `seed/V4__*.sql` として追加します。
+- **不変性ルール**: デプロイ前統合後、一度適用された `V<N>__*.sql` は決して編集・改名せず、今後のスキーマDDL追加は `schema/V5__performance_indexes.sql`（`[TARGET]` Round 11 で `idx_outlet_ports_desk_cover`・`idx_power_loans_active_counter_checkout`・`idx_power_holds_active_qr_lower` を追加）、今後のシード/データ投入は `seed/V4__*.sql` として追加します。
 
 ### 3.2 過剰貸出ゼロの並行制御パターン（TOCTOU排除）
 
@@ -143,7 +143,8 @@ spring:
 ### 3.3 部分インデックスおよびカバリング（`INCLUDE`）インデックス
 
 - **部分インデックス（Partial Indexes）**: ホットなアクティブ行のみを対象にインデックスを構築し（`WHERE status IN ('HELD', 'ACTIVE')`、`WHERE status = 'HELD'`、`WHERE status = 'ACTIVE'`）、さらに学生1名（`student_code`）あたり有効な仮予約・貸出・座席セッションをそれぞれ最大 `1` 件に制限する部分一意インデックスを設けます。
-- **カバリングインデックス（`INCLUDE`）**: 講義室・座席・カウンター参照の頻出射影列を `INCLUDE` 句に含め、PostgreSQL 18.7 の **Index-Only Scan** で高速に応答します（`M2` で `EXPLAIN (ANALYZE, BUFFERS)` により検証）。
+- **カバリングインデックス（`INCLUDE`）**: 講義室・座席・カウンター・コンセント参照の頻出射影列を `INCLUDE` 句に含め（`schema/V1` + `[TARGET]` `schema/V5__performance_indexes.sql` の `idx_outlet_ports_desk_cover`・`idx_power_loans_active_counter_checkout`・`idx_power_holds_active_qr_lower`）、PostgreSQL 18.7 の **Index-Only Scan** で高速に応答します（`EXPLAIN (ANALYZE, BUFFERS)` により検証）。
+- **Round 11 SQL & スイーパー効率化（`[TARGET]`）**: `TopologyQueryRepository`・`DeskMutationRepository` で集計前に `buildingId` 述語をプッシュダウンし、`AdminRepository.OVERVIEW_SQL` の16個のスカラサブクエリを `FILTER (WHERE ...)` CTE へ統合、`DeskAutoResetSweeper` を座席単位 `ROW_NUMBER()` 上限付きバッチSQL化し、`ai-service/app/services/usage_service.py` の集計クエリを集約します。
 
 ---
 
@@ -170,7 +171,7 @@ spring:
   - `POST /api/v1/auth/forgot-password` & `POST /api/v1/auth/reset-password`（`PasswordResetController`・`PasswordResetService`・`PasswordResetMailService`・`JdkSmtpMailSender`）：`forgot-password` は外部SMTPソケットを開く*前*に短い `REQUIRES_NEW` トランザクションで8文字・有効期限 `15` 分のSHA-256コードを発行し（SMTP送信失敗時は別の `REQUIRES_NEW` で即座に失効し `503 MAIL_DELIVERY_FAILED` を返却）、アカウント列挙防止の一律 `200 OK` を返します（`prod` 有効時は `sandbox` / `sandboxPreviewCode` を厳禁）。`reset-password` は `REQUIRES_NEW` 内で定数時間比較 `MessageDigest.isEqual` を実行し（誤入力で `attempts` を加算し `5` 回でロック）、`newPassword` の前後空白を保持したまま `BCrypt` 更新・`must_set_password` 解除・`GOOGLE -> LOCAL_AND_GOOGLE` 昇格・`token_version` 加算・`user_refresh_tokens` およびメモリキャッシュの全トークン失効を行います。
   - `POST /api/v1/auth/refresh` はリフレッシュトークンをアトミックに回転させ、リプレイ検知時に `family_id` 全体を失効させます。
   - `POST /api/v1/auth/logout` はリフレッシュファミリーを失効させ、`app_users.token_version` をインクリメントし、Caffeineで `jti` を無効化して `HUST_POWER_SESSION` と `HUST_POWER_REFRESH` の双方を削除します（`204 No Content`）。
-  - `GET /api/v1/auth/me` および `BearerAuthFilter` は `appUserRepository.findAccountByUsername(...)` によりライブDBの `enabled`・`role`・`token_version` を検証します。
+  - `GET /api/v1/auth/me` および `BearerAuthFilter` は `appUserRepository.findAccountByUsername(...)` によりライブDBの `enabled`・`role`・`token_version` を検証します（`[TARGET]` Round 11 では `prod` または `!demoSeedAuthEnabled` 時の `student_session` をDB照会前に遮断し、削除済み `app_users` のJWTを即時拒否します）。
   - `StaffBootstrapInitializer` は `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true` 時に `HUST_POWER_STUDENT_PASSWORD` から待機中（`!BOOTSTRAP_PENDING!`）の学生パスワードを投入し、`HUST_POWER_STAFF_PASSWORD` / `HUST_POWER_ADMIN_PASSWORD` でスタッフおよび `admin_hust` を更新します（`prod` で `admin_hust` が `!BOOTSTRAP_PENDING!` のままの場合は fail-fast で起動拒否、`HUST_POWER_DEMO_SEED_AUTH_ENABLED=false` 時は未設定の待機アカウントを無効化）。`matchesUsableHash(...)` は `!BOOTSTRAP_PENDING!` を `BCryptPasswordEncoder` の警告なしでクリーンに拒否（`401`）します。
 - **学生向けエンドポイント**（`/api/v1/student/desks/**`・`/api/v1/student/holds/**`・`/api/v1/student/loans/**`・`/api/v1/student/active-desk`・`/api/v1/student/lending-status`、および互換エイリアス `/api/v1/desks/**`・`/api/v1/holds/**`・`/api/v1/loans/**`・`/api/v1/students/**`）:
   `hasAnyRole("STUDENT", "ADMIN")` を必須とします（未認証は `401`、`ROLE_STAFF` は `403`）。`StudentIdentityResolver` がIDORスコープ検証（不一致時 `403 FORBIDDEN_STUDENT_SCOPE`）を実施します。
@@ -189,7 +190,7 @@ spring:
 
 - すべてのリクエストDTOおよび学生ヘッダ／クエリパラメータに `jakarta.validation`（`@Valid`、`@NotBlank`、`@Pattern`、`@Min`、`@Max`）を適用します。不正な `X-Student-Code` ヘッダ、必須項目の欠落、範囲外の `extendMinutes`（`30 | 60` 以外）、範囲外の `portCount` などの制約違反またはバインディング失敗時は、すべて **HTTP `400 Bad Request`**（`application/problem+json`、`code: "VALIDATION_ERROR"`、および任意で `violations` 配列）を返します。
 - エラー応答はスタックトレース・SQLState・内部パスを一切露出せず、不変の機械可読 `code` フィールドを持つ `application/problem+json`（`ProblemDetail`）で統一します。
-- Spring Securityは `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy`、および `Content-Security-Policy` を送出します。
+- Spring Securityは `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy: camera=(self), microphone=(), geolocation=()`、および `Content-Security-Policy` を送出します（`[TARGET]` として `SecurityHeaders.java`・`frontend/nginx.security-headers.conf`・`ai-service/app/main.py` 間で `worker-src 'self'`・`base-uri 'self'`・`form-action 'self'`・`frame-ancestors 'none'`・`object-src 'none'` と `/api/v1/ai/chat`・`/api/v1/ai/actions/*` の `Cache-Control: no-store` を統一し、カメラ＋Web Worker QRスキャナが同一オリジン上で安全に動作するよう構成；`infra/nginx/vps-tls.conf` は `default_server` で不正な `Host` を遮断）。
 
 ### 5.4 バックエンド リクエスト・セキュリティ・レート制限・キャッシュ処理パイプライン
 

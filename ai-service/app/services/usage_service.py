@@ -1,5 +1,6 @@
 """AI usage telemetry logging and analytics queries (ai_usage_logs)."""
 
+import asyncio
 import logging
 from typing import Any, Literal
 
@@ -107,97 +108,114 @@ async def get_usage_analytics(range_key: UsageRange = "24h") -> dict[str, Any]:
         interval_sql = "24 hours"
         trunc_unit = "hour"
 
-    async with get_db_dict_cursor() as cur:
-        await cur.execute(
-            """
-            SELECT
-                COUNT(*)::int AS total_requests,
-                COUNT(*) FILTER (WHERE status = 'SUCCESS')::int AS success_count,
-                COUNT(*) FILTER (WHERE status = 'FAILOVER')::int AS failover_count,
-                COUNT(*) FILTER (WHERE status = 'RATE_LIMITED')::int AS rate_limited_count,
-                COUNT(*) FILTER (WHERE status = 'ERROR')::int AS error_count,
-                COALESCE(SUM(prompt_tokens), 0)::bigint AS total_prompt_tokens,
-                COALESCE(SUM(completion_tokens), 0)::bigint AS total_completion_tokens,
-                COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
-                COALESCE(SUM(rtk_chars_saved), 0)::bigint AS total_rtk_chars_saved,
-                COALESCE(ROUND(AVG(latency_ms)), 0)::int AS avg_latency_ms
-            FROM ai_usage_logs
-            WHERE created_at >= NOW() - %s::interval
-            """,
-            (interval_sql,),
-        )
-        summary_row = await cur.fetchone() or {}
+    async def _fetch_summary() -> dict[str, Any]:
+        async with get_db_dict_cursor() as cur:
+            await cur.execute(
+                """
+                SELECT
+                    COUNT(*)::int AS total_requests,
+                    COUNT(*) FILTER (WHERE status = 'SUCCESS')::int AS success_count,
+                    COUNT(*) FILTER (WHERE status = 'FAILOVER')::int AS failover_count,
+                    COUNT(*) FILTER (WHERE status = 'RATE_LIMITED')::int AS rate_limited_count,
+                    COUNT(*) FILTER (WHERE status = 'ERROR')::int AS error_count,
+                    COALESCE(SUM(prompt_tokens), 0)::bigint AS total_prompt_tokens,
+                    COALESCE(SUM(completion_tokens), 0)::bigint AS total_completion_tokens,
+                    COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
+                    COALESCE(SUM(rtk_chars_saved), 0)::bigint AS total_rtk_chars_saved,
+                    COALESCE(ROUND(AVG(latency_ms)), 0)::int AS avg_latency_ms
+                FROM ai_usage_logs
+                WHERE created_at >= NOW() - %s::interval
+                """,
+                (interval_sql,),
+            )
+            return await cur.fetchone() or {}
 
-        await cur.execute(
-            """
-            SELECT
-                date_trunc(%s, created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AS bucket_local,
-                COUNT(*)::int AS requests,
-                COALESCE(SUM(prompt_tokens), 0)::bigint AS prompt_tokens,
-                COALESCE(SUM(completion_tokens), 0)::bigint AS completion_tokens,
-                COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
-                COALESCE(SUM(rtk_chars_saved), 0)::bigint AS rtk_chars_saved,
-                COUNT(*) FILTER (WHERE status IN ('ERROR', 'RATE_LIMITED'))::int AS error_count
-            FROM ai_usage_logs
-            WHERE created_at >= NOW() - %s::interval
-            GROUP BY 1
-            ORDER BY 1 ASC
-            """,
-            (trunc_unit, interval_sql),
-        )
-        ts_rows = await cur.fetchall()
+    async def _fetch_time_series() -> list[dict[str, Any]]:
+        async with get_db_dict_cursor() as cur:
+            await cur.execute(
+                """
+                SELECT
+                    date_trunc(%s, created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AS bucket_local,
+                    COUNT(*)::int AS requests,
+                    COALESCE(SUM(prompt_tokens), 0)::bigint AS prompt_tokens,
+                    COALESCE(SUM(completion_tokens), 0)::bigint AS completion_tokens,
+                    COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
+                    COALESCE(SUM(rtk_chars_saved), 0)::bigint AS rtk_chars_saved,
+                    COUNT(*) FILTER (WHERE status IN ('ERROR', 'RATE_LIMITED'))::int AS error_count
+                FROM ai_usage_logs
+                WHERE created_at >= NOW() - %s::interval
+                GROUP BY 1
+                ORDER BY 1 ASC
+                """,
+                (trunc_unit, interval_sql),
+            )
+            return await cur.fetchall()
 
-        await cur.execute(
-            """
-            SELECT
-                provider,
-                model,
-                COUNT(*)::int AS requests,
-                COUNT(*) FILTER (WHERE status = 'SUCCESS')::int AS success_count,
-                COUNT(*) FILTER (WHERE status = 'FAILOVER')::int AS failover_count,
-                COUNT(*) FILTER (WHERE status IN ('ERROR', 'RATE_LIMITED'))::int AS error_count,
-                COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
-                COALESCE(ROUND(AVG(latency_ms)), 0)::int AS avg_latency_ms
-            FROM ai_usage_logs
-            WHERE created_at >= NOW() - %s::interval
-            GROUP BY provider, model
-            ORDER BY total_tokens DESC, requests DESC
-            """,
-            (interval_sql,),
-        )
-        pm_rows = await cur.fetchall()
+    async def _fetch_by_provider_model() -> list[dict[str, Any]]:
+        async with get_db_dict_cursor() as cur:
+            await cur.execute(
+                """
+                SELECT
+                    provider,
+                    model,
+                    COUNT(*)::int AS requests,
+                    COUNT(*) FILTER (WHERE status = 'SUCCESS')::int AS success_count,
+                    COUNT(*) FILTER (WHERE status = 'FAILOVER')::int AS failover_count,
+                    COUNT(*) FILTER (WHERE status IN ('ERROR', 'RATE_LIMITED'))::int AS error_count,
+                    COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
+                    COALESCE(ROUND(AVG(latency_ms)), 0)::int AS avg_latency_ms
+                FROM ai_usage_logs
+                WHERE created_at >= NOW() - %s::interval
+                GROUP BY provider, model
+                ORDER BY total_tokens DESC, requests DESC
+                """,
+                (interval_sql,),
+            )
+            return await cur.fetchall()
 
-        await cur.execute(
-            """
-            SELECT
-                user_role,
-                COUNT(*)::int AS requests,
-                COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
-                COUNT(*) FILTER (WHERE status = 'RATE_LIMITED')::int AS rate_limited_count
-            FROM ai_usage_logs
-            WHERE created_at >= NOW() - %s::interval
-            GROUP BY user_role
-            ORDER BY requests DESC
-            """,
-            (interval_sql,),
-        )
-        role_rows = await cur.fetchall()
+    async def _fetch_by_role() -> list[dict[str, Any]]:
+        async with get_db_dict_cursor() as cur:
+            await cur.execute(
+                """
+                SELECT
+                    user_role,
+                    COUNT(*)::int AS requests,
+                    COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens,
+                    COUNT(*) FILTER (WHERE status = 'RATE_LIMITED')::int AS rate_limited_count
+                FROM ai_usage_logs
+                WHERE created_at >= NOW() - %s::interval
+                GROUP BY user_role
+                ORDER BY requests DESC
+                """,
+                (interval_sql,),
+            )
+            return await cur.fetchall()
 
-        await cur.execute(
-            """
-            SELECT
-                id, username, user_role, provider, model, key_slot,
-                prompt_tokens, completion_tokens, total_tokens,
-                rtk_chars_saved, latency_ms, tool_calls_count,
-                status, error_code, failover_used, language, created_at
-            FROM ai_usage_logs
-            WHERE created_at >= NOW() - %s::interval
-            ORDER BY created_at DESC, id DESC
-            LIMIT 30
-            """,
-            (interval_sql,),
-        )
-        recent_rows = await cur.fetchall()
+    async def _fetch_recent_logs() -> list[dict[str, Any]]:
+        async with get_db_dict_cursor() as cur:
+            await cur.execute(
+                """
+                SELECT
+                    id, username, user_role, provider, model, key_slot,
+                    prompt_tokens, completion_tokens, total_tokens,
+                    rtk_chars_saved, latency_ms, tool_calls_count,
+                    status, error_code, failover_used, language, created_at
+                FROM ai_usage_logs
+                WHERE created_at >= NOW() - %s::interval
+                ORDER BY created_at DESC, id DESC
+                LIMIT 30
+                """,
+                (interval_sql,),
+            )
+            return await cur.fetchall()
+
+    summary_row, ts_rows, pm_rows, role_rows, recent_rows = await asyncio.gather(
+        _fetch_summary(),
+        _fetch_time_series(),
+        _fetch_by_provider_model(),
+        _fetch_by_role(),
+        _fetch_recent_logs(),
+    )
 
     return {
         "range": range_key,

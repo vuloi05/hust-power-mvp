@@ -2,6 +2,7 @@ package vn.edu.hust.powerlink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -39,6 +40,7 @@ class LendingLifecycleIT {
 
     private static final String STUDENT_A = "20280001";
     private static final String STUDENT_B = "20280002";
+    private static final String UNSEEDED_MSSV = "20235776";
 
     @Autowired
     private RestTestClient restTestClient;
@@ -60,8 +62,10 @@ class LendingLifecycleIT {
 
     @AfterEach
     void restoreBaselineState() {
-        jdbcTemplate.update("DELETE FROM power_loans WHERE student_code LIKE '2028%'");
-        jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '2028%'");
+        jdbcTemplate.update("DELETE FROM power_loans WHERE student_code LIKE '2028%' OR student_code = ?",
+                UNSEEDED_MSSV);
+        jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '2028%' OR student_code = ?",
+                UNSEEDED_MSSV);
         jdbcTemplate.update("DELETE FROM battery_units WHERE serial_code LIKE '%-R%'");
 
         restoreCounter("D9-T1", 6, 10, 5, 8);
@@ -570,6 +574,164 @@ class LendingLifecycleIT {
                 d9Id
         );
         assertThat(restockedUnits).isEqualTo(2);
+    }
+
+    @Test
+    void qrNormalizationSupportsWalkInCanonicalLegacyCrossCounterLookupAndRejectsUnmatchedPickup() {
+        JsonNode allCounters = jsonMapper.readTree(
+                restTestClient.get().uri("/api/v1/counters")
+                        .exchange()
+                        .expectStatus().isOk()
+                        .expectBody()
+                        .returnResult()
+                        .getResponseBody()
+        );
+        long d9Id = findCounter(allCounters, "D9-T1").get("id").asLong();
+        long tcId = findCounter(allCounters, "TC-T1").get("id").asLong();
+        String staffToken = issueStaffToken();
+
+        // 1. Unmatched pickup code PL-9999 is rejected cleanly and NEVER creates a walk-in loan.
+        restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCodeOrQr", "pl-9999", "counterId", d9Id, "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        Integer bogusLoans = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM power_loans WHERE UPPER(student_code) = 'PL-9999'",
+                Integer.class
+        );
+        assertThat(bogusLoans).isZero();
+
+        // 2. Unseeded 8-digit MSSV 20235776 walk-in checkout -> 201 + cross-counter GET /staff/loans lookup.
+        byte[] walkInBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCodeOrQr", UNSEEDED_MSSV, "counterId", d9Id, "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .jsonPath("$.studentCode").isEqualTo(UNSEEDED_MSSV)
+                .jsonPath("$.counterCode").isEqualTo("D9-T1")
+                .jsonPath("$.status").isEqualTo("ACTIVE")
+                .returnResult()
+                .getResponseBody();
+        long walkInLoanId = jsonMapper.readTree(walkInBytes).get("loanId").asLong();
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans?studentCode=" + UNSEEDED_MSSV + "&status=ACTIVE,OVERDUE")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(1)
+                .jsonPath("$[0].loanId").isEqualTo(walkInLoanId)
+                .jsonPath("$[0].counterCode").isEqualTo("D9-T1");
+
+        restTestClient.post().uri("/api/v1/staff/loans/" + walkInLoanId + "/return")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", tcId, "conditionNote", "Cross-counter return"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("RETURNED");
+
+        // 3. Canonical powerlink://hold/<pickupCode>/<studentCode> checkout (mixed case + trailing slash) -> 201.
+        String studentTokenA = issueStudentToken(STUDENT_A);
+        byte[] holdCanonBytes = restTestClient.post().uri("/api/v1/holds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .header("X-Student-Code", STUDENT_A)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", d9Id, "studentCode", STUDENT_A, "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        JsonNode holdCanon = jsonMapper.readTree(holdCanonBytes);
+        String canonPickup = holdCanon.get("pickupCode").asString();
+
+        // Embedded studentCode mismatch in Hold URI is rejected with 409 INVALID_STATE_TRANSITION.
+        restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "studentCodeOrQr", "powerlink://hold/" + canonPickup + "/" + STUDENT_B,
+                        "counterId", d9Id
+                ))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("INVALID_STATE_TRANSITION");
+
+        byte[] canonLoanBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "studentCodeOrQr",
+                        "POWERLINK://HOLD/" + canonPickup.toLowerCase(Locale.ROOT) + "/" + STUDENT_A + "/",
+                        "counterId", d9Id
+                ))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .jsonPath("$.studentCode").isEqualTo(STUDENT_A)
+                .jsonPath("$.status").isEqualTo("ACTIVE")
+                .returnResult()
+                .getResponseBody();
+        long canonLoanId = jsonMapper.readTree(canonLoanBytes).get("loanId").asLong();
+
+        restTestClient.post().uri("/api/v1/staff/loans/" + canonLoanId + "/return")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", d9Id))
+                .exchange()
+                .expectStatus().isOk();
+
+        // 4. Legacy POWERLINK:HOLD:<holdId>:<pickupCode> checkout without explicit holdId -> 201.
+        String studentTokenB = issueStudentToken(STUDENT_B);
+        byte[] holdLegacyBytes = restTestClient.post().uri("/api/v1/holds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .header("X-Student-Code", STUDENT_B)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", tcId, "studentCode", STUDENT_B, "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        JsonNode holdLegacy = jsonMapper.readTree(holdLegacyBytes);
+        long legacyHoldId = holdLegacy.get("holdId").asLong();
+        String legacyPickup = holdLegacy.get("pickupCode").asString();
+
+        byte[] legacyLoanBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "studentCodeOrQr",
+                        "powerlink:hold:" + legacyHoldId + ":" + legacyPickup.toLowerCase(Locale.ROOT),
+                        "counterId", tcId
+                ))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .jsonPath("$.studentCode").isEqualTo(STUDENT_B)
+                .jsonPath("$.counterCode").isEqualTo("TC-T1")
+                .jsonPath("$.status").isEqualTo("ACTIVE")
+                .returnResult()
+                .getResponseBody();
+        long legacyLoanId = jsonMapper.readTree(legacyLoanBytes).get("loanId").asLong();
+
+        restTestClient.post().uri("/api/v1/staff/loans/" + legacyLoanId + "/return")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", tcId))
+                .exchange()
+                .expectStatus().isOk();
     }
 
     private String postOutOfStockHoldAndReadDetail(long counterId, String lang) {

@@ -3,9 +3,16 @@ import { ApiError, isJsonContentType, parseApiError } from './problemDetail';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
+export type QueryValue =
+  | string
+  | number
+  | boolean
+  | readonly string[]
+  | undefined;
+
 export interface ApiRequestOptions {
   readonly method?: HttpMethod;
-  readonly query?: Record<string, string | number | boolean | undefined>;
+  readonly query?: Record<string, QueryValue>;
   readonly body?: unknown;
   readonly studentCode?: string | null;
   readonly studentToken?: string;
@@ -54,7 +61,7 @@ export function isAbortError(error: unknown): boolean {
 function buildUrl(
   basePath: string,
   path: string,
-  query?: Record<string, string | number | boolean | undefined>,
+  query?: Record<string, QueryValue>,
 ): string {
   const normalizedBase = basePath.endsWith('/') ? basePath.slice(0, -1) : basePath;
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
@@ -65,7 +72,20 @@ function buildUrl(
 
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined && value !== '') {
+    if (value === undefined) {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      const joined = value
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+        .join(',');
+      if (joined.length > 0) {
+        search.set(key, joined);
+      }
+      continue;
+    }
+    if (value !== '') {
       search.set(key, String(value));
     }
   }

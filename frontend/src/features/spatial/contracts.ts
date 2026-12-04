@@ -101,6 +101,7 @@ export interface SpatialStageProps {
   readonly activeUserDeskId: number | null;
   readonly onSelectRoom: (roomCode: string) => void;
   readonly onSelectDesk: (deskId: number) => void;
+  readonly onSelectCounter?: (counterId: number) => void;
   readonly onBackToCampus: () => void;
   readonly onBackToBuilding: () => void;
   readonly onJumpToNearestActive: (targetBuildingCode: string) => void;

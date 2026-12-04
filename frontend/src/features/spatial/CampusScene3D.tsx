@@ -1,5 +1,5 @@
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { SpatialThemePalette } from './campusTheme';
 import type { CampusBuildingItem } from './contracts';
@@ -22,7 +22,10 @@ export interface CampusScene3DProps {
   readonly onSelectBuilding: (buildingCode: string) => void;
   readonly palette: SpatialThemePalette;
   readonly reducedMotion: boolean;
+  readonly onInvalidate?: () => void;
 }
+
+const CampusInvalidateContext = createContext<(() => void) | undefined>(undefined);
 
 const PLAZA_TOP_Y = 0.015;
 const BUILDING_BASE_Y = 0.05;
@@ -87,6 +90,7 @@ function StreetSignPlate({
   readonly palette: SpatialThemePalette;
 }) {
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const invalidate = useContext(CampusInvalidateContext);
   const bgStyle = palette.bgSurface.getStyle();
   const fgStyle = palette.textPrimary.getStyle();
   const borderStyle = palette.borderControl.getStyle();
@@ -102,12 +106,13 @@ function StreetSignPlate({
     }
     mat.map = tex;
     mat.needsUpdate = true;
+    invalidate?.();
     return () => {
       mat.map = null;
       mat.needsUpdate = true;
       tex.dispose();
     };
-  }, [bgStyle, borderStyle, fgStyle, text]);
+  }, [bgStyle, borderStyle, fgStyle, invalidate, text]);
 
   return (
     <mesh position={position} rotation={[-Math.PI / 2, 0, rotationY]}>
@@ -133,6 +138,7 @@ function BuildingBadgePlate({
   readonly borderColor: THREE.Color;
 }) {
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const invalidate = useContext(CampusInvalidateContext);
   const bgStyle = bgColor.getStyle();
   const fgStyle = fgColor.getStyle();
   const borderStyle = borderColor.getStyle();
@@ -148,12 +154,13 @@ function BuildingBadgePlate({
     }
     mat.map = tex;
     mat.needsUpdate = true;
+    invalidate?.();
     return () => {
       mat.map = null;
       mat.needsUpdate = true;
       tex.dispose();
     };
-  }, [bgStyle, borderStyle, fgStyle, subtitle, title]);
+  }, [bgStyle, borderStyle, fgStyle, invalidate, subtitle, title]);
 
   return (
     <mesh position={position} rotation={[-0.36, 0, 0]}>
@@ -171,6 +178,7 @@ function StreetNetwork({
   readonly palette: SpatialThemePalette;
 }) {
   const dashMeshRef = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
   const curbColor = useMemo(
     () => (palette.isDark ? rgbColor(72, 86, 108) : rgbColor(186, 189, 194)),
     [palette.isDark],
@@ -230,7 +238,8 @@ function StreetNetwork({
       mesh.setMatrixAt(index, dummy.matrix);
     });
     mesh.instanceMatrix.needsUpdate = true;
-  }, [dashTransforms]);
+    invalidate?.();
+  }, [dashTransforms, invalidate]);
 
   return (
     <group>
@@ -290,6 +299,7 @@ function CampusTreesInstanced({
 }) {
   const trunkRef = useRef<THREE.InstancedMesh>(null);
   const canopyRef = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
 
   const trunkGeo = useMemo(() => new THREE.CylinderGeometry(0.18, 0.26, 1.6, 7), []);
   const canopyGeo = useMemo(() => new THREE.DodecahedronGeometry(1.15, 1), []);
@@ -345,7 +355,8 @@ function CampusTreesInstanced({
     });
     trunkMesh.instanceMatrix.needsUpdate = true;
     canopyMesh.instanceMatrix.needsUpdate = true;
-  }, []);
+    invalidate?.();
+  }, [invalidate]);
 
   return (
     <group>
@@ -371,6 +382,7 @@ function ParabolGateMesh({
   readonly palette: SpatialThemePalette;
 }) {
   const tubeMeshRef = useRef<THREE.Mesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
 
   useEffect(() => {
     const mesh = tubeMeshRef.current;
@@ -388,10 +400,11 @@ function ParabolGateMesh({
     if (prevGeom && typeof prevGeom.dispose === 'function') {
       prevGeom.dispose();
     }
+    invalidate?.();
     return () => {
       geom.dispose();
     };
-  }, []);
+  }, [invalidate]);
 
   return (
     <group position={[gate.position[0], 0, gate.position[1]]} rotation={[0, gate.rotationY, 0]}>
@@ -617,6 +630,7 @@ function EShapedTowerBody({
   readonly glassTex: THREE.CanvasTexture | null;
 }) {
   const towerMeshRef = useRef<THREE.Mesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
 
   useEffect(() => {
     const mesh = towerMeshRef.current;
@@ -655,11 +669,12 @@ function EShapedTowerBody({
     if (prevGeometry && typeof prevGeometry.dispose === 'function') {
       prevGeometry.dispose();
     }
+    invalidate?.();
 
     return () => {
       extruded.dispose();
     };
-  }, [d, h, w]);
+  }, [d, h, invalidate, w]);
 
   return (
     <group>
@@ -982,6 +997,7 @@ export function CampusScene3D({
   onSelectBuilding,
   palette,
   reducedMotion,
+  onInvalidate,
 }: CampusScene3DProps) {
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
@@ -994,6 +1010,19 @@ export function CampusScene3D({
     };
   }, [textures]);
 
+  useEffect(() => {
+    if (reducedMotion || !onInvalidate || typeof window === 'undefined') {
+      return undefined;
+    }
+    // Drive Ho Tien pond & active building beacons at ~24fps on demand without continuous 60fps idle rendering.
+    const timer = window.setInterval(() => {
+      onInvalidate();
+    }, 42);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [onInvalidate, reducedMotion]);
+
   const lawnColor = useMemo(
     () => (palette.isDark ? rgbColor(24, 42, 33) : rgbColor(204, 222, 192)),
     [palette.isDark],
@@ -1004,7 +1033,8 @@ export function CampusScene3D({
   );
 
   return (
-    <group>
+    <CampusInvalidateContext.Provider value={onInvalidate}>
+      <group>
       {/* Realistic HUST Campus Lawn Ground (No gridHelper) */}
       <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[148, 148]} />
@@ -1064,5 +1094,6 @@ export function CampusScene3D({
         />
       ))}
     </group>
+    </CampusInvalidateContext.Provider>
   );
 }

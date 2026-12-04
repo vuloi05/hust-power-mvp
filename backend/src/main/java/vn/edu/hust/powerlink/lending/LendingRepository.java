@@ -20,6 +20,7 @@ public class LendingRepository {
     private static final String PARAM_UNIT_ID = "unitId";
     private static final String PARAM_STUDENT_CODE = "studentCode";
     private static final String PARAM_STATUS = "status";
+    private static final String PARAM_LOOKUP = "lookup";
     private static final String PARAM_CORD_DELTA = "cordDelta";
     private static final String PARAM_NOW = "now";
 
@@ -219,11 +220,11 @@ public class LendingRepository {
                 """
                 SELECT student_code
                 FROM power_holds
-                WHERE qr_payload = :lookup OR pickup_code = :lookup
+                WHERE LOWER(qr_payload) = LOWER(:lookup) OR pickup_code = UPPER(:lookup)
                 ORDER BY id DESC
                 LIMIT 1
                 """,
-                new MapSqlParameterSource("lookup", lookup),
+                new MapSqlParameterSource(PARAM_LOOKUP, lookup),
                 (rs, _) -> rs.getString(COL_STUDENT_CODE)
         ).stream().findFirst();
     }
@@ -345,28 +346,30 @@ public class LendingRepository {
     public Optional<HoldRow> lockActiveHoldByQrOrPickupOrStudent(String lookup) {
         String sql = SELECT_HOLD_COLUMNS + """
                 WHERE ph.status = 'HELD'
-                  AND (ph.qr_payload = :lookup OR ph.pickup_code = :lookup OR ph.student_code = :lookup)
+                  AND (LOWER(ph.qr_payload) = LOWER(:lookup)
+                       OR ph.pickup_code = UPPER(:lookup)
+                       OR ph.student_code = :lookup)
                 ORDER BY ph.id ASC
                 LIMIT 1
                 FOR UPDATE OF ph
                 """;
         return jdbcTemplate.query(
                 sql,
-                new MapSqlParameterSource("lookup", lookup),
+                new MapSqlParameterSource(PARAM_LOOKUP, lookup),
                 (rs, _) -> mapHoldRow(rs)
         ).stream().findFirst();
     }
 
     public Optional<HoldRow> lockLatestHoldByQrOrPickup(String lookup) {
         String sql = SELECT_HOLD_COLUMNS + """
-                WHERE ph.qr_payload = :lookup OR ph.pickup_code = :lookup
+                WHERE LOWER(ph.qr_payload) = LOWER(:lookup) OR ph.pickup_code = UPPER(:lookup)
                 ORDER BY ph.id DESC
                 LIMIT 1
                 FOR UPDATE OF ph
                 """;
         return jdbcTemplate.query(
                 sql,
-                new MapSqlParameterSource("lookup", lookup),
+                new MapSqlParameterSource(PARAM_LOOKUP, lookup),
                 (rs, _) -> mapHoldRow(rs)
         ).stream().findFirst();
     }

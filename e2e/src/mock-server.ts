@@ -50,6 +50,9 @@ import type {
 } from "./types.js";
 
 const STUDENT_CODE_REGEX = /^(20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$/;
+const HOLD_URI_REGEX = /^powerlink:\/\/hold\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/?$/i;
+const LEGACY_HOLD_URI_REGEX = /^POWERLINK:HOLD:(\d+):([A-Za-z0-9_-]+)$/i;
+const PICKUP_CODE_REGEX = /^PL-\d+$/i;
 const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{3,64}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RATE_LIMIT_CAPACITY = 60;
@@ -84,7 +87,7 @@ const OWASP_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "strict-origin-when-cross-origin",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
   "Content-Security-Policy":
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'",
 };
@@ -206,6 +209,86 @@ interface PasswordResetRecord {
   usedAtMs: number | null;
   attempts: number;
   maxAttempts: number;
+}
+
+type CheckoutLookupKind = "HOLD_URI" | "LEGACY_HOLD_URI" | "PICKUP_CODE" | "STUDENT_CODE" | "INVALID";
+
+interface NormalizedCheckoutLookup {
+  readonly kind: CheckoutLookupKind;
+  readonly raw: string;
+  readonly holdId?: number;
+  readonly pickupCode?: string;
+  readonly studentCode?: string;
+  readonly canonicalQrPayload?: string;
+}
+
+function normalizeCheckoutLookup(rawLookup: string): NormalizedCheckoutLookup {
+  const trimmed = rawLookup.trim();
+  if (trimmed.length === 0) {
+    return { kind: "INVALID", raw: "" };
+  }
+  const holdUriMatch = HOLD_URI_REGEX.exec(trimmed);
+  if (holdUriMatch) {
+    const pickupCode = (holdUriMatch[1] ?? "").toUpperCase();
+    const studentCode = holdUriMatch[2] ?? "";
+    if (!STUDENT_CODE_REGEX.test(studentCode)) {
+      return { kind: "INVALID", raw: trimmed };
+    }
+    return {
+      kind: "HOLD_URI",
+      raw: trimmed,
+      pickupCode,
+      studentCode,
+      canonicalQrPayload: `powerlink://hold/${pickupCode}/${studentCode}`,
+    };
+  }
+  const legacyMatch = LEGACY_HOLD_URI_REGEX.exec(trimmed);
+  if (legacyMatch) {
+    const parsedHoldId = Number.parseInt(legacyMatch[1] ?? "", 10);
+    if (!Number.isSafeInteger(parsedHoldId) || parsedHoldId <= 0) {
+      return { kind: "INVALID", raw: trimmed };
+    }
+    return {
+      kind: "LEGACY_HOLD_URI",
+      raw: trimmed,
+      holdId: parsedHoldId,
+      pickupCode: (legacyMatch[2] ?? "").toUpperCase(),
+    };
+  }
+  if (PICKUP_CODE_REGEX.test(trimmed)) {
+    return {
+      kind: "PICKUP_CODE",
+      raw: trimmed,
+      pickupCode: trimmed.toUpperCase(),
+    };
+  }
+  if (STUDENT_CODE_REGEX.test(trimmed)) {
+    return {
+      kind: "STUDENT_CODE",
+      raw: trimmed,
+      studentCode: trimmed,
+    };
+  }
+  return { kind: "INVALID", raw: trimmed };
+}
+
+function holdMatchesNormalizedLookup(hold: InternalHoldRecord, lookup: NormalizedCheckoutLookup): boolean {
+  switch (lookup.kind) {
+    case "HOLD_URI":
+      return (
+        lookup.studentCode === hold.studentCode &&
+        (lookup.pickupCode === hold.pickupCode.toUpperCase() ||
+          lookup.canonicalQrPayload?.toLowerCase() === hold.qrPayload.toLowerCase())
+      );
+    case "LEGACY_HOLD_URI":
+      return lookup.holdId === hold.holdId && lookup.pickupCode === hold.pickupCode.toUpperCase();
+    case "PICKUP_CODE":
+      return lookup.pickupCode === hold.pickupCode.toUpperCase();
+    case "STUDENT_CODE":
+      return lookup.studentCode === hold.studentCode;
+    default:
+      return false;
+  }
 }
 
 export interface MockServerInstance {
@@ -5592,13 +5675,19 @@ export async function createMockServer(options?: {
         });
         return;
       }
+      if (
+        isRecord(body) &&
+        rejectNullByteFields(req, res, [
+          ["studentCodeOrQr", body["studentCodeOrQr"]],
+          ["conditionNote", body["conditionNote"]],
+        ])
+      ) {
+        return;
+      }
       const studentCodeOrQr =
         isRecord(body) && typeof body["studentCodeOrQr"] === "string"
           ? body["studentCodeOrQr"].trim()
           : "";
-      if (isRecord(body) && rejectNullByteFields(req, res, [["conditionNote", body["conditionNote"]]])) {
-        return;
-      }
       const counterId = isRecord(body) && typeof body["counterId"] === "number" ? body["counterId"] : -1;
       const holdId = isRecord(body) && typeof body["holdId"] === "number" ? body["holdId"] : undefined;
       const needExtensionCord =
@@ -5616,6 +5705,22 @@ export async function createMockServer(options?: {
         });
         return;
       }
+      const normalizedLookup = normalizeCheckoutLookup(studentCodeOrQr);
+      if (normalizedLookup.kind === "INVALID") {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid studentCodeOrQr",
+          detail: "studentCodeOrQr must be a valid student code or active hold QR.",
+          violations: [
+            {
+              field: "studentCodeOrQr",
+              message: "must be valid student code or active hold QR",
+            },
+          ],
+        });
+        return;
+      }
       const counter = counters.find((c) => c.id === counterId);
       if (!counter) {
         sendProblem(req, res, {
@@ -5627,18 +5732,34 @@ export async function createMockServer(options?: {
         return;
       }
 
-      let resolvedStudent = studentCodeOrQr;
+      const effectiveHoldId =
+        holdId !== undefined
+          ? holdId
+          : normalizedLookup.kind === "LEGACY_HOLD_URI"
+            ? normalizedLookup.holdId
+            : undefined;
+
+      let resolvedStudent = normalizedLookup.studentCode ?? studentCodeOrQr;
       let hasExt = needExtensionCord;
       let linkedHold: InternalHoldRecord | undefined;
 
-      if (holdId !== undefined) {
-        linkedHold = holds.find((h) => h.holdId === holdId);
+      if (effectiveHoldId !== undefined) {
+        linkedHold = holds.find((h) => h.holdId === effectiveHoldId);
         if (!linkedHold) {
           sendProblem(req, res, {
             status: 404,
             code: "RESOURCE_NOT_FOUND",
             title: "Hold not found",
-            detail: `Hold ${holdId} does not exist.`,
+            detail: `Hold ${effectiveHoldId} does not exist.`,
+          });
+          return;
+        }
+        if (linkedHold.counterId !== counterId) {
+          sendProblem(req, res, {
+            status: 409,
+            code: "INVALID_STATE_TRANSITION",
+            title: "Hold belongs to a different counter",
+            detail: `Hold ${effectiveHoldId} belongs to counter ${linkedHold.counterCode}, not ${counter.code}.`,
           });
           return;
         }
@@ -5650,7 +5771,7 @@ export async function createMockServer(options?: {
             status: 409,
             code: "HOLD_EXPIRED",
             title: "Hold is no longer active",
-            detail: `Hold ${holdId} is ${linkedHold.status}.`,
+            detail: `Hold ${effectiveHoldId} is ${linkedHold.status}.`,
           });
           return;
         }
@@ -5659,42 +5780,43 @@ export async function createMockServer(options?: {
             status: 409,
             code: "INVALID_STATE_TRANSITION",
             title: "Hold cannot be checked out",
-            detail: `Hold ${holdId} has status ${linkedHold.status}.`,
+            detail: `Hold ${effectiveHoldId} has status ${linkedHold.status}.`,
           });
           return;
         }
-        if (linkedHold.counterId !== counterId) {
-          sendProblem(req, res, {
-            status: 409,
-            code: "INVALID_STATE_TRANSITION",
-            title: "Hold belongs to a different counter",
-            detail: `Hold ${holdId} belongs to counter ${linkedHold.counterCode}, not ${counter.code}.`,
-          });
-          return;
-        }
-        const matchesLookup =
-          studentCodeOrQr === linkedHold.studentCode ||
-          studentCodeOrQr === linkedHold.pickupCode ||
-          studentCodeOrQr === linkedHold.qrPayload;
-        if (!matchesLookup) {
+        if (!holdMatchesNormalizedLookup(linkedHold, normalizedLookup)) {
           sendProblem(req, res, {
             status: 409,
             code: "INVALID_STATE_TRANSITION",
             title: "Hold lookup mismatch",
-            detail: `Hold ${holdId} does not match provided studentCodeOrQr.`,
+            detail: `Hold ${effectiveHoldId} does not match provided studentCodeOrQr.`,
           });
           return;
         }
         resolvedStudent = linkedHold.studentCode;
         hasExt = linkedHold.needExtensionCord || needExtensionCord;
-      } else {
-        const activeHold = holds.find(
-          (h) =>
-            h.status === "HELD" &&
-            (h.qrPayload === studentCodeOrQr ||
-              h.pickupCode === studentCodeOrQr ||
-              h.studentCode === studentCodeOrQr),
-        );
+      } else if (normalizedLookup.kind === "STUDENT_CODE") {
+        const studentCode = normalizedLookup.studentCode ?? studentCodeOrQr;
+        const nowMs = Date.now();
+        for (const h of holds) {
+          if (h.studentCode === studentCode && h.status === "HELD" && Date.parse(h.expiresAt) <= nowMs) {
+            h.status = "EXPIRED";
+            const heldCounter = counters.find((c) => c.id === h.counterId);
+            if (heldCounter) {
+              heldCounter.availableBatteries = Math.min(
+                heldCounter.totalBatteries,
+                heldCounter.availableBatteries + 1,
+              );
+              if (h.needExtensionCord) {
+                heldCounter.availableExtensionCords = Math.min(
+                  heldCounter.totalExtensionCords,
+                  heldCounter.availableExtensionCords + 1,
+                );
+              }
+            }
+          }
+        }
+        const activeHold = holds.find((h) => h.status === "HELD" && h.studentCode === studentCode);
         if (activeHold) {
           if (activeHold.counterId !== counterId) {
             sendProblem(req, res, {
@@ -5716,12 +5838,73 @@ export async function createMockServer(options?: {
           }
           linkedHold = activeHold;
           resolvedStudent = activeHold.studentCode;
-          hasExt = activeHold.needExtensionCord;
+          hasExt = activeHold.needExtensionCord || needExtensionCord;
+        } else {
+          resolvedStudent = studentCode;
+        }
+      } else {
+        const matchHoldRecord = (h: InternalHoldRecord): boolean => {
+          if (normalizedLookup.kind === "HOLD_URI") {
+            return (
+              h.qrPayload.toLowerCase() === (normalizedLookup.canonicalQrPayload ?? "").toLowerCase() ||
+              h.pickupCode.toUpperCase() === normalizedLookup.pickupCode
+            );
+          }
+          return h.pickupCode.toUpperCase() === normalizedLookup.pickupCode;
+        };
+
+        const activeHold = holds.find((h) => h.status === "HELD" && matchHoldRecord(h));
+        if (activeHold) {
+          if (
+            normalizedLookup.kind === "HOLD_URI" &&
+            normalizedLookup.studentCode !== activeHold.studentCode
+          ) {
+            sendProblem(req, res, {
+              status: 409,
+              code: "INVALID_STATE_TRANSITION",
+              title: "Hold lookup mismatch",
+              detail: `Hold ${activeHold.holdId} does not match embedded studentCode.`,
+            });
+            return;
+          }
+          if (activeHold.counterId !== counterId) {
+            sendProblem(req, res, {
+              status: 409,
+              code: "INVALID_STATE_TRANSITION",
+              title: "Hold belongs to a different counter",
+              detail: `Hold ${activeHold.holdId} belongs to counter ${activeHold.counterCode}, not ${counter.code}.`,
+            });
+            return;
+          }
+          if (Date.now() >= Date.parse(activeHold.expiresAt)) {
+            sendProblem(req, res, {
+              status: 409,
+              code: "HOLD_EXPIRED",
+              title: "Hold is no longer active",
+              detail: `Hold ${activeHold.holdId} has expired.`,
+            });
+            return;
+          }
+          linkedHold = activeHold;
+          resolvedStudent = activeHold.studentCode;
+          hasExt = activeHold.needExtensionCord || needExtensionCord;
         } else {
           const historicalHold = holds
-            .filter((h) => h.qrPayload === studentCodeOrQr || h.pickupCode === studentCodeOrQr)
+            .filter(matchHoldRecord)
             .sort((a, b) => b.holdId - a.holdId)[0];
           if (historicalHold) {
+            if (
+              normalizedLookup.kind === "HOLD_URI" &&
+              normalizedLookup.studentCode !== historicalHold.studentCode
+            ) {
+              sendProblem(req, res, {
+                status: 409,
+                code: "INVALID_STATE_TRANSITION",
+                title: "Hold lookup mismatch",
+                detail: `Hold ${historicalHold.holdId} does not match embedded studentCode.`,
+              });
+              return;
+            }
             if (
               historicalHold.status === "EXPIRED" ||
               Date.now() >= Date.parse(historicalHold.expiresAt)
@@ -5742,21 +5925,19 @@ export async function createMockServer(options?: {
             });
             return;
           }
-          if (!STUDENT_CODE_REGEX.test(studentCodeOrQr)) {
-            sendProblem(req, res, {
-              status: 400,
-              code: "VALIDATION_ERROR",
-              title: "Invalid studentCodeOrQr",
-              detail: "studentCodeOrQr must be a valid student code or active hold QR.",
-              violations: [
-                {
-                  field: "studentCodeOrQr",
-                  message: "must be valid student code or active hold QR",
-                },
-              ],
-            });
-            return;
-          }
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid studentCodeOrQr",
+            detail: "studentCodeOrQr must be a valid student code or active hold QR.",
+            violations: [
+              {
+                field: "studentCodeOrQr",
+                message: "must be valid student code or active hold QR",
+              },
+            ],
+          });
+          return;
         }
       }
 

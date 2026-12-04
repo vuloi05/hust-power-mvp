@@ -625,7 +625,9 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
     fireEvent.click(sendBtn);
     expect(await screen.findByText('D9-306 has 4 free ports.')).toBeTruthy();
     expect(onStreamingChange).toHaveBeenCalledWith(true);
-    expect(onStreamingChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => {
+      expect(onStreamingChange).toHaveBeenLastCalledWith(false);
+    });
 
     // Pointerdown inside dialog or on [data-pl-ai-trigger] must NOT trigger onClose
     fireEvent.pointerDown(dialog);

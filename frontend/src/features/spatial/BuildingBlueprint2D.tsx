@@ -18,6 +18,7 @@ export interface BuildingBlueprint2DProps {
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
   readonly onSelectRoom: (roomCode: string) => void;
+  readonly onSelectCounter?: (counterId: number) => void;
   readonly ariaLabel: string;
 }
 
@@ -45,6 +46,7 @@ export function BuildingBlueprint2D({
   buildingRooms,
   buildingCounters,
   onSelectRoom,
+  onSelectCounter,
   ariaLabel,
 }: BuildingBlueprint2DProps) {
   const { language, t } = useI18n();
@@ -157,24 +159,46 @@ export function BuildingBlueprint2D({
                       </div>
 
                       <div className="pl-spatial-floor-items">
-                        {floorCounters.map((counter) => (
-                          <span key={counter.id} className="pl-spatial-counter-pill">
-                            <StatusMarker status="powerbank-ready" />
-                            <span>{counter.code}</span>
-                            <span>
-                              {extraCopy.level2.batteriesRatio(
+                        {floorCounters.map((counter) => {
+                          const counterContent = (
+                            <>
+                              <StatusMarker status="powerbank-ready" />
+                              <span>{counter.code}</span>
+                              <span>
+                                {extraCopy.level2.batteriesRatio(
+                                  counter.availableBatteries,
+                                  counter.totalBatteries,
+                                )}
+                              </span>
+                              <span className="pl-bp-counter-cords">
+                                {extraCopy.level2.cordsRatio(
+                                  counter.availableExtensionCords,
+                                  counter.totalExtensionCords,
+                                )}
+                              </span>
+                            </>
+                          );
+                          return onSelectCounter ? (
+                            <button
+                              key={counter.id}
+                              type="button"
+                              className="pl-spatial-counter-pill pl-spatial-counter-btn"
+                              aria-label={t.spatial.blueprint.counterJumpAria(
+                                counter.code,
                                 counter.availableBatteries,
                                 counter.totalBatteries,
                               )}
+                              data-counter-id={counter.id}
+                              onClick={() => onSelectCounter(counter.id)}
+                            >
+                              {counterContent}
+                            </button>
+                          ) : (
+                            <span key={counter.id} className="pl-spatial-counter-pill">
+                              {counterContent}
                             </span>
-                            <span className="pl-bp-counter-cords">
-                              {extraCopy.level2.cordsRatio(
-                                counter.availableExtensionCords,
-                                counter.totalExtensionCords,
-                              )}
-                            </span>
-                          </span>
-                        ))}
+                          );
+                        })}
 
                         {floorRooms.map((room) => {
                           const freePorts = room.freePorts ?? 0;

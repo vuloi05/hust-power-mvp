@@ -49,6 +49,8 @@ export interface CdpGeometryMetrics {
   aiTriggerVisible: boolean;
   aiTriggerOverlapNav: boolean;
   aiTriggerOverlapFooter: boolean;
+  desktopCompactControlsActive: boolean;
+  minAuthControlHeightPx: number | null;
 }
 
 interface CdpTargetEntry {
@@ -915,6 +917,24 @@ export async function runCdpRoutesAudit(
               : 0;
           }
 
+          const rootControlH = Number.parseFloat(
+            getComputedStyle(document.documentElement).getPropertyValue('--pl-control-h')
+          );
+          const desktopCompactControlsActive =
+            window.innerWidth >= 768 && Number.isFinite(rootControlH) && rootControlH > 0 && rootControlH < 44;
+
+          const authCtrlHeights = Array.from(
+            document.querySelectorAll('.pl-auth-shell button, .pl-auth-shell input, .pl-auth-form button, .pl-auth-form input'),
+          )
+            .filter((el) => {
+              const st = getComputedStyle(el);
+              return st.display !== 'none' && st.visibility !== 'hidden';
+            })
+            .map((el) => el.getBoundingClientRect().height)
+            .filter((h) => h > 0);
+          const minAuthControlHeightPx =
+            authCtrlHeights.length > 0 ? Math.round(Math.min(...authCtrlHeights) * 100) / 100 : null;
+
           const triggerEl = (${AI_TRIGGER_FINDER_JS})();
           const triggerRect = triggerEl ? triggerEl.getBoundingClientRect() : null;
           const aiTriggerVisible = Boolean(triggerRect && triggerRect.width > 0 && triggerRect.height > 0);
@@ -962,6 +982,8 @@ export async function runCdpRoutesAudit(
               aiTriggerVisible,
               aiTriggerOverlapNav,
               aiTriggerOverlapFooter,
+              desktopCompactControlsActive,
+              minAuthControlHeightPx,
             },
           };
         })()`);
@@ -1430,6 +1452,7 @@ export interface CdpRound7AuditOptions {
   baseUrl: string;
   timeoutMs?: number;
   aiReplyTimeoutMs?: number;
+  allowAiPromptDispatch?: boolean;
   studentCookie?: string;
   staffCookie?: string;
   adminCookie?: string;
@@ -1446,6 +1469,7 @@ export interface CdpRound7AuditReport {
   footerOverlapChecked: boolean;
   headerControlsChecked: boolean;
   webglFallbackChecked: boolean;
+  aiChatRoundTripChecked: boolean;
   popupBoundsDesktop: { width: number; height: number; innerHeight: number; right: number; bottom: number };
   popupHeaderHeightPx: number;
   popupMessagesRatio: number;
@@ -1645,6 +1669,7 @@ export async function runCdpRound7UiAudit(
   let footerOverlapChecked = false;
   let headerControlsChecked = false;
   let webglFallbackChecked = false;
+  let aiChatRoundTripChecked = false;
   let popupBoundsDesktop = { width: 0, height: 0, innerHeight: 0, right: 0, bottom: 0 };
   let popupHeaderHeightPx = 0;
   let popupMessagesRatio = 0;
@@ -1695,6 +1720,11 @@ export async function runCdpRound7UiAudit(
           if (shown.value.svgWidth < 44 || shown.value.svgHeight < 44) {
             throw new Error(
               `BrandIntroSplash logo SVG too small (${shown.value.svgWidth}x${shown.value.svgHeight}) @ ${vpKey}`,
+            );
+          }
+          if (vp.mobile && (shown.value.skipWidth < 44 || shown.value.skipHeight < 44)) {
+            throw new Error(
+              `BrandIntroSplash Skip button below 44x44px touch target on mobile (${shown.value.skipWidth}x${shown.value.skipHeight}) @ ${vpKey}`,
             );
           }
           if (!shown.value.mainSvgBeforeSkip) {
@@ -1798,9 +1828,13 @@ export async function runCdpRound7UiAudit(
         if (!shown.ok || !shown.value) {
           throw new Error("BrandIntroSplash did not appear for Skip button check");
         }
-        if (shown.value.skipWidth < 44 || shown.value.skipHeight < 44) {
+        const splashControlH = await session.evaluate<number>(
+          `Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pl-control-h')) || 44`,
+        );
+        const splashMinTarget = splashControlH < 44 ? 34 : 44;
+        if (shown.value.skipWidth < splashMinTarget || shown.value.skipHeight < splashMinTarget || shown.value.skipHeight > 48) {
           throw new Error(
-            `BrandIntroSplash Skip button below 44x44px touch target (${shown.value.skipWidth}x${shown.value.skipHeight})`,
+            `BrandIntroSplash Skip button out of bounds (${shown.value.skipWidth}x${shown.value.skipHeight}, min=${splashMinTarget})`,
           );
         }
         const skipStartMs = performance.now();
@@ -2389,32 +2423,50 @@ export async function runCdpRound7UiAudit(
           popupMessagesRatio = uxMetrics.messagesRatio;
           composerGrammarlyDisabled = uxMetrics.grammarlyDisabled;
 
-          // Send an AI prompt and verify SSE assistant reply body renders.
-          await dispatchInputText(session, ".pl-ai-drawer textarea", "Tim phong D9 con o cam");
-          await dispatchClickAtSelector(session, '.pl-ai-drawer .pl-ai-composer button[type="submit"]');
-          const replyReady = await waitForCondition<boolean>(
-            session,
-            `() => {
-              const msgs = document.querySelectorAll('.pl-ai-drawer .pl-ai-msg.is-assistant');
-              return Array.from(msgs).some((m) => {
-                const body = m.querySelector('.pl-ai-msg-body');
-                if (body) {
-                  return (body.textContent ?? '').trim().length > 0;
-                }
-                if (m.querySelector('.pl-ai-msg-meta, .pl-ai-msg-author')) {
-                  const clone = m.cloneNode(true);
-                  for (const meta of clone.querySelectorAll('.pl-ai-msg-meta, .pl-ai-msg-author')) {
-                    meta.remove();
+          // Permanent AI Free-Tier Anti-Spam Policy:
+          // Only dispatch a chat prompt when explicitly opted in for the mock server (allowAiPromptDispatch === true).
+          // In live mode, verify the drawer, suggestion chips, and composer submit button render cleanly without calling live LLMs.
+          if (options.allowAiPromptDispatch === true) {
+            await dispatchInputText(session, ".pl-ai-drawer textarea", "Tim phong D9 con o cam");
+            await dispatchClickAtSelector(session, '.pl-ai-drawer .pl-ai-composer button[type="submit"]');
+            const replyReady = await waitForCondition<boolean>(
+              session,
+              `() => {
+                const msgs = document.querySelectorAll('.pl-ai-drawer .pl-ai-msg.is-assistant');
+                return Array.from(msgs).some((m) => {
+                  const body = m.querySelector('.pl-ai-msg-body');
+                  if (body) {
+                    return (body.textContent ?? '').trim().length > 0;
                   }
-                  return (clone.textContent ?? '').trim().length > 0;
-                }
-                return (m.textContent ?? '').trim().length > 0;
-              });
-            }`,
-            aiReplyTimeoutMs,
-          );
-          if (!replyReady.ok) {
-            throw new Error("AI popup did not render assistant reply after sending message");
+                  if (m.querySelector('.pl-ai-msg-meta, .pl-ai-msg-author')) {
+                    const clone = m.cloneNode(true);
+                    for (const meta of clone.querySelectorAll('.pl-ai-msg-meta, .pl-ai-msg-author')) {
+                      meta.remove();
+                    }
+                    return (clone.textContent ?? '').trim().length > 0;
+                  }
+                  return (m.textContent ?? '').trim().length > 0;
+                });
+              }`,
+              aiReplyTimeoutMs,
+            );
+            if (!replyReady.ok) {
+              throw new Error("AI popup did not render assistant reply after sending message");
+            }
+            aiChatRoundTripChecked = true;
+          } else {
+            const composerReady = await session.evaluate<boolean>(`(() => {
+              const drawer = document.querySelector('.pl-ai-drawer');
+              const textarea = drawer ? drawer.querySelector('textarea.pl-ai-composer-input') : null;
+              const submit = drawer ? drawer.querySelector('.pl-ai-composer button[type="submit"]') : null;
+              if (!textarea || !submit) return false;
+              const tr = textarea.getBoundingClientRect();
+              const sr = submit.getBoundingClientRect();
+              return tr.width > 0 && tr.height > 0 && sr.width > 0 && sr.height > 0;
+            })()`);
+            if (!composerReady) {
+              throw new Error("AI popup composer textarea/submit not visible on /map @ 1280x720");
+            }
           }
 
           await dispatchEscapeKey(session);
@@ -2579,6 +2631,12 @@ export async function runCdpRound7UiAudit(
             }>(`(() => {
               const issues = [];
               const isMobile = window.innerWidth < 768;
+              const rootControlH = Number.parseFloat(
+                getComputedStyle(document.documentElement).getPropertyValue('--pl-control-h')
+              ) || 44;
+              const isCompactDesktop = !isMobile && rootControlH < 44;
+              const minBtnTarget = isMobile ? 44 : (isCompactDesktop ? 34 : 44);
+              const maxBtnHeight = isCompactDesktop ? 42 : 48;
 
               ${TEXT_METRICS_HELPERS_JS}
 
@@ -2588,8 +2646,8 @@ export async function runCdpRound7UiAudit(
                   issues.push(name + ': not visible');
                   return;
                 }
-                if (r.width < 44 || r.height < 44) {
-                  issues.push(name + ': touch target ' + r.width.toFixed(1) + 'x' + r.height.toFixed(1) + ' < 44x44');
+                if (r.width < minBtnTarget || r.height < minBtnTarget) {
+                  issues.push(name + ': target ' + r.width.toFixed(1) + 'x' + r.height.toFixed(1) + ' < ' + minBtnTarget + 'x' + minBtnTarget);
                 }
                 const svg = btn.querySelector('svg');
                 const sr = svg ? svg.getBoundingClientRect() : null;
@@ -2610,8 +2668,8 @@ export async function runCdpRound7UiAudit(
                   if (visibleText.length === 0) {
                     issues.push(name + ': expected Icon+Text on >=768px, text is hidden');
                   }
-                  if (r.height > 48) {
-                    issues.push(name + ': height ' + r.height.toFixed(1) + 'px > 48px');
+                  if (r.height > maxBtnHeight) {
+                    issues.push(name + ': height ' + r.height.toFixed(1) + 'px > ' + maxBtnHeight + 'px');
                   }
                   if (lineBands.length > 1) {
                     issues.push(name + ': wrapped onto ' + lineBands.length + ' lines');
@@ -2705,14 +2763,20 @@ export async function runCdpRound7UiAudit(
 
             const refreshCheck = await session.evaluate<{ ok: boolean; issue: string }>(`(() => {
               const isMobile = window.innerWidth < 768;
+              const rootControlH = Number.parseFloat(
+                getComputedStyle(document.documentElement).getPropertyValue('--pl-control-h')
+              ) || 44;
+              const isCompactDesktop = !isMobile && rootControlH < 44;
+              const minBtnTarget = isMobile ? 44 : (isCompactDesktop ? 34 : 44);
+              const maxBtnHeight = isCompactDesktop ? 42 : 48;
               ${TEXT_METRICS_HELPERS_JS}
               const btn = Array.from(document.querySelectorAll('#root button')).find((b) =>
                 /Làm mới|Refresh|更新/i.test((b.textContent ?? '') + ' ' + (b.getAttribute('aria-label') ?? '')),
               );
               if (!btn) return { ok: false, issue: 'missing /admin/ai refresh button' };
               const r = btn.getBoundingClientRect();
-              if (r.width < 44 || r.height < 44) {
-                return { ok: false, issue: 'refresh button < 44x44 (' + r.width + 'x' + r.height + ')' };
+              if (r.width < minBtnTarget || r.height < minBtnTarget) {
+                return { ok: false, issue: 'refresh button < ' + minBtnTarget + 'x' + minBtnTarget + ' (' + r.width + 'x' + r.height + ')' };
               }
               const svg = btn.querySelector('svg');
               if (!svg || svg.getBoundingClientRect().width < 12) {
@@ -2727,8 +2791,8 @@ export async function runCdpRound7UiAudit(
                   return { ok: false, issue: 'refresh button leaked text on mobile: ' + visibleText };
                 }
               } else {
-                if (visibleText.length === 0 || bands.length > 1 || r.height > 48) {
-                  return { ok: false, issue: 'refresh button desktop text/line check failed' };
+                if (visibleText.length === 0 || bands.length > 1 || r.height > maxBtnHeight) {
+                  return { ok: false, issue: 'refresh button desktop text/line/height check failed (' + r.height + 'px)' };
                 }
               }
               return { ok: true, issue: '' };
@@ -2755,6 +2819,7 @@ export async function runCdpRound7UiAudit(
       footerOverlapChecked,
       headerControlsChecked,
       webglFallbackChecked,
+      aiChatRoundTripChecked,
       popupBoundsDesktop,
       popupHeaderHeightPx,
       popupMessagesRatio,

@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+const tokensCss = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/styles/tokens.css'),
+  'utf8',
+);
 const workspaceCss = fs.readFileSync(
   path.resolve(process.cwd(), 'src/styles/workspace.css'),
   'utf8',
@@ -17,12 +21,22 @@ describe('M6 Responsive CSS Layout Contracts', () => {
     expect(spatialStageCss).not.toMatch(/--pl-surface\b/);
   });
 
-  it('Finding #1: enforces minimalist single-row header controls, dropdowns, and >=44px touch targets', () => {
+  it('Finding #1: enforces minimalist single-row header controls, dropdowns, desktop compact tokens, and >=44px touch targets on mobile/coarse', () => {
     const normalizedCss = workspaceCss.replace(/\r\n/g, '\n');
+    const normalizedTokens = tokensCss.replace(/\r\n/g, '\n');
 
-    expect(normalizedCss).toMatch(/\.pl-ws-lang-trigger,\s*\.pl-ws-account-trigger\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s);
-    expect(normalizedCss).toMatch(/\.pl-ws-theme-switch\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s);
-    expect(normalizedCss).toMatch(/\.pl-ws-dropdown-item\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s);
+    expect(normalizedTokens).toMatch(/@media \(pointer: fine\) and \(min-width: 768px\)\s*\{[^}]*--pl-control-h:\s*38px;[^}]*--pl-control-compact-h:\s*34px;/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-lang-trigger,\s*\.pl-ws-account-trigger\s*\{[^}]*min-height:\s*var\(--pl-control-h\);/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-theme-switch\s*\{[^}]*min-height:\s*var\(--pl-control-h\);/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-dropdown-item\s*\{[^}]*min-height:\s*var\(--pl-control-h\);/s);
+    expect(normalizedCss).toMatch(/\.pl-auth-shell\s*\{[^}]*--pl-control-h:\s*var\(--pl-touch-min\);[^}]*--pl-control-compact-h:\s*var\(--pl-touch-min\);/s);
+    expect(normalizedCss).toMatch(/@media \(pointer: coarse\),\s*\(max-width: 767px\)\s*\{[^}]*--pl-control-h:\s*var\(--pl-touch-min\);[^}]*--pl-control-compact-h:\s*var\(--pl-touch-min\);/s);
+    expect(normalizedCss).toMatch(/@media \(pointer: fine\) and \(min-width: 1024px\)\s*\{\s*\.pl-ws-shell \.pl-ws-header-inner\s*\{\s*min-height:\s*48px;\s*max-height:\s*52px;\s*\}\s*\}/s);
+    const fine768Idx = normalizedCss.indexOf('@media (pointer: fine) and (min-width: 768px)');
+    const fine1024Idx = normalizedCss.indexOf('@media (pointer: fine) and (min-width: 1024px)');
+    expect(fine768Idx).toBeGreaterThan(-1);
+    expect(fine1024Idx).toBeGreaterThan(fine768Idx);
+    expect(normalizedCss.slice(fine768Idx, fine1024Idx)).not.toContain('.pl-ws-header-inner');
 
     const tabletHeaderIdx = normalizedCss.indexOf('@media (min-width: 768px) and (max-width: 1023px)');
     expect(tabletHeaderIdx).toBeGreaterThan(-1);
@@ -108,12 +122,13 @@ describe('M6 Responsive CSS Layout Contracts', () => {
     expect(normalizedCss).toContain('grid-template-columns: 248px minmax(0, 1fr) 336px;');
   });
 
-  it('Finding #5: enforces min-width: var(--pl-touch-min) on .pl-spatial-building-chip', () => {
+  it('Finding #5: enforces compact control sizing on desktop and >=44px touch targets on coarse/mobile for .pl-spatial-building-chip', () => {
     const chipIdx = spatialStageCss.indexOf('.pl-spatial-building-chip {');
     expect(chipIdx).toBeGreaterThan(-1);
     const chipRule = spatialStageCss.slice(chipIdx, spatialStageCss.indexOf('}', chipIdx));
-    expect(chipRule).toContain('min-width: var(--pl-touch-min);');
-    expect(chipRule).toContain('min-height: var(--pl-touch-min);');
+    expect(chipRule).toContain('min-width: var(--pl-control-h);');
+    expect(chipRule).toContain('min-height: var(--pl-control-compact-h);');
+    expect(spatialStageCss).toMatch(/@media \(pointer: coarse\),\s*\(max-width: 767px\)\s*\{[^}]*\.pl-spatial-building-chip[^}]*min-height:\s*var\(--pl-touch-min\);/s);
   });
 
   it('M6 Iter2: keeps 2D blueprint grid stacked below 1120px and when drawer is open at 1120-1279px so desk tiles never overlap', () => {

@@ -148,12 +148,13 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 
 ## 3. Hardening & JVM Container Ergonomics (`[EXISTS]`)
 
-- **`[EXISTS]` Non-Root Runtime & SCRAM-SHA-256**: `db` runs `--auth-host=scram-sha-256 --auth-local=scram-sha-256`; `backend` executes as `appuser:appgroup`; `frontend` executes as `nginx`; `security_opt: no-new-privileges:true` and JSON log rotation (`10m x 5`) apply across services.
+- **`[EXISTS]` Non-Root Runtime & SCRAM-SHA-256**: `db` runs `--auth-host=scram-sha-256 --auth-local=scram-sha-256`; `backend` executes as `appuser:appgroup`; `frontend` executes as `nginx`; `security_opt: no-new-privileges:true` and JSON log rotation (`10m x 5`) apply across services (`[TARGET]` Round 11 adds `cap_drop: [ALL]` and `read_only: true` + bounded `tmpfs` mounts across `backend`, `ai-service`, `frontend`, and `tls-proxy` with `NET_BIND_SERVICE` / Nginx entrypoint caps preserved).
 - **`[EXISTS]` JVM Ergonomics**: `compose.yaml` and `backend/Dockerfile` configure `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"` without artificial CPU or memory throttling, alongside `spring.threads.virtual.enabled=true` and `hikari.minimum-idle: 16` (via `HIKARI_MINIMUM_IDLE=16` in `compose.yaml`; `application.yml` fallback is `4`).
-- **`[EXISTS]` Nginx Hardening (`frontend/nginx.conf`, `frontend/nginx.security-headers.conf`, `infra/nginx/vps-tls.conf`)**:
+- **`[EXISTS]` Nginx & Docker Build Context Hardening (`frontend/Dockerfile`, `.dockerignore`, `frontend/nginx.conf`, `frontend/nginx.security-headers.conf`, `infra/nginx/vps-tls.conf`)**:
+  - `frontend` builds from the repository root context (`context: .`, `dockerfile: frontend/Dockerfile`, scoped by root `.dockerignore` to `package.json`, `package-lock.json`, `packages/`, and `frontend/` while excluding `Server/`, `.env*`, `backend/`, `ai-service/`, `e2e/`, and `node_modules/`), building `@hust-power/qr-encoder` and `@hust-power/qr-decoder` prior to `tsc --noEmit`, `eslint --max-warnings=0`, and `vite build`. Under `--profile dev`, `frontend-dev` mounts root `package.json`, `package-lock.json`, `./packages`, and `./frontend` with isolated anonymous `node_modules` volumes and compiles workspace packages before launching Vite HMR.
   - `server_tokens off;`, `/tmp/*_temp` non-root buffer paths, and `gzip on` for JS, CSS, JSON, `application/problem+json`, and SVG.
   - `Cache-Control: public, max-age=31536000, immutable` on `/assets/*` and `Cache-Control: no-cache` on `/index.html` and SPA routes.
-  - `client_max_body_size 1m`, `(%5c|\\\\|%00)` request URI guard (`400`), reverse-proxy headers (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` deduplication, and OWASP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` `'self'`).
+  - `client_max_body_size 1m`, `(%5c|\\\\|%00)` request URI guard (`400`), reverse-proxy headers (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` deduplication, and OWASP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, `Content-Security-Policy` `'self'`).
 
 ---
 
@@ -180,6 +181,7 @@ curl -i http://localhost:8000/api/v1/ai/health
 curl -i http://localhost:3000/api/v1/ai/health
 curl -i http://localhost:3000/api/v1/topology/buildings
 curl -s http://localhost:3000/api/v1/counters
+curl -sSI http://localhost:3000/ | grep -i permissions-policy
 ```
 
 Expected confirmations:
@@ -188,6 +190,7 @@ Expected confirmations:
 - All three `id` commands confirm non-root `uid != 0`.
 - `/api/v1/ai/health` (both `8000` and `3000`) returns `status: "UP"`, `db: "UP"`, `backend: "UP"`.
 - `/api/v1/topology/buildings` via `localhost:3000` returns `ETag`, `gzip` (with `Accept-Encoding: gzip`), and Nginx OWASP security headers.
+- `http://localhost:3000/` returns `Permissions-Policy: camera=(self), microphone=(), geolocation=()`.
 - `/api/v1/counters` returns all 5 counters (`D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`).
 
 ---
@@ -210,7 +213,7 @@ Open `http://localhost:3000` (redirects to `/login`, where **no AI Assistant wid
 2. **Minimalist Header & Dual `'3d'` / `'2d'` Spatial Stage**: Showcase the compact **Language Dropdown** (`VI`/`EN`/`JA`), compact **Theme Icon Switch** (`role="switch"`), and consolidated **Account/Utility Menu** (`HealthBadge` only appears on the bar when `down`). Explore `Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, 4 active buildings (`D9`, `TC`, `D4`, `TQB` across **17 rooms**), and 10 contextual landmarks (`C1`–`B1`), toggling live between **3D Campus** and **2D Blueprint**.
 3. **Contextual Landmark Guard**: Click `C7` or `C1` to display its architectural context card and use the **1-tap jump** button to navigate directly to `D9` (confirming `searchQuery` resets cleanly).
 4. **Trilingual, Theme & `FB No.7` 4-Channel Legend**: Toggle live between `vi` -> `en` -> `ja` via Language Dropdown, switch Light <-> Dark via Theme Icon Switch, and open the **4-Channel Color-Blind Legend** + **3-Step Onboarding** from the Account/Utility Menu.
-5. **Building Cutaway & Room 2D/3D Blueprint**: Drill down into `/map/D9/D9-401` or `/map/TQB/TQB-501`, filter by `onlyAvailable` and `minFreePorts >= 2`, tap **Check-In**, open the collapsible report toggle inside `DeskInspectorDrawer`, and tap **"Rời chỗ" (Leave Desk)**.
+5. **Building Cutaway, Interactive Counters & Room 2D/3D Blueprint**: Drill down into `/map/D9/D9-401` or `/map/TQB/TQB-501` (or click a lending counter badge/mesh in Level-2 `BuildingBlueprint2D` / `BuildingCutaway3D` to jump directly to `/lending` with that counter selected), filter by `onlyAvailable` and `minFreePorts >= 2`, tap **Check-In**, open the collapsible report toggle inside `DeskInspectorDrawer`, and tap **"Rời chỗ" (Leave Desk)**.
 
 ### Part B — Student 100W Quick Hold & Nearest Counter Fallback (`/lending`)
 
@@ -220,7 +223,7 @@ Open `http://localhost:3000` (redirects to `/login`, where **no AI Assistant wid
 ### Part C — Counter Staff Terminal (`/staff/terminal`) & 2-Hour Loan Lifecycle
 
 1. Sign in as any counter staff (`staff_d9`..`staff_tqb4`) -> lands on `/staff` with a single counter selector.
-2. Enter/scan the student's `pickupCode` or MSSV to execute **Checkout** in `< 10 seconds`, switch back to the student session to verify the live **2-hour (`120m`) countdown** and **10-minute pre-expiry reminder**, tap **`+30m` Extend**, then execute **Swap** and **Return** in `/staff/terminal`.
+2. Open **Scan QR** (`QrScannerModal`, supporting live camera `getUserMedia`, image upload `"Upload QR image"`, and HID keyboard-wedge) or enter a student's `powerlink://hold/<pickupCode>/<studentCode>` / 8-digit MSSV (including walk-in checkout such as `20235776`) to execute **Checkout** in `< 10 seconds`, switch back to the student session to verify the live **2-hour (`120m`) countdown** and **10-minute pre-expiry reminder**, tap **`+30m` Extend**, then scan QR/MSSV in the Return/Swap section (cross-counter lookup supported) to execute **Swap** and **Return** cleanly.
 
 ### Part D — System Admin Console (`/admin/*`) & RBAC Route Guards
 
@@ -230,10 +233,14 @@ Open `http://localhost:3000` (redirects to `/login`, where **no AI Assistant wid
 
 ### Opaque-Box E2E Suite (`39` Files, `288` Tests) — `76` `ai-service` pytest Tests (`5` Files)
 
+> **Permanent AI Free-Tier Anti-Spam Policy**: NEVER spam-test live LLM provider API keys (`GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, `ORCAROUTER_API_KEY*`, or 9Router upstreams) from automated unit, integration, E2E, load/performance benchmarks, or scripted `/browser` UI audits. Run all automated AI verification against mocks/fakes (`e2e npm run test:mock`, `ai-service pytest` fake clients/DB fixtures) and strictly exclude `/api/v1/ai/chat` from load tests against a live stack (at most `1` manual smoke query per round is permitted, and only when an AI provider change is explicitly requested).
+
 ```bash
-cd e2e
-npm run typecheck && npm run lint && npm run test:mock
-# Live stack mode against http://localhost:3000 & http://localhost:8080:
+# Offline / mock-first AI & E2E verification (zero live LLM requests):
+cd ai-service && ruff check . && mypy app && pytest -q
+cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
+
+# Non-AI live stack mode against http://localhost:3000 & http://localhost:8080 (excludes live LLM spam):
 # npm test
 ```
 
@@ -284,6 +291,85 @@ npm run typecheck && npm run lint && npm run test:mock
   ```
 
   Verifies the `.sha256` checksum, stops `backend`, executes `pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction`, and restarts `backend`.
+
+### 6.4 Local Docker CI Gate & Pre-Push Hook (`compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, `.githooks/pre-push`)
+
+1. **Isolated CI Compose Stack (`compose.ci.yaml`, `name: hust-power-ci`)**: Runs the full verification suite inside pinned containers (`ci-node` `node:26.13.1-alpine3.24` with isolated anonymous `node_modules` volumes across all 5 JS workspaces, `ci-python` `python:3.12.16-slim-bookworm`, `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine` with `/var/run/docker.sock` and `hust_power_ci_m2_cache`, and `ci-docs` `node:26.13.1-alpine3.24`) without touching the local `hust-power` stack or `hust_power_pgdata`.
+2. **One-Command Local Docker CI**:
+
+   ```bash
+   # Linux / macOS / Git Bash:
+   ./scripts/ci/run-ci-docker.sh
+   ```
+
+   ```powershell
+   # Windows PowerShell:
+   ./scripts/ci/run-ci-docker.ps1
+   ```
+
+   Executes in fail-fast order: `.gemini` == `.claude` (`18/18` SHA-256) parity & tracked secret/forbidden-file scan -> `packages` + `frontend` (`tsc`, `eslint --max-warnings=0`, `svgo:check`, `test`, `build`) -> `e2e` (`typecheck`, `lint`, `test:mock`) -> `ai-service` (`ruff check .`, `mypy app`, `pytest -q`) -> `backend` (`mvn -B clean verify` with Testcontainers `postgres:18.7-alpine3.24`) -> docs lint (`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`) -> production image build (`docker compose -f compose.yaml -f compose.prod.yaml build`) -> `hust-power-ci` teardown.
+3. **Zero Live LLM Calls**: Neither `compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, nor `.githooks/pre-push` passes `GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, or `ORCAROUTER_API_KEY*`; all AI and E2E checks run exclusively against mocks/fakes (`npm run test:mock`, `pytest` fakes).
+4. **Versioned Pre-Push Hook**: Enable once per clone so `git push` always validates secret hygiene, `.gemini`/`.claude` parity, and local Docker CI before pushing:
+
+   ```bash
+   git config core.hooksPath .githooks
+   ```
+
+### 6.5 GitHub Actions CI & CD Pipelines (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
+
+1. **CI Pipeline (`.github/workflows/ci.yml`, `CI`)**: Triggers on `pull_request` (`main`), `push` (`main`), and `workflow_dispatch` with `contents: read` least privilege on `ubuntu-24.04`. Runs `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + `~/.m2` cache), `hygiene-and-docs` (parity, secret scan, `markdownlint-cli2`, `cspell`), and `docker-build` (`compose.yaml` + `compose.prod.yaml`) using pinned images and zero live LLM keys.
+2. **CD Pipeline (`.github/workflows/cd.yml`, `CD`)**: Triggers via `workflow_run` (`workflows: ["CI"]`, `types: [completed]`) plus manual `workflow_dispatch` (`sha` recovery input). Keeps untrusted PR `CI` jobs isolated from production SSH credentials and deploys only when `event == 'push'`, `head_branch == 'main'`, `conclusion == 'success'`, and `head_repository.full_name == github.repository`, checking out the exact validated 40-char `head_sha`.
+3. **Encrypted Repo Secrets & Concurrency**: Credentials (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_SSH_KNOWN_HOSTS`) are stored as encrypted GitHub repository secrets (omitting `environment:` so write-scoped collaborators are not blocked by `PUT /environments/production` `403`). Deployments are serialized under `concurrency: group: deploy-production` (`cancel-in-progress: false`) and connect with `StrictHostKeyChecking=yes` (`~/.ssh/deploy_key` `0600` cleaned in `if: always()`).
+
+```mermaid
+flowchart LR
+  Trigger["PR / Push to main / Manual"] --> CI["CI Workflow on ubuntu-24.04"]
+  subgraph CIGates["Containerized CI Gates - Zero Live LLM Keys"]
+    Node["node-packages-frontend - node:26.13.1"]
+    E2E["e2e-mock - test:mock"]
+    AI["ai-service - ruff + mypy + pytest"]
+    BE["backend - mvn clean verify + Testcontainers"]
+    Docs["hygiene-and-docs - parity + secrets + md + cspell"]
+    Build["docker-build - compose + compose.prod"]
+  end
+  CI --> CIGates
+  CIGates -->|"push to main + success"| Gate["workflow_run Gate + SHA Check"]
+  Gate --> CD["CD Workflow - concurrency: deploy-production"]
+  Secrets["Repo Secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_SSH_KNOWN_HOSTS"] --> CD
+  CD -->|"SSH StrictHostKeyChecking=yes"| VPS["VPS /opt/hust-power deploy.sh --sha SHA"]
+```
+
+### 6.6 VPS Bootstrap, TLS Auto-Renewal, Automated Deploy/Rollback & Flyway Forward-Only Policy
+
+1. **Idempotent VPS Bootstrap (`scripts/deploy/vps-setup.sh`)**: Provisions Ubuntu 24.04 (`x86_64`) with `unattended-upgrades`, UFW (`default deny incoming`, allow `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `4G` `/swapfile` (`vm.swappiness=10`), official Docker Engine + Compose v2 (`json-file` `10m x 5` log rotation), non-root `deploy` user in the `docker` group, read-only HTTPS checkout at `/opt/hust-power`, `/etc/hust-power/certs/`, `/var/www/certbot`, and `chmod 600 /opt/hust-power/.env`.
+2. **Let's Encrypt TLS & Renewal Hook**: Verifies DNS `A` records (`hustpower.id.vn`, `www.hustpower.id.vn`) match the host IPv4, issues certs via `certbot certonly` (`--webroot -w /var/www/certbot` or `--standalone`), copies dereferenced `fullchain.pem` (`0644`) and `privkey.pem` (`deploy:deploy` `0640`) into `/etc/hust-power/certs/`, and installs `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` + `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) under `certbot.timer`.
+3. **Atomic Deploy, Smoke Checks, Prune & Automatic Rollback (`scripts/deploy/deploy.sh`)**: Uses `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` and `cd "${DEPLOY_DIR}"` (safe when streamed via `ssh ... bash -s`) under an exclusive `flock` (`/var/lock/hust-power-deploy.lock`). Validates `.env` secrets and TLS files, records `PREV_SHA`, tags per-service `:rollback` images, runs `./scripts/backup-db.sh` if `db` is running, checks out `TARGET_SHA`, builds and starts `compose.yaml` + `compose.prod.yaml --wait`, verifies all 5 services healthy + HTTPS smoke checks (`301` HTTP->HTTPS, OWASP headers, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; supports `--simulate-failure`), prunes dangling/superseded images while preserving `:rollback` on GREEN, or automatically rolls back to `PREV_SHA` + `:rollback` tags (`up -d --no-build --wait`), re-verifies health, and exits non-zero on RED.
+4. **Flyway Forward-Only Rollback Policy**: Flyway migrations (`V1`, `V2`, `V3`, `V5`) are strictly forward-only and never down-migrated. Standard app rollbacks keep the forward-compatible database intact; only if a future deployment applies a breaking schema change must an operator restore the pre-deploy snapshot before starting the previous code:
+
+   ```bash
+   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --yes
+   ```
+
+```mermaid
+flowchart TB
+  Start["deploy.sh --sha TARGET_SHA"] --> Lock["Acquire flock + cd /opt/hust-power"]
+  Lock --> Preflight["Validate .env secrets, TLS certs, TARGET_SHA"]
+  Preflight --> Tag["Record PREV_SHA + tag :rollback images"]
+  Tag --> DbUp{"Is db container running?"}
+  DbUp -->|"Yes"| Backup["Run ./scripts/backup-db.sh"]
+  DbUp -->|"No - initial deploy"| BuildUp
+  Backup --> BuildUp["git checkout TARGET_SHA + compose build + up -d --wait"]
+  BuildUp --> Smoke["Check 5 healthy containers + HTTPS smoke endpoints"]
+  Smoke --> Green{"All checks GREEN?"}
+  Green -->|"Yes"| Prune["Prune dangling & superseded images - keep :rollback"]
+  Prune --> Done(["Deploy Complete - exit 0"])
+  Green -->|"No"| HasPrev{"Has PREV_SHA / :rollback?"}
+  HasPrev -->|"No - initial deploy"| FailInit(["Print diagnostics - exit 1"])
+  HasPrev -->|"Yes"| Rollback["Checkout PREV_SHA + re-tag :rollback to :latest + up -d --no-build --wait"]
+  Rollback --> SchemaNote["Note: Flyway forward-only - use restore-db.sh only on breaking DDL"]
+  SchemaNote --> VerifyRB["Re-verify health + HTTPS smoke checks"]
+  VerifyRB --> FailRB(["Rollback Verified - exit 1 for CD alert"])
+```
 
 ---
 

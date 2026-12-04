@@ -73,6 +73,11 @@
   --pl-status-warning: #8a4b00;
   --pl-status-error: #b82914;
 
+  /* QR Code High-Contrast Polarity (always dark modules on light paper for optical scanners) */
+  --pl-qr-bg: #ffffff;
+  --pl-qr-fg: #111827;
+  --pl-qr-border: #e2e2da;
+
   /* AI Companion Robot Visor & LED Eyes (always dark glossy visor for >= 4.5:1 eye contrast) */
   --pl-ai-visor-start: #0b1220;
   --pl-ai-visor-end: #162033;
@@ -116,12 +121,16 @@
   --pl-radius-sm: 4px;
   --pl-radius-md: 6px;
   --pl-radius-lg: 8px;
+  --pl-radius-card: 12px;
+  --pl-radius-pill: 999px;
   --pl-shadow-none: none;
   --pl-shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
   --pl-shadow-md: 0 6px 20px rgba(17, 24, 39, 0.08);
+  --pl-shadow-hover: 0 8px 24px rgba(17, 24, 39, 0.10);
 
   /* Tiered Motion, Breakpoints & Touch */
   --pl-duration-fast: 120ms;
+  --pl-duration-hover: 160ms;
   --pl-duration-base: 220ms;
   --pl-duration-scene: 420ms;
   --pl-ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -131,6 +140,8 @@
   --pl-bp-desktop: 1440px;
   --pl-max-workspace: 1840px;
   --pl-touch-min: 44px;
+  --pl-control-h: 44px;
+  --pl-control-compact-h: 40px;
 }
 
 [data-theme="dark"] {
@@ -197,6 +208,11 @@
   --pl-status-warning: #fbbf24;
   --pl-status-error: #ff8e72;
 
+  /* QR Code High-Contrast Polarity (kept light-background / dark-module in dark mode too) */
+  --pl-qr-bg: #ffffff;
+  --pl-qr-fg: #111827;
+  --pl-qr-border: #475569;
+
   /* AI Companion Robot Visor & LED Eyes */
   --pl-ai-visor-start: #05080f;
   --pl-ai-visor-end: #0f172a;
@@ -207,11 +223,20 @@
   --pl-shadow-none: none;
   --pl-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --pl-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.50);
+  --pl-shadow-hover: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+@media (pointer: fine) and (min-width: 768px) {
+  :root {
+    --pl-control-h: 38px;
+    --pl-control-compact-h: 34px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --pl-duration-fast: 0ms;
+    --pl-duration-hover: 0ms;
     --pl-duration-base: 0ms;
     --pl-duration-scene: 0ms;
   }

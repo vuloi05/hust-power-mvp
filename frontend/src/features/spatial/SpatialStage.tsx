@@ -3,8 +3,10 @@ import * as m from 'motion/react-m';
 import {
   Suspense,
   lazy,
+  memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -36,7 +38,7 @@ function readMediaReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-export function SpatialStage({
+export const SpatialStage = memo(function SpatialStage({
   level,
   viewMode,
   onViewModeChange,
@@ -53,6 +55,7 @@ export function SpatialStage({
   activeUserDeskId,
   onSelectRoom,
   onSelectDesk,
+  onSelectCounter,
   onBackToCampus,
   onBackToBuilding,
   onJumpToNearestActive,
@@ -65,15 +68,27 @@ export function SpatialStage({
   className,
 }: SpatialStageProps) {
   const { language, t } = useI18n();
-  const extraCopy = getSpatialCopy(language);
-  const roomLandmarkLabels: RoomLandmarkLabels = {
-    podiumBoard: extraCopy.level3.podiumBoardLabel,
-    librarianZone: extraCopy.level3.librarianZoneLabel,
-    entranceDoor: extraCopy.level3.entranceDoorLabel,
-    corridorPowerWall: extraCopy.level3.corridorPowerWallLabel,
-    windowWall: extraCopy.level3.windowWallLandmarkLabel,
-  };
-  const matchedDesksCount = desks.filter((desk) => desk.matchesFilter !== false).length;
+  const extraCopy = useMemo(() => getSpatialCopy(language), [language]);
+  const roomLandmarkLabels = useMemo<RoomLandmarkLabels>(
+    () => ({
+      podiumBoard: extraCopy.level3.podiumBoardLabel,
+      librarianZone: extraCopy.level3.librarianZoneLabel,
+      entranceDoor: extraCopy.level3.entranceDoorLabel,
+      corridorPowerWall: extraCopy.level3.corridorPowerWallLabel,
+      windowWall: extraCopy.level3.windowWallLandmarkLabel,
+    }),
+    [
+      extraCopy.level3.corridorPowerWallLabel,
+      extraCopy.level3.entranceDoorLabel,
+      extraCopy.level3.librarianZoneLabel,
+      extraCopy.level3.podiumBoardLabel,
+      extraCopy.level3.windowWallLandmarkLabel,
+    ],
+  );
+  const matchedDesksCount = useMemo(
+    () => desks.filter((desk) => desk.matchesFilter !== false).length,
+    [desks],
+  );
   const motionReduced = useReducedMotion() ?? false;
   const [mediaReduced, setMediaReduced] = useState<boolean>(() => readMediaReducedMotion());
   const stageRef = useRef<HTMLElement | null>(null);
@@ -271,6 +286,7 @@ export function SpatialStage({
       activeUserDeskId={activeUserDeskId}
       onSelectRoom={onSelectRoom}
       onSelectDesk={onSelectDesk}
+      onSelectCounter={onSelectCounter}
       ariaLabel={stageRegionLabel}
     />
   );
@@ -439,6 +455,7 @@ export function SpatialStage({
                   activeUserDeskId={activeUserDeskId}
                   onSelectRoom={onSelectRoom}
                   onSelectDesk={onSelectDesk}
+                  onSelectCounter={onSelectCounter}
                   reducedMotion={reducedMotion}
                   hasActiveDeskFilter={hasActiveDeskFilter}
                   roomLandmarkLabels={roomLandmarkLabels}
@@ -664,4 +681,4 @@ export function SpatialStage({
       <p className="pl-spatial-footer-hint">{extraCopy.controls.keyboardHint}</p>
     </section>
   );
-}
+});

@@ -43,6 +43,10 @@
   - **Two-Folder Odd/Even Flyway & Zero-Dependency JDK 25 Mail**: Pre-deploy migrations consolidated into `schema/V1__init_schema.sql` (odd versions = DDL only) and `seed/V2__seed_initial_data.sql` (even versions = DML only) via `spring.flyway.locations: classpath:db/migration/schema,classpath:db/migration/seed` (`password_reset_tokens` with SHA-256 `token_hash`, `15m` TTL, `max_attempts=5`), pure JDK 25 `JdkSmtpMailSender` (`Socket`/`SSLSocketFactory` + `SSLParameters` HTTPS endpoint ID + `AUTH PLAIN`/`LOGIN` + Base64 MIME + CRLF/NUL guards), `PasswordResetMailService` (`HUST_POWER_MAIL_MODE=sandbox|smtp|disabled` with strict `prod` sandbox suppression and `503 MAIL_DELIVERY_FAILED`), `POST /api/v1/auth/forgot-password` (anti-enumeration `200 OK`), `POST /api/v1/auth/reset-password` (`400 INVALID_RESET_CODE`, `REQUIRES_NEW` lockout, BCrypt update preserving whitespace, `token_version` + `user_refresh_tokens` revocation), `BucketGroup.PASSWORD_RESET` (`15` req/`60s` per IP), and synchronized **57**-variable `.env.example` + `compose*.yaml`.
   - **Official 4-Color Google Mark, Clean Production `/login` & `/forgot-password` (`M2`)**: Added `--pl-brand-google-{blue,green,yellow,red}` tokens + Tier 2 `GoogleBrandMark.tsx`, removed quick-demo disclosures and internal handle placeholders across `vi`/`en`/`ja` (student-only placeholders; empty `StaffLoginCard` default), added `"Quên mật khẩu?"` link next to Password on `/login`, and built the 2-step `/forgot-password` route (`ForgotPasswordPage.tsx`).
   - **Full Verification Baseline**: Verified across `167` main + `36` test Java files (`113` Unit Tests + `66` Testcontainers PostgreSQL `18.7` ITs PASS, `0` lint violations), `76` `ai-service` pytest tests (`5` files), `35` Vitest files / `253` frontend unit tests PASS (including `antiCaroGuard.test.ts`), and `39` E2E files / `288` tests (`npm run test:mock` PASS).
+- **`[EXISTS]` Round 10 In-House ISO/IEC 18004 QR Workspace, Staff Camera/Upload Scanner & Interactive Counter Navigation**:
+  - **Root npm Workspaces & Zero-Dependency QR Packages (`packages/`)**: Unified root `package.json` (`"workspaces": ["packages/*", "frontend"]`) and `package-lock.json` (`e2e/` isolated) shipping `@hust-power/qr-encoder@1.0.0` (ISO/IEC 18004 Versions 1–40, L/M/Q/H, Numeric/Alphanumeric/UTF-8 Byte, GF(256) `0x11D` Reed-Solomon, 8 masks + penalty evaluation, merged-run SVG `<path>` with `quietZone >= 4`) and `@hust-power/qr-decoder@1.0.0` (`BarcodeDetector` fast path + pure-TS ISO/IEC 18004 decoder with adaptive local/Otsu thresholding, `1:1:3:1:1` finder triplet localization, 4-point perspective sampling, BCH format/version decoding, and GF(256) RS correction), cross-validated against `qrcode@1.5.4` and `jsqr@1.4.0` (`devDependencies` only).
+  - **Staff Terminal Camera + Image Upload QR Scanner & Cross-Counter Return (`QrScannerModal`, `qrPayload.ts`, `LendingService`)**: Added `Permissions-Policy: camera=(self), microphone=(), geolocation=()` across Nginx, Spring Security, FastAPI, and E2E mock server; added `QrMatrixSvg` light-background polarity (`--pl-qr-bg`/`--pl-qr-fg` across Light/Dark themes), live `getUserMedia` camera scanning + `"Tải ảnh lên để quét"` (`decodeImageFile`) + HID keyboard-wedge normalization (`powerlink://hold/<pickupCode>/<studentCode>`, legacy `POWERLINK:HOLD:<id>:<pickupCode>`, strict `^PL-\d+$` hold-only guard, and 8-digit MSSV walk-in checkout), cross-counter active/overdue loan return lookup (`getStaffLoans({ studentCode, status: ['ACTIVE', 'OVERDUE'] })`), post-return draft clearing, and `0/0` restock guard.
+  - **Interactive Level-2 Building Counter Navigation & Root Docker Context**: Clicking lending counters inside Level-2 `BuildingBlueprint2D` (`<button>` `>= 44px`) or `BuildingCutaway3D` navigates directly to `/lending` with that counter selected; root `.dockerignore`, `frontend/Dockerfile`, and `compose.yaml` (`frontend.build.context: .` and workspace-aware `frontend-dev`) build both QR packages cleanly before `frontend`.
 
 ---
 
@@ -115,9 +119,9 @@ flowchart TB
 | **Backend** | `Java 25.0.5.1+2` (Temurin), `Spring Boot 4.2.0` (`webmvc`, `data-jpa`, `actuator`, `security`, `cache` + `caffeine:3.3.1`, `bucket4j:8.23.0`) | Zero new Maven deps: RFC 7519 HS256 JWT (`Mac`), Google RS256 JWKS (`RestClient` + `Signature`), JDK 25 `JdkSmtpMailSender` (`Socket`/`SSLSocketFactory` + TLS/STARTTLS), `/forgot-password` & `/reset-password`, `BucketGroup.PASSWORD_RESET` |
 | **Backend Lint** | Maven `3.10.2` | `-Xlint:all,-processing -Werror`, Checkstyle `14.5.0`, SpotBugs `4.10.5` (ASM `9.11+`), PMD `7.30.0` (`0 errors, 0 warnings`) |
 | **AI Service** | — | `python:3.12.16-slim-bookworm` (non-root `appuser`), `fastapi@0.165.0`, `uvicorn@0.55.0`, `pydantic@2.14.4`, `httpx@0.29.0`, `psycopg@3.3.9`, `PyJWT@2.15.1`, 6-tier Groq/OrcaRouter/OpenRouter dynamic multi-key pool (`GROQ_API_KEY*`, `ORCAROUTER_API_KEY*`, `OPENROUTER_API_KEY*`), `RtkCompressor`, authenticated 3-role RBAC (`ROLE_STUDENT`/`ROLE_STAFF`/`ROLE_ADMIN`; `401 UNAUTHORIZED_STAFF` on unauthenticated `/chat`, `/history`, `/actions/confirm`; `guest_chat_enabled=FALSE`), `pytest@9.2.0` + `ruff@0.17.6` |
-| **Frontend** | `React 19.3.1`, `TypeScript 6.0.3`, `Vite 8.4.0`, `Vitest 5.1.2`, `SVGO 4.1.0`, `three@0.187.0`, `@react-three/fiber@9.8.2`, `motion@14.14.0`, `@fontsource/*@5.3.0` | Clean `/login` + `/forgot-password` + `PasswordSetupModal`, 3-phase kinetic `BrandIntroSplash` (`HustPowerLogo variant="splash"`, zero caro/progress bar/corner brackets) + global `antiCaroGuard`, authenticated-only sculpted 3D `AiRobotTrigger` (hidden on `/login`, `/forgot-password`, `/`, `/403`, `/404`) + compact `AiAssistantDrawer` (`<= 56px` header, `>= 72%` chat viewport, 3 role chips, `pl-ai-history-popover`, Grammarly-disabled pill composer `rows=1`), `/admin/ai` (`AdminAiPage` + pure-SVG charts), `43` Tier-1 icons, `17` explicit routes (`*` wildcard) |
-| **Frontend Lint** | `tsc --noEmit` | `eslint@9.39.5` + `typescript-eslint@8.74.0` + `react-hooks@7.1.1` + `jsx-a11y@6.10.2` (`--max-warnings=0`) |
-| **Infra & Proxy** | Docker Compose (`name: hust-power`), `nginx:1.30.8-alpine3.24` (non-root) | `compose.prod.yaml` (`ports: !reset []` + `db` `expose: ["5432"]` + `tls-proxy` TLS 1.2/1.3 & HSTS via `infra/nginx/vps-tls.conf`), `/api/v1/ai/*` SSE proxy (`proxy_buffering off`), `ai-service` (`8000`) / `ai-service-dev` (`8001`), `scripts/backup-db.sh`, `scripts/restore-db.sh` |
+| **Frontend** | `React 19.3.1`, `TypeScript 6.0.3`, `Vite 8.4.0`, `Vitest 5.1.2`, `SVGO 4.1.0`, `three@0.187.0`, `@react-three/fiber@9.8.2`, `motion@14.14.0`, `@fontsource/*@5.3.0` | Clean `/login` + `/forgot-password` + `PasswordSetupModal`, 3-phase kinetic `BrandIntroSplash`, authenticated-only `AiRobotTrigger` + `AiAssistantDrawer`, `/admin/ai`, `45` Tier-1 icons (`pl-camera`/`pl-upload`), `17` explicit routes (`*` wildcard), in-house `@hust-power/qr-encoder@1.0.0` & `@hust-power/qr-decoder@1.0.0` (`0` runtime deps), `QrScannerModal` (camera + image upload + wedge), interactive Level-2 counter navigation |
+| **Frontend Lint** | `tsc --noEmit` | `eslint@9.39.5` + `typescript-eslint@8.74.0` + `react-hooks@7.1.1` + `jsx-a11y@6.10.2` (`--max-warnings=0`) across root `packages/*` and `frontend/` |
+| **Infra & Proxy** | Docker Compose (`name: hust-power`), `nginx:1.30.8-alpine3.24` (non-root) | `compose.prod.yaml` (`ports: !reset []` + `db` `expose: ["5432"]` + `tls-proxy`), `/api/v1/ai/*` SSE proxy, `Permissions-Policy: camera=(self)`, root `.dockerignore` + repo-root `frontend/Dockerfile` workspace build, `scripts/backup-db.sh` & `scripts/restore-db.sh` |
 
 ---
 
@@ -215,7 +219,7 @@ docker compose --profile dev up -d --build --wait
 
 ## Quality, Lint & Verification Commands
 
-- **Backend (`backend/`)** (`113` Unit Tests + `66` Testcontainers PostgreSQL `18.7` ITs):
+- **Backend (`backend/`)** (`116` Unit Tests + `67` Testcontainers PostgreSQL `18.7` ITs):
 
   ```bash
   cd backend && mvn -B clean verify
@@ -223,21 +227,23 @@ docker compose --profile dev up -d --build --wait
 
   Enforces `-Xlint:all,-processing -Werror`, Checkstyle `14.5.0`, SpotBugs `4.10.5`, PMD `7.30.0` (`0 errors, 0 warnings`), and multi-threaded concurrency + `EXPLAIN (ANALYZE, BUFFERS)` verification.
 
-- **Frontend (`frontend/`)** (`35` Vitest files, `253` tests):
+- **QR Workspace Packages & Frontend (`packages/*`, `frontend/`)** (`@hust-power/qr-encoder` `6` tests + `@hust-power/qr-decoder` `10` tests + Frontend `37` Vitest files, `266` tests):
 
   ```bash
-  cd frontend && npm ci && npm run lint && npx tsc --noEmit && npm run svgo:check && npm test && npm run build
+  npm ci
+  npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages
+  npm --workspace=frontend exec -- tsc --noEmit && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend
   ```
 
-  Enforces ESLint (`--max-warnings=0`, `0 errors, 0 warnings`), strict TypeScript `6.0.3`, SVGO Tier 1/2 validation, global anti-caro/grid guard (`antiCaroGuard.test.ts`), Vitest (`node:26.13.1`), and static `@fontsource/*` `.woff2` emission (`build.assetsInlineLimit: 0`).
+  Enforces ESLint (`--max-warnings=0`, `0 errors, 0 warnings`) across `packages/*` and `frontend/`, strict TypeScript `6.0.3`, SVGO Tier 1/2 validation, global anti-caro/grid guard (`antiCaroGuard.test.ts`), ISO/IEC 18004 QR round-trip + cross-validation (`qrcode` & `jsqr`), Vitest (`node:26.13.1`), and static `@fontsource/*` `.woff2` emission (`build.assetsInlineLimit: 0`). Docker builds run from repository root context (`.dockerignore` + `frontend/Dockerfile`) so `@hust-power/qr-encoder` and `@hust-power/qr-decoder` build deterministically prior to Vite bundling.
 
-- **AI Service (`ai-service/`)** (`76` pytest tests across `5` test files):
+- **AI Service (`ai-service/`)** (`77` pytest tests across `5` test files):
 
   ```bash
   cd ai-service && ruff check . && ruff format --check --diff . && pytest -v
   ```
 
-- **Opaque-Box E2E Suite (`e2e/`)** (`39` files, `288` tests: `9` Infra Smoke + `104` Tier 1 + `109` Tier 2 + `24` Tier 3 + `17` Tier 4 + `25` Tier 5):
+- **Opaque-Box E2E Suite (`e2e/`)** (`40` files, `291` tests: `9` Infra Smoke + `104` Tier 1 + `109` Tier 2 + `24` Tier 3 + `20` Tier 4 + `25` Tier 5):
 
   ```bash
   cd e2e && npm run typecheck && npm run lint && npm run test:mock
@@ -253,8 +259,9 @@ docker compose --profile dev up -d --build --wait
 hust-power-mvp/
 ├── ai-service/               # Python 3.12 + FastAPI + Groq/OrcaRouter/OpenRouter AI microservice (8000)
 ├── backend/                  # Java 25 + Spring Boot 4.2.0 + Flyway schema/V1 + seed/V2 + Testcontainers
-├── frontend/                 # React 19.3 + TS 6.0 + Vite 8.4 + Router + Dual 2D/3D + AI Drawer + Nginx
-├── e2e/                      # Opaque-box E2E suite (39 files, 288 tests across Smoke & Tiers 1–5)
+├── packages/                 # Root npm workspaces: @hust-power/qr-encoder & @hust-power/qr-decoder (0 runtime deps)
+├── frontend/                 # React 19.3 + TS 6.0 + Vite 8.4 + Router + Dual 2D/3D + QR Scanner + AI Drawer + Nginx
+├── e2e/                      # Opaque-box E2E suite (Smoke & Tiers 1–5; isolated package.json)
 ├── infra/nginx/              # VPS TLS reverse proxy config (vps-tls.conf) & README
 ├── scripts/                  # PostgreSQL backup-db.sh & restore-db.sh
 ├── docs/
@@ -264,8 +271,12 @@ hust-power-mvp/
 │   ├── research/             # ROUND1_SOURCES.md, ROUND2_SOURCES.md, ROUND3_SOURCES.md
 │   ├── DESIGN_DIRECTION.md   # W3C DTCG tokens, 26-pair WCAG matrix, Dual 2D/3D, SVGs, UX R4–R5
 │   └── TECH_STACK_DECISIONS.md
-├── compose.yaml              # Docker Compose Spec (name: hust-power)
+├── .dockerignore             # Scopes root Docker context to package*.json, packages/, and frontend/
+├── compose.yaml              # Docker Compose Spec (name: hust-power; root frontend build context)
 ├── compose.prod.yaml         # VPS TLS overlay (tls-proxy, prod profile, port reset)
+├── eslint.config.mjs         # Root ESLint flat config for packages/*/src/**/*.ts
+├── package.json              # Root npm workspaces (packages/*, frontend)
+├── package-lock.json         # Unified workspace lockfile
 └── .env.example              # 57-variable local & VPS environment template (with dynamic AI multi-key discovery)
 ```
 

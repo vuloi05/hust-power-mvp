@@ -300,7 +300,7 @@ Cả nhóm đường dẫn chuẩn `/api/v1/student/**` lẫn các alias `/api/v
 Mọi route `/api/v1/student/**` và alias tương thích ngược đều yêu cầu `ROLE_STUDENT` hoặc `ROLE_ADMIN`:
 
 - **`POST /api/v1/student/holds`** (alias `/api/v1/holds`) (`{ counterId, studentCode?, needExtensionCord, laptopBatteryPercent? }`)
-  -> `201 HoldResponse` (`holdId`, `pickupCode`, `qrPayload`, `counterCode`, `status: "HELD"`, `needExtensionCord`, `heldAt`, `expiresAt` = `+5m`) | `409 Conflict` (`OUT_OF_STOCK` kèm `suggestedAlternatives`, hoặc `ACTIVE_LIMIT_REACHED`).
+  -> `201 HoldResponse` (`holdId`, `pickupCode`, `qrPayload` theo chuẩn `powerlink://hold/<pickupCode>/<studentCode>` hiển thị bằng mã QR SVG chuẩn ISO/IEC 18004 với `quietZone >= 4`, `counterCode`, `status: "HELD"`, `needExtensionCord`, `heldAt`, `expiresAt` = `+5m`) | `409 Conflict` (`OUT_OF_STOCK` kèm `suggestedAlternatives`, hoặc `ACTIVE_LIMIT_REACHED`).
 - **`DELETE /api/v1/student/holds/{holdId}`** (alias `/api/v1/holds/{holdId}?studentCode=`) -> `200 HoldResponse` (`status: "CANCELLED"`, hoàn trả tồn kho quầy nguyên tử).
 - **`POST /api/v1/student/loans/{loanId}/extend`** (alias `/api/v1/loans/{loanId}/extend`) (`{ studentCode?, extendMinutes: 30 | 60 }`)
   -> `200 LoanResponse` (`dueAt` được cộng thêm nếu quầy vẫn còn dư pin khả dụng và `extensionCount < maxExtensions`).
@@ -311,9 +311,9 @@ Mọi route `/api/v1/student/**` và alias tương thích ngược đều yêu c
 
 Mọi endpoint `/api/v1/staff/**` đều yêu cầu `ROLE_STAFF` hoặc `ROLE_ADMIN` (`401` khi chưa xác thực, `403` đối với `ROLE_STUDENT`), trả `400` (`VALIDATION_ERROR`) khi DTO `@Valid` sai, và trả `429` (`RATE_LIMIT_EXCEEDED`) khi vượt giới hạn tần suất:
 
-- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (lọc danh sách lượt mượn đang hoạt động/quá hạn/đã trả tại quầy).
+- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (lọc danh sách lượt mượn đang hoạt động/quá hạn/đã trả; hỗ trợ danh sách `status` phân tách bằng dấu phẩy như `ACTIVE,OVERDUE` và bỏ trống `counterId` để nhân viên quét QR/MSSV tìm lượt mượn đang mở trên toàn bộ các quầy khi trả hoặc đổi pin chéo quầy).
 - **`POST /api/v1/staff/loans/checkout`** (`{ studentCodeOrQr, counterId, holdId?, needExtensionCord? }`)
-  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `409 Conflict` (`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED`).
+  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (mã `PL-xxxx` không khớp phiếu giữ chỗ nào, tuyệt đối không chuyển sang xuất pin khách lẻ) | `409 Conflict` (`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` hỗ trợ chuẩn `powerlink://hold/<pickupCode>/<studentCode>`, định dạng cũ `POWERLINK:HOLD:<holdId>:<pickupCode>`, mã giữ chỗ `PL-xxxx`, và MSSV 8 chữ số / mã sinh viên hợp lệ (cho phép xuất pin khách lẻ cả với MSSV chưa seed như `20235776` vì `power_loans.student_code` không có khóa ngoại sang `app_users`).
 - **`POST /api/v1/staff/loans/{loanId}/return`** (`{ counterId, conditionNote? }`) -> `200 LoanResponse` (`status: "RETURNED"`, hoàn trả tồn kho nguyên tử).
 - **`POST /api/v1/staff/loans/{loanId}/swap`** (`{ counterId }`) -> `200 LoanResponse` (hoán đổi nguyên tử viên pin cạn lấy viên pin `100W` đầy điện theo `ORDER BY id ASC`).
 - **`POST /api/v1/staff/counters/{counterId}/restock`** (`{ addedBatteries?, addedExtensionCords? }`) -> `200 CounterSummary`.
@@ -354,8 +354,8 @@ Cả 8 endpoint `/api/v1/admin/**` chỉ cho phép `ROLE_ADMIN` (`401` nếu ch�
 Được định tuyến qua Nginx (`proxy_buffering off` cho SSE) trước `/api/*`:
 
 - **`GET /api/v1/ai/health`** (Công khai) -> `200 { status, service: "ai-service", db, backend, providers, timestamp }`.
-- **`POST /api/v1/ai/chat`** (Bắt buộc JWT/cookie đã xác thực -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; trả `401 UNAUTHORIZED_STAFF` khi chưa xác thực hoặc JWT giả mạo/hết hạn) -> `{ message, conversationId?, language, stream?, context? }`. Trả JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) hoặc SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`).
-- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Chỉ người dùng đã xác thực (`401 UNAUTHORIZED_STAFF` khi chưa đăng nhập, `403` IDOR, `409` xác nhận lặp/hết hạn). Thực thi hành động đã xác nhận qua `backend` bằng cơ chế chuyển tiếp token Zero-Trust.
+- **`POST /api/v1/ai/chat`** (Bắt buộc JWT/cookie đã xác thực -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; trả `401 UNAUTHORIZED_STAFF` khi chưa xác thực hoặc JWT giả mạo/hết hạn; `[TARGET]` gắn `Cache-Control: no-store` và `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Trả JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) hoặc SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`). Mọi kiểm thử tự động và `/browser` PHẢI dùng mock/fake (`npm run test:mock`, `pytest` fake) và TUYỆT ĐỐI KHÔNG spam upstream LLM thật.
+- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Chỉ người dùng đã xác thực (`401 UNAUTHORIZED_STAFF` khi chưa đăng nhập, `403` IDOR, `409` xác nhận lặp/hết hạn; `[TARGET]` gắn `Cache-Control: no-store`). Thực thi hành động đã xác nhận qua `backend` bằng cơ chế chuyển tiếp token Zero-Trust.
 - **`GET/PUT /api/v1/ai/admin/config`**, **`GET /api/v1/ai/admin/router-status`**, **`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> Chỉ `ROLE_ADMIN` (`403` nếu khác vai trò).
 
 ---
@@ -366,7 +366,7 @@ Lược đồ DDL và dữ liệu mẫu DML được tách bạch theo quy ướ
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql` (phiên bản lẻ `V1, V3, V5...`, chỉ chứa DDL): hợp nhất toàn bộ `20` bảng, khóa ngoại, ràng buộc `CHECK`, `27` chỉ mục từng phần/duy nhất/bao phủ `INCLUDE` tường minh, và `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` bổ sung chỉ mục duy nhất từng phần `ux_power_loans_active_battery` (tổng `28` chỉ mục) và `5` ràng buộc `CHECK` thứ tự thời gian (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql` (phiên bản chẵn `V2, V4, V6...`, chỉ chứa DML): hợp nhất dữ liệu mẫu ban đầu (`14` tòa nhà, `5` `class_shifts`, `17` `rooms`, `287` `desks` với quy tắc `CENTER_NO_OUTLET` gắn `extension_cord_recommended = TRUE`, `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` với `TQB-T4 = 0/10`, `46` `battery_units` dùng `-07` `CHARGING` để giữ nguyên tồn kho `AVAILABLE`, `1` `staff_users` + `13` `app_users` mang sentinel `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, `rtk_stats(id=1)`).
-- Quy tắc bất biến sau hợp nhất: thay đổi DDL kế tiếp dùng `schema/V5__*.sql`, dữ liệu seed kế tiếp dùng `seed/V4__*.sql`.
+- Quy tắc bất biến sau hợp nhất: thay đổi DDL kế tiếp dùng `schema/V5__performance_indexes.sql` (`[TARGET]` Round 11 bổ sung các chỉ mục bao phủ/từng phần `idx_outlet_ports_desk_cover`, `idx_power_loans_active_counter_checkout`, `idx_power_holds_active_qr_lower`), dữ liệu seed kế tiếp dùng `seed/V4__*.sql`.
 
 ### 7.1 Các Bảng Chính, Người dùng, Token, Bảng AI & Cột Không gian (`schema/V1`)
 
@@ -420,7 +420,11 @@ Lược đồ DDL và dữ liệu mẫu DML được tách bạch theo quy ướ
   - `idx_power_holds_expiry` (`status = 'HELD'`), `idx_desk_sessions_autoreset` (`status = 'ACTIVE'`), `idx_power_loans_due` (`status = 'ACTIVE'`)
   - `idx_rooms_building_cover`, `idx_desks_room_cover`, `idx_counters_building_cover` (chỉ mục bao phủ `INCLUDE` phục vụ Index-Only Scan)
   - `idx_ai_conversations_user_updated` (`INCLUDE`), `idx_ai_messages_conv_created`, `idx_ai_usage_logs_created_cover` (`INCLUDE`), `idx_ai_usage_logs_role_created`, `idx_ai_usage_logs_provider_model_created`
-- **Xác minh**: Các truy vấn nóng và điều kiện quét của sweeper vượt qua `EXPLAIN (ANALYZE, BUFFERS)` trên PostgreSQL `18.7` thực tế (`66` ITs).
+- **Chỉ mục Hiệu năng Round 11 (`[TARGET]`, `schema/V5__performance_indexes.sql`)**:
+  - `idx_outlet_ports_desk_cover` trên `outlet_ports (desk_id, port_index) INCLUDE (outlet_type, status, id)`
+  - `idx_power_loans_active_counter_checkout` trên `power_loans (counter_id, checked_out_at DESC, id DESC) WHERE status IN ('ACTIVE', 'OVERDUE')`
+  - `idx_power_holds_active_qr_lower` trên `power_holds (LOWER(qr_payload)) WHERE status = 'HELD'`
+- **Xác minh**: Các truy vấn nóng và điều kiện quét của sweeper vượt qua `EXPLAIN (ANALYZE, BUFFERS)` trên PostgreSQL `18.7` thực tế.
 
 ### 7.4 Sơ đồ Quan hệ Thực thể Đầy đủ 20 Bảng (`schema/V1`)
 

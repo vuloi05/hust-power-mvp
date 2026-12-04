@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { cancelHold, createHold, extendLoan } from '../../api';
 import type { SuggestedCounter } from '../../api/problemDetail';
 import type { WorkspaceController } from '../workspace';
@@ -39,8 +39,14 @@ export function LendingWorkspace({ workspace }: LendingWorkspaceProps) {
   const cancellingRef = useRef<boolean>(false);
   const extendingRef = useRef<boolean>(false);
 
-  const selectedCounter =
-    counters.find((c) => c.id === preferredCounterId) ?? counters[0] ?? null;
+  const selectedCounter = useMemo(
+    () => counters.find((c) => c.id === preferredCounterId) ?? counters[0] ?? null,
+    [counters, preferredCounterId],
+  );
+
+  const handleRefreshCounters = useCallback(() => {
+    void refreshCounters();
+  }, [refreshCounters]);
 
   const handleSelectCounter = useCallback(
     (counterId: number) => {
@@ -182,7 +188,7 @@ export function LendingWorkspace({ workspace }: LendingWorkspaceProps) {
         selectedCounterId={selectedCounter?.id ?? null}
         onSelectCounter={handleSelectCounter}
         isLoading={countersLoading}
-        onRetry={() => void refreshCounters()}
+        onRetry={handleRefreshCounters}
       />
 
       <div className="pl-ws-lending-side">

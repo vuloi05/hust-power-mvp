@@ -1,5 +1,5 @@
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { SpatialThemePalette } from './campusTheme';
 import type { DeskItem, RoomDetailItem, RoomLandmarkLabels } from './contracts';
@@ -16,7 +16,10 @@ export interface RoomBlueprint3DProps {
   readonly reducedMotion: boolean;
   readonly hasActiveFilter?: boolean;
   readonly landmarkLabels?: RoomLandmarkLabels;
+  readonly onInvalidate?: () => void;
 }
+
+const RoomInvalidateContext = createContext<(() => void) | undefined>(undefined);
 
 const DEFAULT_LANDMARK_LABELS: RoomLandmarkLabels = {
   podiumBoard: 'LECTURE PODIUM / BOARD',
@@ -82,6 +85,7 @@ function ArchitecturalSignPlate({
   readonly height?: number;
 }) {
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const invalidate = useContext(RoomInvalidateContext);
   const bgStyle = bgColor.getStyle();
   const fgStyle = fgColor.getStyle();
   const borderStyle = borderColor.getStyle();
@@ -104,13 +108,14 @@ function ArchitecturalSignPlate({
 
     material.map = texture;
     material.needsUpdate = true;
+    invalidate?.();
 
     return () => {
       material.map = null;
       material.needsUpdate = true;
       texture.dispose();
     };
-  }, [bgStyle, borderStyle, fgStyle, text]);
+  }, [bgStyle, borderStyle, fgStyle, invalidate, text]);
 
   return (
     <mesh position={position} rotation={rotation}>
@@ -419,6 +424,7 @@ export function RoomBlueprint3D({
   reducedMotion,
   hasActiveFilter = false,
   landmarkLabels = DEFAULT_LANDMARK_LABELS,
+  onInvalidate,
 }: RoomBlueprint3DProps) {
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
@@ -437,6 +443,26 @@ export function RoomBlueprint3D({
     };
   }, [chairBackGeo, chairSeatGeo, legGeo, textures]);
 
+  const hasActiveUserRing = useMemo(
+    () =>
+      desks.some(
+        (desk) => desk.id === activeUserDeskId || desk.isUserActive === true,
+      ),
+    [activeUserDeskId, desks],
+  );
+
+  useEffect(() => {
+    if (reducedMotion || !hasActiveUserRing || !onInvalidate || typeof window === 'undefined') {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      onInvalidate();
+    }, 42);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasActiveUserRing, onInvalidate, reducedMotion]);
+
   const geometry = buildRoomDeskGeometry(room, desks);
   const { roomWidth, roomDepth, doorPosition, librarianDeskPosition } = geometry;
 
@@ -454,7 +480,8 @@ export function RoomBlueprint3D({
   );
 
   return (
-    <group>
+    <RoomInvalidateContext.Provider value={onInvalidate}>
+      <group>
       {/* Terrazzo Room Floor Slab (No gridHelper) */}
       <mesh position={[0, -0.05, 0]} receiveShadow>
         <boxGeometry args={[roomWidth, 0.1, roomDepth]} />
@@ -671,5 +698,6 @@ export function RoomBlueprint3D({
         />
       ))}
     </group>
+    </RoomInvalidateContext.Provider>
   );
 }

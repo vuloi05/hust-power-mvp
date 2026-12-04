@@ -300,7 +300,7 @@ Both canonical `/api/v1/student/**` routes and legacy `/api/v1/desks/**` & `/api
 All `/api/v1/student/**` lending routes and legacy aliases require `ROLE_STUDENT` or `ROLE_ADMIN`:
 
 - **`POST /api/v1/student/holds`** (alias `/api/v1/holds`) (`{ counterId, studentCode?, needExtensionCord, laptopBatteryPercent? }`)
-  -> `201 HoldResponse` (`holdId`, `pickupCode`, `qrPayload`, `counterCode`, `status: "HELD"`, `needExtensionCord`, `heldAt`, `expiresAt` = `+5m`) | `409 Conflict` (`OUT_OF_STOCK` with `suggestedAlternatives`, or `ACTIVE_LIMIT_REACHED`).
+  -> `201 HoldResponse` (`holdId`, `pickupCode`, `qrPayload` formatted as `powerlink://hold/<pickupCode>/<studentCode>` and rendered as an ISO/IEC 18004 SVG with `quietZone >= 4`, `counterCode`, `status: "HELD"`, `needExtensionCord`, `heldAt`, `expiresAt` = `+5m`) | `409 Conflict` (`OUT_OF_STOCK` with `suggestedAlternatives`, or `ACTIVE_LIMIT_REACHED`).
 - **`DELETE /api/v1/student/holds/{holdId}`** (alias `/api/v1/holds/{holdId}?studentCode=`) -> `200 HoldResponse` (`status: "CANCELLED"`, restores counter stock atomically).
 - **`POST /api/v1/student/loans/{loanId}/extend`** (alias `/api/v1/loans/{loanId}/extend`) (`{ studentCode?, extendMinutes: 30 | 60 }`)
   -> `200 LoanResponse` (`dueAt` extended when counter retains spare available batteries and `extensionCount < maxExtensions`).
@@ -311,9 +311,9 @@ All `/api/v1/student/**` lending routes and legacy aliases require `ROLE_STUDENT
 
 All `/api/v1/staff/**` endpoints require `ROLE_STAFF` or `ROLE_ADMIN` (`401` if unauthenticated, `403` for `ROLE_STUDENT`), return `400` (`VALIDATION_ERROR`) on `@Valid` DTO failures, and `429` (`RATE_LIMIT_EXCEEDED`) when rate-limited:
 
-- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (filters active/overdue/returned loans for the counter queue).
+- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (filters active/overdue/returned loans; accepts comma-separated `status` values such as `ACTIVE,OVERDUE` and optional `counterId` so staff can look up a student's active loan across all counters for cross-counter return or swap).
 - **`POST /api/v1/staff/loans/checkout`** (`{ studentCodeOrQr, counterId, holdId?, needExtensionCord? }`)
-  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `409 Conflict` (`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED`).
+  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (unknown `PL-xxxx` pickup code, never converted into a walk-in loan) | `409 Conflict` (`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` accepts canonical `powerlink://hold/<pickupCode>/<studentCode>`, legacy `POWERLINK:HOLD:<holdId>:<pickupCode>`, `PL-xxxx` pickup codes, and valid 8-digit HUST MSSV / student codes (supporting walk-in checkout even for unseeded MSSV values such as `20235776` because `power_loans.student_code` has no foreign key to `app_users`).
 - **`POST /api/v1/staff/loans/{loanId}/return`** (`{ counterId, conditionNote? }`) -> `200 LoanResponse` (`status: "RETURNED"`, stock restored atomically).
 - **`POST /api/v1/staff/loans/{loanId}/swap`** (`{ counterId }`) -> `200 LoanResponse` (atomically swaps depleted battery unit for a freshly charged 100W unit via `ORDER BY id ASC`).
 - **`POST /api/v1/staff/counters/{counterId}/restock`** (`{ addedBatteries?, addedExtensionCords? }`) -> `200 CounterSummary`.
@@ -354,8 +354,8 @@ All 8 `/api/v1/admin/**` endpoints strictly require `ROLE_ADMIN` (`401` unauthen
 Routed via Nginx (`proxy_buffering off` for SSE) before `/api/*`:
 
 - **`GET /api/v1/ai/health`** (Public) -> `200 { status, service: "ai-service", db, backend, providers, timestamp }`.
-- **`POST /api/v1/ai/chat`** (Authenticated JWT/cookie required -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; `401 UNAUTHORIZED_STAFF` when unauthenticated or invalid JWT) -> `{ message, conversationId?, language, stream?, context? }`. Returns JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) or SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`).
-- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Authenticated users only (`401 UNAUTHORIZED_STAFF` unauthenticated, `403` IDOR, `409` replay/expired). Executes confirmed mutations via `backend` using Zero-Trust token forwarding.
+- **`POST /api/v1/ai/chat`** (Authenticated JWT/cookie required -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; `401 UNAUTHORIZED_STAFF` when unauthenticated or invalid JWT; `[TARGET]` emits `Cache-Control: no-store` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Returns JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) or SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`). Automated tests and `/browser` audits MUST use mocks/fakes (`npm run test:mock`, `pytest` fakes) and MUST NOT spam live LLM upstreams.
+- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Authenticated users only (`401 UNAUTHORIZED_STAFF` unauthenticated, `403` IDOR, `409` replay/expired; `[TARGET]` emits `Cache-Control: no-store`). Executes confirmed mutations via `backend` using Zero-Trust token forwarding.
 - **`GET/PUT /api/v1/ai/admin/config`**, **`GET /api/v1/ai/admin/router-status`**, **`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> `ROLE_ADMIN` only (`403` otherwise).
 
 ---
@@ -366,7 +366,7 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql` (odd versions `V1, V3, V5...`, DDL only): consolidates all `20` tables, foreign keys, `CHECK` constraints, `27` explicit partial/unique/covering `INCLUDE` indexes, and `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` adds partial unique index `ux_power_loans_active_battery` (`28` indexes total) plus `5` time-order `CHECK` constraints (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql` (even versions `V2, V4, V6...`, DML only): consolidates initial seed data (`14` buildings, `5` `class_shifts`, `17` `rooms`, `287` `desks` with `CENTER_NO_OUTLET` `extension_cord_recommended = TRUE`, `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` with `TQB-T4 = 0/10`, `46` `battery_units` using `-07` `CHARGING` units to keep counter `AVAILABLE` counts intact, `1` `staff_users` + `13` `app_users` with `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, `rtk_stats(id=1)`).
-- Post-consolidation immutability: future DDL updates advance sequentially to `schema/V5__*.sql`, and future data/seed updates advance to `seed/V4__*.sql`.
+- Post-consolidation immutability: future DDL updates advance sequentially to `schema/V5__performance_indexes.sql` (`[TARGET]` Round 11 covering/partial indexes `idx_outlet_ports_desk_cover`, `idx_power_loans_active_counter_checkout`, `idx_power_holds_active_qr_lower`), and future data/seed updates advance to `seed/V4__*.sql`.
 
 ### 7.1 Core Tables, Unified Users, Tokens, AI Tables & Spatial Columns (`schema/V1`)
 
@@ -420,7 +420,11 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
   - `idx_power_holds_expiry` (`status = 'HELD'`), `idx_desk_sessions_autoreset` (`status = 'ACTIVE'`), `idx_power_loans_due` (`status = 'ACTIVE'`)
   - `idx_rooms_building_cover`, `idx_desks_room_cover`, `idx_counters_building_cover` (`INCLUDE` covering indexes for Index-Only Scans)
   - `idx_ai_conversations_user_updated` (`INCLUDE`), `idx_ai_messages_conv_created`, `idx_ai_usage_logs_created_cover` (`INCLUDE`), `idx_ai_usage_logs_role_created`, `idx_ai_usage_logs_provider_model_created`
-- **Verification**: Hot queries and sweeper predicates pass `EXPLAIN (ANALYZE, BUFFERS)` against real PostgreSQL `18.7` (`66` ITs).
+- **Round 11 Performance Indexes (`[TARGET]`, `schema/V5__performance_indexes.sql`)**:
+  - `idx_outlet_ports_desk_cover` on `outlet_ports (desk_id, port_index) INCLUDE (outlet_type, status, id)`
+  - `idx_power_loans_active_counter_checkout` on `power_loans (counter_id, checked_out_at DESC, id DESC) WHERE status IN ('ACTIVE', 'OVERDUE')`
+  - `idx_power_holds_active_qr_lower` on `power_holds (LOWER(qr_payload)) WHERE status = 'HELD'`
+- **Verification**: Hot queries and sweeper predicates pass `EXPLAIN (ANALYZE, BUFFERS)` against real PostgreSQL `18.7`.
 
 ### 7.4 Complete 20-Table Database ER Diagram (`schema/V1`)
 

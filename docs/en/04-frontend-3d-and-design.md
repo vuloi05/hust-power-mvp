@@ -20,13 +20,14 @@
 
 ## 2. Design Tokens (`v2.0.0`, Round 3) & 26-Pair WCAG 2.2 AA Contrast Matrix
 
-### 2.1 Round 3 Token Synchronization (`frontend/src/styles/tokens.css`)
+### 2.1 Round 3 & Round 11 Token Synchronization (`frontend/src/styles/tokens.css`)
 
-| Metric / Token | Round 1–2 Baseline | Round 3 Synchronized (`tokens.css` & `DESIGN_DIRECTION.md`) |
+| Metric / Token | Round 1–2 Baseline | Round 3–11 Synchronized (`tokens.css` & `DESIGN_DIRECTION.md`) |
 | --- | --- | --- |
 | **Light Surfaces & Borders** | `#F6F7F9` / `#EAEEF3` / `#D0D7E2` / `#647284` | `--pl-bg-canvas: #F6F6F3`, `--pl-bg-subtle: #EFEFE9`, `--pl-bg-grid: #E3E3DC`, `--pl-border-subtle: #E2E2DA`, `--pl-border-control: #6B7280` |
 | **Dark Surfaces & Borders** | `#0D131A` / `#151E29` / `#1E2938` / `#2A374A` | `--pl-bg-canvas: #0B0F17`, `--pl-bg-surface: #111827`, `--pl-bg-subtle: #1A2232`, `--pl-bg-grid: #243044`, `--pl-border-subtle: #243044` |
-| **Brand Accent & Workspace Cap** | `--pl-max-workspace: 1680px` | Added `--pl-brand-accent` (`#B45309` Light / `#FBBF24` Dark) for `HustPowerLogo`, `--pl-brand-google-{blue,green,yellow,red}` (`#4285f4` / `#34a853` / `#fbbc05` / `#ea4335`) in Light & Dark for `GoogleBrandMark`; expanded `--pl-max-workspace: 1840px` for `1920x1080` displays |
+| **Brand Accent & Workspace Cap** | `--pl-max-workspace: 1680px` | Added `--pl-brand-accent` (`#B45309` Light / `#FBBF24` Dark) for `HustPowerLogo`, `--pl-brand-google-{blue,green,yellow,red}` (`#4285f4` / `#34a853` / `#fbbc05` / `#ea4335`) in Light & Dark for `GoogleBrandMark`, and `--pl-qr-bg: #FFFFFF` / `--pl-qr-fg: #111827` preserving light-background dark-module QR polarity in both themes; expanded `--pl-max-workspace: 1840px` for `1920x1080` displays |
+| **Round 11 Density & TopCV Motion Tokens (`[TARGET]`)** | Fixed `44px` controls, `4–8px` radii | `--pl-control-h: 38px` (`36–40px` band) and `--pl-control-compact-h: 34px` on `@media (pointer: fine) and (min-width: 768px)` (`--pl-touch-min: 44px` preserved on `< 768px`, `pointer: coarse`, and `.pl-auth-shell`); `--pl-radius-card: 12px`, `--pl-radius-pill: 999px`, `--pl-duration-hover: 160ms` (`0ms` under `prefers-reduced-motion: reduce`), `--pl-shadow-hover` (`0 8px 24px rgba(17,24,39,0.10)` light / `0 10px 28px rgba(0,0,0,0.55)` dark) |
 | **Font Stack** | Self-hosted `@fontsource/*` | `@fontsource/be-vietnam-pro`, `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@fontsource-variable/noto-sans-jp` (`build.assetsInlineLimit: 0`) |
 
 ### 2.2 Verified 26-Pair WCAG 2.2 AA Contrast Matrix (`>= 4.5:1` Text, `>= 3.0:1` UI)
@@ -78,8 +79,9 @@ Every map marker and legend badge encodes 4 independent channels (color + shape 
 
 ### 3.2 Tier 1 (`24x24`) & Tier 2 (`>= 32px`) Custom SVG Pipelines & `HustPowerLogo`
 
-- **Tier 1 (`Icon.tsx` + `svgo.config.mjs`)**: `24x24` `viewBox`, `2px` padding, `1.75px` stroke, `currentColor` only, `focusable="false"`, zero `<title>` tags, covering **`43` icons** (`pl-outlet`, `pl-power-bank`, `pl-desk`, `pl-building`, `pl-laptop-low-battery`, `pl-extension-cord`, `pl-refresh`, plus distinct `pl-zoom-in` / `pl-zoom-out` and navigation glyphs). `StatusMarker.tsx` uses `React.useId()` sanitization for repeated SVG patterns.
-- **Tier 2 (`HustPowerLogo.tsx`, `GoogleBrandMark.tsx`, `public/favicon.svg`, `ComplexSvg.tsx`, `svgo.tier2.config.mjs`)**:
+- **Tier 1 (`Icon.tsx` + `svgo.config.mjs`)**: `24x24` `viewBox`, `2px` padding, `1.75px` stroke, `currentColor` only, `focusable="false"`, zero `<title>` tags, covering **`45` icons** (`pl-outlet`, `pl-power-bank`, `pl-desk`, `pl-building`, `pl-laptop-low-battery`, `pl-extension-cord`, `pl-refresh`, `pl-camera`, `pl-upload`, plus distinct `pl-zoom-in` / `pl-zoom-out` and navigation glyphs). `StatusMarker.tsx` uses `React.useId()` sanitization for repeated SVG patterns.
+- **Tier 2 & In-House QR (`HustPowerLogo.tsx`, `GoogleBrandMark.tsx`, `QrMatrixSvg.tsx`, `public/favicon.svg`, `ComplexSvg.tsx`, `svgo.tier2.config.mjs`)**:
+  - **Real ISO/IEC 18004 QR Rendering & Scanning (`@hust-power/qr-encoder`, `@hust-power/qr-decoder`, `QrMatrixSvg.tsx`, `QrScannerModal.tsx`, `qrDecodeWorker.ts`, `qrPayload.ts`)**: `QrMatrixSvg.tsx` encodes live hold payloads (`powerlink://hold/<pickupCode>/<studentCode>`) with `@hust-power/qr-encoder` (`0` runtime deps, compact merged-run `<path>`, dynamic `viewBox` with `quietZone >= 4`, `data-qr-version`, `data-qr-modules`) and renders dark modules on a light background (`--pl-qr-bg`/`--pl-qr-fg`) in both Light and Dark themes. On `/staff/terminal`, `QrScannerModal.tsx` lazy-loads on demand and uses `@hust-power/qr-decoder` (cached `BarcodeDetector` fast path + pure-TS ISO/IEC 18004 GF(256) RS decoder, `0` runtime deps) with `[TARGET]` Round 11 upgrades: reusable `QrScratchBuffers`, integer box-average downscaling, `3x3` unsharp-mask blur recovery, histogram percentile contrast normalization, multi-scale pyramid (`720px`/`1280px` `'fast-video'` and up to `2048px` `'thorough'`), safe clamped ROI tracking with mandatory full-frame fallback, `requestVideoFrameCallback` scheduling, `1280x720` + continuous-focus camera constraints, and off-main-thread module Web Worker (`qrDecodeWorker.ts` with `OffscreenCanvas` + `ImageData` fallback under CSP `worker-src 'self'`), plus `"Upload QR image"` (`decodeImageFile`), `parsePowerLinkQrPayload` HID normalization, and cross-counter lookup.
   - **Bespoke Brand Emblem (`HustPowerLogo.tsx`)**: Supports `'mark'`/`'lockup'` (`viewBox="0 0 64 64"`, fusing HUST's Parabol Gate arch with a 100W electrical conduit across 4 semantic `<g>` layers and `useId()`-sanitized defs `hp-arch-*`, `hp-bolt-*`, `hp-ring-*`, `hp-clip-*`) AND **`'splash'` (`128x128` SVG, zero `<rect>`, `m.path`/`m.circle` + `useId()` `hp-splash-*`)** for the 3-phase kinetic `BrandIntroSplash`, paired with adaptive `frontend/public/favicon.svg` (`@media (prefers-color-scheme: dark)`).
   - **Official 4-Color Google Brand Mark (`GoogleBrandMark.tsx`)**: Renders the 4 standard Google `"G"` `<path>` elements (`viewBox="0 0 24 24"`, `stroke="none"`, `focusable="false"`, `aria-hidden="true"`, zero `<title>`) referencing `fill="var(--pl-brand-google-{blue,green,yellow,red})"` tokens (zero hardcoded hex, SVGO Tier 2 validated), replacing the legacy monochrome `pl-google` icon in `LoginPage.tsx` and `GoogleSandboxModal.tsx`.
   - **Hardware & Architectural Cutaways (`ComplexSvg.tsx`)**: 100W PD battery internals, round-pin adapters, 3-socket extension cords, and HUST silhouettes (`D9`, `TQB`, `C7` E-shape, `Cổng Parabol`) rendered on clean `--pl-bg-subtle`/`--pl-bg-canvas` fills with zero graph-paper `<pattern>`.
@@ -118,9 +120,9 @@ Right-handed coordinate space: `X` West -> East (`-62..+62`), `Z` North -> South
 ### 4.3 Dual 2D Architectural Blueprint + Realistic HUST 3D & `'2d'` WebGL Fallback
 
 - **Dual Mode Switcher (`OutletMapWorkspace.tsx` -> `SpatialStage.tsx`)**: `OutletMapWorkspace.tsx` (`SPATIAL_VIEW_MODE_STORAGE_KEY`) persists `'2d'` / `'3d'` in `localStorage` (`'powerlink.spatial.viewMode'`, default `'3d'`, writing only on explicit user click) and passes `viewMode` / `onViewModeChange` to `SpatialStage.tsx`.
-- **2D Architectural Blueprint (`CampusBlueprint2D`, `BuildingBlueprint2D`, `RoomBlueprint2D`)**: Derived from the Phase 1 schematic prototype (commit `0fe2f51`, superseded by `frontend/index.html` + `frontend/src/features/spatial/`) — `800x800` campus schematic with compass, roads, gates, and 14 buildings; building floor stack differentiating counter levels (`T1`/`T3`/`T4`) and rooms; and room floorplan with `wall-top` (podium/board or librarian zone + door), `wall-left` (corridor power strip), `wall-right` (windows), and desk grid with `.pl-plug-strip` port cells + `FB No.7` 4-channel legend.
-- **Realistic HUST 3D (`CampusScene3D`, `BuildingCutaway3D`, `RoomBlueprint3D`)**: Zero `<gridHelper>`; realistic campus trees, sidewalks, 5-axis roads with street signs, multi-material windowed/roofed facades, and detailed classroom interiors (`LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
-- **Lazy Loading & WebGL Resilience**: `@react-three/fiber@9.8.2` + `three@0.187.0` load via `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups`. WebGL absence, `ErrorBoundary` catch, or `webglcontextlost` (`event.preventDefault()`) falls back directly to **`'2d'`** with a `.pl-spatial-notice` banner and a `Retry 3D` button. Deterministically disposes Three.js geometries, materials, and renderers on unmount (React 19 `StrictMode` safe).
+- **2D Architectural Blueprint (`CampusBlueprint2D`, `BuildingBlueprint2D`, `RoomBlueprint2D`)**: Derived from the Phase 1 schematic prototype (commit `0fe2f51`, superseded by `frontend/index.html` + `frontend/src/features/spatial/`) — `800x800` campus schematic with compass, roads, gates, and 14 buildings; building floor stack differentiating counter levels (`T1`/`T3`/`T4`) with interactive `<button type="button">` counter pills (`>= 44px`, `onSelectCounter` jumping directly to `/lending` with that counter selected); and room floorplan with `wall-top` (podium/board or librarian zone + door), `wall-left` (corridor power strip), `wall-right` (windows), and desk grid with `.pl-plug-strip` port cells + `FB No.7` 4-channel legend.
+- **Realistic HUST 3D (`CampusScene3D`, `BuildingCutaway3D`, `RoomBlueprint3D`)**: Zero `<gridHelper>`; realistic campus trees, sidewalks, 5-axis roads with street signs, multi-material windowed/roofed facades, clickable Level-2 counter desk meshes (`onSelectCounter` jumping to `/lending` with that counter selected), and detailed classroom interiors (`LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
+- **Lazy Loading, Demand Frame Loop & WebGL Resilience**: `@react-three/fiber@9.8.2` and `three@0.187.0` load via `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups`, alongside `[TARGET]` route-level `React.lazy` splitting (`AdminLayout`, `OutletMapWorkspace`, `LendingWorkspace`, `StaffTerminalPanel`, `AiAssistantDrawer`) and dynamic `@hust-power/qr-decoder` import so `/login` stays ultra-light. `[TARGET]` `SpatialCanvas3D` runs `<Canvas frameloop="demand" shadows ... preserveDrawingBuffer: false>` (`PCFSoftShadowMap`, `dpr={[1, 1.5]}`) with explicit `invalidate()` calls on camera transitions, `OrbitControls` damping, post-mount `CanvasTexture`/`ExtrudeGeometry` effects, and `~20–30fps` pulsing beacons when `!reducedMotion`. WebGL absence, `ErrorBoundary` catch, or `webglcontextlost` (`event.preventDefault()`) falls back directly to **`'2d'`** with a `.pl-spatial-notice` banner and a `Retry 3D` button. Deterministically disposes Three.js geometries, materials, and renderers on unmount (React 19 `StrictMode` safe).
 
 ### 4.4 Frontend Component, 2D/3D Drill-Down & 4-Layer WebGL Fallback Flow
 
@@ -144,11 +146,14 @@ flowchart TD
 
 ---
 
-## 5. Choreographed Motion (`motion@14.14.0`)
+## 5. Choreographed Motion (`motion@14.14.0`) & TopCV-Inspired Surface Polish
 
 - Wrap the application root in `<MotionConfig reducedMotion="user">` and `<LazyMotion features={domAnimation}>` (using `m` components at `~5 KB` vs `~43 KB` full bundle).
-- Animate exclusively GPU-composited properties (`transform`, `opacity`, lightweight SVG `stroke-dashoffset`), targeting `60fps` and `CLS <= 0.05`. Never animate `width`, `height`, `top`, `left`, `margin`, or `padding`.
-- Honor `useReducedMotion()` inside R3F scenes by halting `useFrame` ambient animations when reduced motion is requested.
+- **TopCV-Inspired Controls & Surface Motion (`[TARGET]`, Preserving HUST Crimson & Zero-Caro Rule)**:
+  - Soft pill buttons, filter chips, and segmented controls (`--pl-radius-pill: 999px`), circular stepper/icon buttons (`999px`), and rounded cards (`--pl-radius-card: 12px`) with subtle resting border/`--pl-shadow-sm`.
+  - Under `@media (hover: hover)`, interactive buttons/pills gently lift (`transform: translateY(-1px)`) and interactive room/counter cards elevate (`transform: translateY(-2px); box-shadow: var(--pl-shadow-hover)`) over `--pl-duration-hover: 160ms` with `var(--pl-ease-standard)`, while `:active:not(:disabled)` applies `transform: translateY(0) scale(0.985)`.
+- Animate exclusively GPU-composited and color/shadow properties (`transform`, `opacity`, `background-color`, `border-color`, `color`, `box-shadow`, lightweight SVG `stroke-dashoffset`), targeting `60fps` and `CLS <= 0.05`. Never animate `width`, `height`, `top`, `left`, `margin`, or `padding`.
+- Honor `prefers-reduced-motion: reduce` and `useReducedMotion()` by zeroing `--pl-duration-hover`/`--pl-duration-fast`/`--pl-duration-base`, disabling hover `transform` lift, and halting R3F `useFrame` / demand-pulse ambient animations.
 
 ### 5.1 3-Phase Kinetic Splash (`2.7s-3.02s`), Auth-Only Sculpted 3D Robot & Compact Popup State Flow
 
@@ -184,21 +189,23 @@ stateDiagram-v2
 
 ---
 
-## 7. 4-Device Responsive Architecture (`1920x1080` & Compact `375x812`)
+## 7. 4-Device Responsive Architecture & Desktop vs. Touch Density (`1920x1080` & `375x812`)
+
+- **Round 11 Density Scaling (`[TARGET]`)**: On fine-pointer desktop/tablet (`@media (pointer: fine) and (min-width: 768px)`), workspace controls outside `.pl-auth-shell` target `36–40px` (`--pl-control-h: 38px`, `--pl-control-compact-h: 34px`) with compact `14px` `.pl-ws-shell` typography, `12px–14px` panel padding/gaps, and a `48–54px` single-row header. Mobile (`< 768px`), coarse pointers (`@media (pointer: coarse)`), and `.pl-auth-shell` (`/login`, `/forgot-password`) strictly lock `--pl-touch-min: 44px` (`>= 44x44px` targets and `/login` visual parity preserved).
 
 | Device Class | Viewport | Layout Contract |
 | --- | --- | --- |
 | **Mobile** | `375x812` (`375–430px`) | Single-row compact header (`<= 56px`), compact `44px` `PinnedActiveBar` with 1-tap **"Rời chỗ"**, compact `<= 54px` `MobileBottomNav`, collapsible filters, bottom-sheet drawer, `>= 44x44px` tap targets, `scrollWidth <= innerWidth`. |
-| **Tablet** | `768–1023px` | 2-pane split keeping the Dual 2D/3D stage prominent alongside a collapsible filter rail and slide-over inspector. |
-| **Laptop** | `1024–1439px` (`720–768px` height) | Compact top header (`52–56px`), inline filter strip, and `clamp(380px, 50vh, 450px)` stage host height keeping the map and primary actions **100% above-the-fold**. |
-| **External Desktop** | `1440–1920px+` | Bounded `--pl-max-workspace: 1840px` 3-pane command grid (`300px / 1fr / 360px` at `>= 1440px`, expanding to **`320px / 1fr / 380px`** at `>= 1720px` for `1920x1080`) with stage host `clamp(480px, 62vh, 720px)` + right inspector & 4-channel legend. |
+| **Tablet** | `768–1023px` | 2-pane split keeping the Dual 2D/3D stage prominent alongside a collapsible filter rail and slide-over inspector (`34–38px` controls on fine pointers; `>= 44px` on coarse pointers). |
+| **Laptop** | `1024–1439px` (`720–768px` height) | Compact top header (`48–54px`), inline filter strip, compact `34–38px` fine-pointer controls, and `clamp(380px, 50vh, 450px)` stage host height keeping the map and primary actions **100% above-the-fold**. |
+| **External Desktop** | `1440–1920px+` | Bounded `--pl-max-workspace: 1840px` 3-pane command grid (`300px / 1fr / 360px` at `>= 1440px`, expanding to **`320px / 1fr / 380px`** at `>= 1720px` for `1920x1080`) with stage host `clamp(480px, 62vh, 720px)`, compact desktop density, + right inspector & 4-channel legend. |
 
 ---
 
 ## 8. Frontend Quality, Lint & Testing Gates (`[EXISTS]`)
 
-- **Zero-Warning Lint & Typecheck**: `npm run lint` (`eslint@9.39.5` `--max-warnings=0`), `npx tsc --noEmit` (`typescript@6.0.3`, `strict: true`, `moduleResolution: "bundler"`), `npm run svgo:check` (`svgo@4.1.0` Tier 1 & Tier 2 validation), `npm run build` (`vite@8.4.0`).
-- **Vitest Suite**: `35` test files, **`253` Vitest tests** passing (`node:26.13.1`, covering `antiCaroGuard`, Router, kinetic `BrandIntroSplash`, auth-only `AiRobotTrigger` + sculpted `AiRobotCanvas3D` + compact `AiAssistantDrawer` popup, responsive icon-only/icon+text buttons, JWT/Register/Google/PasswordSetup/ForgotPassword Auth flows, `AdminAiPage` pure-SVG charts, Header Dropdown/Switch/Account Menu, Admin modal & RBAC, `HustPowerLogo` + 4-color `GoogleBrandMark`, Dual 2D/3D scenes, StrictMode disposal, WebGL fallback, Lending, and i18n).
+- **Zero-Warning Lint & Typecheck**: Root workspace scripts `npm run lint:packages && npm run typecheck:packages && npm run build:packages` plus frontend `npm run lint --workspace=frontend` (`eslint@9.39.5` `--max-warnings=0`), `npm --workspace=frontend exec -- tsc --noEmit` (`typescript@6.0.3`, `strict: true`, `moduleResolution: "bundler"`), `npm run svgo:check --workspace=frontend` (`svgo@4.1.0` Tier 1 & Tier 2 validation), `npm run build --workspace=frontend` (`vite@8.4.0`).
+- **Vitest Suite**: Workspace QR package unit + cross-validation tests (`npm run test:packages`) plus Frontend Vitest suite (`node:26.13.1`, covering `antiCaroGuard`, `QrMatrixSvg` real ISO/IEC 18004 round-trip decode, `QrScannerModal` camera/upload & stream teardown, `qrPayload`, Level-2 counter click-to-lending navigation, Router, kinetic `BrandIntroSplash`, auth-only `AiRobotTrigger` + `AiAssistantDrawer`, JWT/Register/Google/PasswordSetup/ForgotPassword Auth flows, `AdminAiPage`, Dual 2D/3D scenes, StrictMode disposal, WebGL fallback, Lending, and i18n).
 
 ---
 

@@ -232,6 +232,11 @@ export interface TranslationDictionary {
       readonly portsRatioFree: (free: number, total: number) => string;
       readonly portsRatioFull: (total: number) => string;
       readonly legendActiveDesk: string;
+      readonly counterJumpAria: (
+        counterCode: string,
+        availableBatteries: number,
+        totalBatteries: number,
+      ) => string;
     };
   };
   readonly onboarding: {
@@ -383,6 +388,28 @@ export interface TranslationDictionary {
     readonly actionSuccessReturn: (loanId: number) => string;
     readonly actionSuccessSwap: (loanId: number, newSerial: string) => string;
     readonly actionSuccessRestock: (counterCode: string) => string;
+    readonly scanQrCheckoutButton: string;
+    readonly uploadQrImageButton: string;
+    readonly scanQrReturnButton: string;
+    readonly qrModalCheckoutTitle: string;
+    readonly qrModalReturnTitle: string;
+    readonly qrModalSubtitle: string;
+    readonly qrCameraScanning: string;
+    readonly qrCameraUnavailable: string;
+    readonly qrCameraDenied: string;
+    readonly qrCameraSwitchButton: string;
+    readonly qrDecodeFailed: string;
+    readonly qrScanPreviewHold: (pickupCode: string, studentCode: string) => string;
+    readonly qrScanPreviewLegacyHold: (pickupCode: string) => string;
+    readonly qrScanPreviewStudent: (studentCode: string) => string;
+    readonly qrScanPreviewRaw: (raw: string) => string;
+    readonly returnLookupLabel: string;
+    readonly returnLookupPlaceholder: string;
+    readonly returnLookupButton: string;
+    readonly returnLookupSearching: string;
+    readonly matchedLoanBannerTitle: string;
+    readonly noActiveLoanForStudent: (target: string) => string;
+    readonly restockZeroDeltaNotice: string;
   };
   readonly student: {
     readonly identityBarLabel: string;

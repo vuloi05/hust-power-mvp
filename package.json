@@ -1,0 +1,23 @@
+{
+  "name": "hust-power-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "frontend"
+  ],
+  "scripts": {
+    "build:packages": "npm run build --workspace=@hust-power/qr-encoder --workspace=@hust-power/qr-decoder",
+    "test:packages": "npm test --workspace=@hust-power/qr-encoder --workspace=@hust-power/qr-decoder",
+    "typecheck:packages": "npm run typecheck --workspace=@hust-power/qr-encoder --workspace=@hust-power/qr-decoder",
+    "lint:packages": "npm run lint --workspace=@hust-power/qr-encoder --workspace=@hust-power/qr-decoder"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "26.6.11",
+    "eslint": "9.39.5",
+    "jsdom": "31.0.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

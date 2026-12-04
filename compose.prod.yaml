@@ -34,6 +34,20 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,mode=1777,size=32m
+      - /var/run:rw,noexec,nosuid,mode=0755,size=8m
+      - /var/cache/nginx:rw,noexec,nosuid,uid=101,gid=101,mode=0755,size=16m
+      - /var/log/nginx:rw,noexec,nosuid,uid=101,gid=101,mode=0755,size=16m
     logging:
       driver: json-file
       options:

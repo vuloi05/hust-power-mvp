@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useMemo } from 'react';
 import { Icon } from '../../components/Icon';
 import { useI18n } from '../../i18n';
 import { Link } from '../../router';
@@ -24,17 +24,28 @@ export function AdminLayout({ section, workspace }: AdminLayoutProps) {
   const { t } = useI18n();
   const { notifyUnauthorized } = useAuth();
 
-  const navItems: readonly {
-    readonly id: AdminSection;
-    readonly to: string;
-    readonly label: string;
-  }[] = [
-    { id: 'overview', to: '/admin/overview', label: t.admin.tabs.overview },
-    { id: 'buildings', to: '/admin/buildings', label: t.admin.tabs.buildings },
-    { id: 'users', to: '/admin/users', label: t.admin.tabs.users },
-    { id: 'reports', to: '/admin/reports', label: t.admin.tabs.reports },
-    { id: 'ai', to: '/admin/ai', label: t.admin.tabs.ai },
-  ];
+  const navItems = useMemo<
+    readonly {
+      readonly id: AdminSection;
+      readonly to: string;
+      readonly label: string;
+    }[]
+  >(
+    () => [
+      { id: 'overview', to: '/admin/overview', label: t.admin.tabs.overview },
+      { id: 'buildings', to: '/admin/buildings', label: t.admin.tabs.buildings },
+      { id: 'users', to: '/admin/users', label: t.admin.tabs.users },
+      { id: 'reports', to: '/admin/reports', label: t.admin.tabs.reports },
+      { id: 'ai', to: '/admin/ai', label: t.admin.tabs.ai },
+    ],
+    [
+      t.admin.tabs.ai,
+      t.admin.tabs.buildings,
+      t.admin.tabs.overview,
+      t.admin.tabs.reports,
+      t.admin.tabs.users,
+    ],
+  );
 
   return (
     <div className="pl-admin-shell">

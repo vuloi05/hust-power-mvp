@@ -28,25 +28,72 @@ public class AdminRepository {
     private static final String ROLE_PREFIX = "ROLE_";
 
     private static final String OVERVIEW_SQL = """
-            SELECT
-                (SELECT COUNT(*) FROM buildings) AS total_buildings,
-                (SELECT COUNT(*) FROM buildings WHERE powerlink_enabled = TRUE) AS enabled_buildings,
-                (SELECT COUNT(*) FROM desks) AS total_desks,
-                (SELECT COUNT(*) FROM desks WHERE has_outlet = TRUE) AS desks_with_outlets,
-                (SELECT COALESCE(SUM(total_ports), 0) FROM desks) AS total_outlet_ports,
-                (SELECT COALESCE(SUM(CASE
-                    WHEN has_outlet = TRUE AND status IN ('AVAILABLE', 'IN_USE')
-                    THEN free_ports ELSE 0 END), 0) FROM desks) AS free_outlet_ports,
-                (SELECT COUNT(*) FROM desks WHERE status = 'MAINTENANCE') AS maintenance_desks_count,
-                (SELECT COUNT(*) FROM desk_sessions WHERE status = 'ACTIVE') AS active_desk_sessions,
-                (SELECT COUNT(*) FROM power_holds WHERE status = 'HELD') AS active_holds,
-                (SELECT COUNT(*) FROM power_loans WHERE status IN ('ACTIVE', 'OVERDUE')) AS active_loans,
-                (SELECT COUNT(*) FROM power_loans WHERE status = 'OVERDUE') AS overdue_loans,
-                (SELECT COUNT(*) FROM desk_reports WHERE status = 'OPEN') AS open_reports_count,
-                (SELECT COALESCE(SUM(total_batteries), 0) FROM lending_counters) AS total_batteries,
-                (SELECT COALESCE(SUM(available_batteries), 0) FROM lending_counters) AS available_batteries,
-                (SELECT COALESCE(SUM(total_extension_cords), 0) FROM lending_counters) AS total_extension_cords,
-                (SELECT COALESCE(SUM(available_extension_cords), 0) FROM lending_counters) AS available_extension_cords
+            WITH buildings_agg AS (
+                SELECT COUNT(*) AS total_buildings,
+                       COUNT(*) FILTER (WHERE powerlink_enabled = TRUE) AS enabled_buildings
+                FROM buildings
+            ),
+            desks_agg AS (
+                SELECT COUNT(*) AS total_desks,
+                       COUNT(*) FILTER (WHERE has_outlet = TRUE) AS desks_with_outlets,
+                       COALESCE(SUM(total_ports), 0) AS total_outlet_ports,
+                       COALESCE(SUM(CASE
+                           WHEN has_outlet = TRUE AND status IN ('AVAILABLE', 'IN_USE')
+                           THEN free_ports ELSE 0 END), 0) AS free_outlet_ports,
+                       COUNT(*) FILTER (WHERE status = 'MAINTENANCE') AS maintenance_desks_count
+                FROM desks
+            ),
+            counters_agg AS (
+                SELECT COALESCE(SUM(total_batteries), 0) AS total_batteries,
+                       COALESCE(SUM(available_batteries), 0) AS available_batteries,
+                       COALESCE(SUM(total_extension_cords), 0) AS total_extension_cords,
+                       COALESCE(SUM(available_extension_cords), 0) AS available_extension_cords
+                FROM lending_counters
+            ),
+            loans_agg AS (
+                SELECT COUNT(*) AS active_loans,
+                       COUNT(*) FILTER (WHERE status = 'OVERDUE') AS overdue_loans
+                FROM power_loans
+                WHERE status IN ('ACTIVE', 'OVERDUE')
+            ),
+            sessions_agg AS (
+                SELECT COUNT(*) AS active_desk_sessions
+                FROM desk_sessions
+                WHERE status = 'ACTIVE'
+            ),
+            holds_agg AS (
+                SELECT COUNT(*) AS active_holds
+                FROM power_holds
+                WHERE status = 'HELD'
+            ),
+            reports_agg AS (
+                SELECT COUNT(*) AS open_reports_count
+                FROM desk_reports
+                WHERE status = 'OPEN'
+            )
+            SELECT ba.total_buildings,
+                   ba.enabled_buildings,
+                   da.total_desks,
+                   da.desks_with_outlets,
+                   da.total_outlet_ports,
+                   da.free_outlet_ports,
+                   da.maintenance_desks_count,
+                   sa.active_desk_sessions,
+                   ha.active_holds,
+                   la.active_loans,
+                   la.overdue_loans,
+                   ra.open_reports_count,
+                   ca.total_batteries,
+                   ca.available_batteries,
+                   ca.total_extension_cords,
+                   ca.available_extension_cords
+            FROM buildings_agg ba
+            CROSS JOIN desks_agg da
+            CROSS JOIN counters_agg ca
+            CROSS JOIN loans_agg la
+            CROSS JOIN sessions_agg sa
+            CROSS JOIN holds_agg ha
+            CROSS JOIN reports_agg ra
             """;
 
     private static final String BUILDINGS_SELECT_SQL = """

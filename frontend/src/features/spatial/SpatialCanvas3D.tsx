@@ -45,6 +45,7 @@ export interface SpatialCanvas3DProps {
   readonly activeUserDeskId: number | null;
   readonly onSelectRoom: (roomCode: string) => void;
   readonly onSelectDesk: (deskId: number) => void;
+  readonly onSelectCounter?: (counterId: number) => void;
   readonly reducedMotion: boolean;
   readonly hasActiveDeskFilter?: boolean;
   readonly roomLandmarkLabels?: RoomLandmarkLabels;
@@ -74,32 +75,41 @@ function FirstFrameNotifier({ onFirstFrame }: { readonly onFirstFrame: () => voi
 function SceneInvalidator({
   level,
   selectedBuildingCode,
+  selectedFloorNumber,
   selectedRoomCode,
   cameraPresetKey,
   buildings,
   buildingRooms,
+  buildingCounters,
   desks,
+  isDark,
 }: {
   readonly level: SpatialLevel;
   readonly selectedBuildingCode: string | null;
+  readonly selectedFloorNumber: number | null;
   readonly selectedRoomCode: string | null;
   readonly cameraPresetKey: string;
   readonly buildings: readonly CampusBuildingItem[];
   readonly buildingRooms: readonly RoomFloorItem[];
+  readonly buildingCounters: readonly CounterFloorItem[];
   readonly desks: readonly DeskItem[];
+  readonly isDark: boolean;
 }) {
   const invalidate = useThree((state) => state.invalidate);
 
   useEffect(() => {
     invalidate();
   }, [
+    buildingCounters,
     buildings,
     buildingRooms,
     cameraPresetKey,
     desks,
     invalidate,
+    isDark,
     level,
     selectedBuildingCode,
+    selectedFloorNumber,
     selectedRoomCode,
   ]);
 
@@ -216,7 +226,9 @@ function CameraRig({
       return;
     }
 
+    let shouldInvalidate = false;
     if (isTransitioningRef.current) {
+      shouldInvalidate = true;
       if (reducedMotion) {
         state.camera.position.copy(desiredPosRef.current);
         controls.target.copy(desiredTargetRef.current);
@@ -237,7 +249,10 @@ function CameraRig({
       }
     }
 
-    controls.update();
+    const controlsMoved = controls.update();
+    if (shouldInvalidate || controlsMoved) {
+      invalidate();
+    }
   });
 
   const camera = store.getState().camera;
@@ -261,6 +276,96 @@ function CameraRig({
   );
 }
 
+function SceneLevelContent({
+  level,
+  buildings,
+  selectedBuilding,
+  selectedBuildingCode,
+  onSelectBuilding,
+  selectedFloorNumber,
+  onSelectFloor,
+  buildingRooms,
+  buildingCounters,
+  selectedRoom,
+  desks,
+  selectedDeskId,
+  activeUserDeskId,
+  onSelectRoom,
+  onSelectDesk,
+  onSelectCounter,
+  palette,
+  reducedMotion,
+  hasActiveDeskFilter,
+  roomLandmarkLabels,
+}: {
+  readonly level: SpatialLevel;
+  readonly buildings: readonly CampusBuildingItem[];
+  readonly selectedBuilding: CampusBuildingItem | null;
+  readonly selectedBuildingCode: string | null;
+  readonly onSelectBuilding: (buildingCode: string) => void;
+  readonly selectedFloorNumber: number | null;
+  readonly onSelectFloor: (floorNumber: number) => void;
+  readonly buildingRooms: readonly RoomFloorItem[];
+  readonly buildingCounters: readonly CounterFloorItem[];
+  readonly selectedRoom: RoomDetailItem | null;
+  readonly desks: readonly DeskItem[];
+  readonly selectedDeskId: number | null;
+  readonly activeUserDeskId: number | null;
+  readonly onSelectRoom: (roomCode: string) => void;
+  readonly onSelectDesk: (deskId: number) => void;
+  readonly onSelectCounter?: (counterId: number) => void;
+  readonly palette: ReturnType<typeof useSpatialThemePalette>;
+  readonly reducedMotion: boolean;
+  readonly hasActiveDeskFilter: boolean;
+  readonly roomLandmarkLabels?: RoomLandmarkLabels;
+}) {
+  const invalidate = useThree((state) => state.invalidate);
+
+  return (
+    <>
+      {level === 'campus' && (
+        <CampusScene3D
+          buildings={buildings}
+          selectedBuildingCode={selectedBuildingCode}
+          onSelectBuilding={onSelectBuilding}
+          palette={palette}
+          reducedMotion={reducedMotion}
+          onInvalidate={invalidate}
+        />
+      )}
+
+      {level === 'building' && (
+        <BuildingCutaway3D
+          building={selectedBuilding}
+          selectedFloorNumber={selectedFloorNumber}
+          onSelectFloor={onSelectFloor}
+          buildingRooms={buildingRooms}
+          buildingCounters={buildingCounters}
+          onSelectRoom={onSelectRoom}
+          onSelectCounter={onSelectCounter}
+          palette={palette}
+          onInvalidate={invalidate}
+        />
+      )}
+
+      {level === 'room' && selectedRoom && (
+        <RoomBlueprint3D
+          room={selectedRoom}
+          desks={desks}
+          selectedDeskId={selectedDeskId}
+          activeUserDeskId={activeUserDeskId}
+          onSelectDesk={onSelectDesk}
+          palette={palette}
+          reducedMotion={reducedMotion}
+          hasActiveFilter={hasActiveDeskFilter}
+          landmarkLabels={roomLandmarkLabels}
+          onInvalidate={invalidate}
+        />
+      )}
+    </>
+  );
+}
+
 export default function SpatialCanvas3D({
   level,
   buildings,
@@ -276,6 +381,7 @@ export default function SpatialCanvas3D({
   activeUserDeskId,
   onSelectRoom,
   onSelectDesk,
+  onSelectCounter,
   reducedMotion,
   hasActiveDeskFilter = false,
   roomLandmarkLabels,
@@ -399,14 +505,14 @@ export default function SpatialCanvas3D({
         </div>
       )}
       <Canvas
-        frameloop={reducedMotion ? 'demand' : 'always'}
-        shadows="percentage"
-        dpr={[1, 2]}
+        frameloop="demand"
+        shadows
+        dpr={[1, 1.5]}
         camera={{ position: [0, 58, 72], fov: 42, near: 0.5, far: 400 }}
         gl={{
           antialias: true,
           powerPreference: 'high-performance',
-          preserveDrawingBuffer: true,
+          preserveDrawingBuffer: false,
         }}
         onCreated={({ gl, invalidate }) => {
           invalidateRef.current = invalidate;
@@ -434,11 +540,14 @@ export default function SpatialCanvas3D({
         <SceneInvalidator
           level={level}
           selectedBuildingCode={selectedBuildingCode}
+          selectedFloorNumber={selectedFloorNumber}
           selectedRoomCode={selectedRoom?.code ?? null}
           cameraPresetKey={cameraPresetKey}
           buildings={buildings}
           buildingRooms={buildingRooms}
+          buildingCounters={buildingCounters}
           desks={desks}
+          isDark={palette.isDark}
         />
         <color attach="background" args={[palette.bgCanvas.getHex()]} />
         <ambientLight intensity={palette.isDark ? 0.65 : 0.78} />
@@ -458,41 +567,28 @@ export default function SpatialCanvas3D({
           cameraSignal={cameraSignal}
         />
 
-        {level === 'campus' && (
-          <CampusScene3D
-            buildings={buildings}
-            selectedBuildingCode={selectedBuildingCode}
-            onSelectBuilding={onSelectBuilding}
-            palette={palette}
-            reducedMotion={reducedMotion}
-          />
-        )}
-
-        {level === 'building' && (
-          <BuildingCutaway3D
-            building={selectedBuilding}
-            selectedFloorNumber={selectedFloorNumber}
-            onSelectFloor={onSelectFloor}
-            buildingRooms={buildingRooms}
-            buildingCounters={buildingCounters}
-            onSelectRoom={onSelectRoom}
-            palette={palette}
-          />
-        )}
-
-        {level === 'room' && selectedRoom && (
-          <RoomBlueprint3D
-            room={selectedRoom}
-            desks={desks}
-            selectedDeskId={selectedDeskId}
-            activeUserDeskId={activeUserDeskId}
-            onSelectDesk={onSelectDesk}
-            palette={palette}
-            reducedMotion={reducedMotion}
-            hasActiveFilter={hasActiveDeskFilter}
-            landmarkLabels={roomLandmarkLabels}
-          />
-        )}
+        <SceneLevelContent
+          level={level}
+          buildings={buildings}
+          selectedBuilding={selectedBuilding}
+          selectedBuildingCode={selectedBuildingCode}
+          onSelectBuilding={onSelectBuilding}
+          selectedFloorNumber={selectedFloorNumber}
+          onSelectFloor={onSelectFloor}
+          buildingRooms={buildingRooms}
+          buildingCounters={buildingCounters}
+          selectedRoom={selectedRoom}
+          desks={desks}
+          selectedDeskId={selectedDeskId}
+          activeUserDeskId={activeUserDeskId}
+          onSelectRoom={onSelectRoom}
+          onSelectDesk={onSelectDesk}
+          onSelectCounter={onSelectCounter}
+          palette={palette}
+          reducedMotion={reducedMotion}
+          hasActiveDeskFilter={hasActiveDeskFilter}
+          roomLandmarkLabels={roomLandmarkLabels}
+        />
       </Canvas>
     </div>
   );

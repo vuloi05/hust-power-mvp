@@ -1,5 +1,6 @@
 package vn.edu.hust.powerlink.outlet;
 
+import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -7,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.jdbc.core.SqlTypeValue;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -138,6 +140,12 @@ public class DeskMutationRepository {
             """;
 
     private static final String FIND_NEARBY_AVAILABLE_ROOMS_SQL = """
+            WITH target_rooms AS (
+                SELECT r2.id
+                FROM rooms r2
+                WHERE r2.id <> :roomId
+                  AND r2.building_id = (SELECT r3.building_id FROM rooms r3 WHERE r3.id = :roomId)
+            )
             SELECT r.code,
                    r.name_vi,
                    r.name_en,
@@ -174,19 +182,69 @@ public class DeskMutationRepository {
                              AND d.free_ports >= 1
                        ) AS available_desks_count
                 FROM desks d
+                JOIN target_rooms tr ON tr.id = d.room_id
                 GROUP BY d.room_id
             ) ds ON ds.room_id = r.id
             LEFT JOIN (
                 SELECT d.room_id,
                        ARRAY_AGG(DISTINCT op.outlet_type ORDER BY op.outlet_type) AS outlet_types
                 FROM desks d
+                JOIN target_rooms tr ON tr.id = d.room_id
                 JOIN outlet_ports op ON op.desk_id = d.id
                 GROUP BY d.room_id
             ) ot ON ot.room_id = r.id
             WHERE b.powerlink_enabled = TRUE
-              AND r.id <> :roomId
-              AND r.building_id = (SELECT r2.building_id FROM rooms r2 WHERE r2.id = :roomId)
               AND ds.free_ports > 0
+            """;
+
+    private static final String BATCH_RELEASE_AND_RESTORE_DESKS_SQL = """
+            WITH targets AS (
+                SELECT t.desk_id,
+                       t.release_limit
+                FROM UNNEST(:deskIds, :portCounts) AS t(desk_id, release_limit)
+                ORDER BY t.desk_id ASC
+            ),
+            ranked_ports AS (
+                SELECT op.id,
+                       op.desk_id,
+                       t.release_limit,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY op.desk_id
+                           ORDER BY op.port_index ASC, op.id ASC
+                       ) AS rn
+                FROM outlet_ports op
+                JOIN targets t ON t.desk_id = op.desk_id
+                WHERE op.status = 'IN_USE'
+            ),
+            ports_to_release AS (
+                SELECT id, desk_id
+                FROM ranked_ports
+                WHERE rn <= release_limit
+                ORDER BY id ASC
+            ),
+            released AS (
+                UPDATE outlet_ports op
+                SET status = 'AVAILABLE'
+                FROM ports_to_release ptr
+                WHERE op.id = ptr.id
+                RETURNING op.desk_id
+            ),
+            released_counts AS (
+                SELECT t.desk_id,
+                       COALESCE(COUNT(r.desk_id), 0)::integer AS released_count
+                FROM targets t
+                LEFT JOIN released r ON r.desk_id = t.desk_id
+                GROUP BY t.desk_id
+            )
+            UPDATE desks d
+            SET free_ports = LEAST(d.total_ports, d.free_ports + rc.released_count),
+                status = CASE
+                    WHEN LEAST(d.total_ports, d.free_ports + rc.released_count) > 0 THEN 'AVAILABLE'
+                    ELSE d.status
+                END,
+                last_verified_at = :now
+            FROM released_counts rc
+            WHERE d.id = rc.desk_id
             """;
 
     private static final String ATOMIC_CLAIM_DESK_SQL = """
@@ -521,6 +579,32 @@ public class DeskMutationRepository {
         jdbcTemplate.update(sql, params);
     }
 
+    public void batchReleaseAndRestoreDesks(List<DeskPortResetTarget> targets, Instant now) {
+        if (targets.isEmpty()) {
+            return;
+        }
+        Long[] deskIds = new Long[targets.size()];
+        Integer[] portCounts = new Integer[targets.size()];
+        for (int i = 0; i < targets.size(); i++) {
+            DeskPortResetTarget target = targets.get(i);
+            deskIds[i] = target.deskId();
+            portCounts[i] = target.portCount();
+        }
+        SqlTypeValue deskIdsValue = (ps, paramIndex, sqlType, typeName) -> {
+            Array sqlArray = ps.getConnection().createArrayOf("bigint", deskIds);
+            ps.setArray(paramIndex, sqlArray);
+        };
+        SqlTypeValue portCountsValue = (ps, paramIndex, sqlType, typeName) -> {
+            Array sqlArray = ps.getConnection().createArrayOf("integer", portCounts);
+            ps.setArray(paramIndex, sqlArray);
+        };
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("deskIds", deskIdsValue)
+                .addValue("portCounts", portCountsValue)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        jdbcTemplate.update(BATCH_RELEASE_AND_RESTORE_DESKS_SQL, params);
+    }
+
     public void applyReportState(long deskId, ReportableDeskStatus targetStatus, Instant now) {
         String deskSql = switch (targetStatus) {
             case AVAILABLE -> """
@@ -721,6 +805,9 @@ public class DeskMutationRepository {
             int totalPorts,
             int freePorts
     ) {
+    }
+
+    public record DeskPortResetTarget(long deskId, int portCount) {
     }
 
     public record LockedSession(

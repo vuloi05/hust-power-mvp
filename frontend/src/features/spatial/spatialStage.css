@@ -4,7 +4,8 @@
   gap: var(--pl-space-3);
   background-color: var(--pl-bg-surface);
   border: 1px solid var(--pl-border-subtle);
-  border-radius: var(--pl-radius-lg);
+  border-radius: var(--pl-radius-card);
+  box-shadow: var(--pl-shadow-sm);
   padding: var(--pl-space-3);
   min-width: 0;
 }
@@ -31,9 +32,9 @@
   display: inline-flex;
   align-items: center;
   gap: var(--pl-space-1);
-  min-height: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
   padding: 0 var(--pl-space-3);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-border-control);
   background-color: var(--pl-bg-surface);
   color: var(--pl-text-primary);
@@ -42,6 +43,11 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-spatial-crumb-btn:hover {
@@ -52,9 +58,9 @@
   display: inline-flex;
   align-items: center;
   gap: var(--pl-space-1);
-  min-height: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
   padding: 0 var(--pl-space-3);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-pill);
   background-color: var(--pl-brand-subtle);
   color: var(--pl-brand-subtle-fg);
   border: 1px solid var(--pl-border-subtle);
@@ -73,11 +79,11 @@
 .pl-spatial-segmented {
   display: inline-flex;
   align-items: center;
-  padding: 0;
-  border-radius: var(--pl-radius-md);
+  padding: 2px;
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-border-control);
   background-color: var(--pl-bg-subtle);
-  gap: 0;
+  gap: 2px;
   overflow: hidden;
 }
 
@@ -85,10 +91,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: var(--pl-touch-min);
-  min-width: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
+  min-width: var(--pl-control-h);
   padding: 0 var(--pl-space-3);
-  border-radius: 0;
+  border-radius: var(--pl-radius-pill);
   border: 0;
   background-color: transparent;
   color: var(--pl-text-secondary);
@@ -97,6 +103,10 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    color var(--pl-duration-hover) var(--pl-ease-standard),
+    transform var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-spatial-seg-btn:hover:not(:disabled) {
@@ -125,10 +135,10 @@
   align-items: center;
   justify-content: center;
   gap: var(--pl-space-1);
-  min-height: var(--pl-touch-min);
-  min-width: var(--pl-touch-min);
-  padding: 0 var(--pl-space-2);
-  border-radius: var(--pl-radius-md);
+  min-height: var(--pl-control-h);
+  min-width: var(--pl-control-h);
+  padding: 0;
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-border-control);
   background-color: var(--pl-bg-surface);
   color: var(--pl-text-primary);
@@ -136,6 +146,11 @@
   font-size: var(--pl-text-xs);
   font-weight: 600;
   cursor: pointer;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-spatial-icon-btn:hover {
@@ -148,7 +163,7 @@
   gap: var(--pl-space-1);
   min-height: var(--pl-touch-min);
   padding: 0 var(--pl-space-3);
-  border-radius: var(--pl-radius-md);
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-border-control);
   background-color: var(--pl-bg-subtle);
   color: var(--pl-text-primary);
@@ -157,6 +172,10 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-spatial-notice {
@@ -175,9 +194,9 @@
 }
 
 .pl-spatial-notice-retry {
-  min-height: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
   padding: 0 var(--pl-space-3);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-status-powerbank-ready-border);
   background-color: var(--pl-bg-surface);
   color: var(--pl-text-primary);
@@ -385,10 +404,10 @@
   align-items: center;
   justify-content: center;
   gap: var(--pl-space-1);
-  min-height: var(--pl-touch-min);
-  min-width: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
+  min-width: var(--pl-control-h);
   padding: var(--pl-space-1) var(--pl-space-3);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-border-control);
   background-color: var(--pl-bg-surface);
   color: var(--pl-text-primary);
@@ -397,6 +416,12 @@
   font-weight: 600;
   cursor: pointer;
   font-variant-numeric: tabular-nums;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-spatial-building-chip--active {
@@ -479,9 +504,9 @@
   display: inline-flex;
   align-items: center;
   gap: var(--pl-space-2);
-  min-height: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
   padding: var(--pl-space-1) var(--pl-space-3);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-border-control);
   background-color: var(--pl-bg-surface);
   color: var(--pl-text-primary);
@@ -490,6 +515,11 @@
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    color var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-spatial-floor-btn[aria-pressed='true'] {
@@ -508,9 +538,10 @@
   display: inline-flex;
   align-items: center;
   gap: var(--pl-space-2);
-  min-height: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
+  min-width: var(--pl-control-h);
   padding: var(--pl-space-1) var(--pl-space-3);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-status-powerbank-ready-border);
   background-color: var(--pl-status-powerbank-ready-bg);
   color: var(--pl-status-powerbank-ready-fg);
@@ -518,15 +549,28 @@
   font-size: var(--pl-text-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
+}
+
+.pl-spatial-counter-btn {
+  cursor: pointer;
+  text-align: left;
+}
+
+.pl-spatial-counter-btn:hover {
+  border-color: var(--pl-brand-primary);
 }
 
 .pl-spatial-room-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--pl-space-2);
-  min-height: var(--pl-touch-min);
+  min-height: var(--pl-control-compact-h);
   padding: var(--pl-space-1) var(--pl-space-3);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-pill);
   border: 1px solid var(--pl-border-control);
   background-color: var(--pl-bg-subtle);
   color: var(--pl-text-primary);
@@ -536,6 +580,11 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-spatial-room-btn:hover {
@@ -720,12 +769,16 @@
   min-height: 82px;
   min-width: var(--pl-touch-min);
   padding: var(--pl-space-2);
-  border-radius: var(--pl-radius-sm);
+  border-radius: var(--pl-radius-md);
   border: 2px solid var(--pl-border-control);
   background-color: var(--pl-bg-surface);
   color: var(--pl-text-primary);
   text-align: left;
   cursor: pointer;
+  transition:
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-desk-tile--available {
@@ -1346,5 +1399,76 @@
     min-width: 0;
     max-width: 100%;
     padding: var(--pl-space-2);
+  }
+}
+
+@media (hover: hover) {
+  .pl-spatial-crumb-btn:hover,
+  .pl-spatial-icon-btn:hover,
+  .pl-spatial-building-chip:hover,
+  .pl-spatial-floor-btn:hover,
+  .pl-spatial-room-btn:hover,
+  .pl-spatial-counter-btn:hover,
+  .pl-desk-tile:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--pl-shadow-sm);
+  }
+}
+
+.pl-spatial-crumb-btn:active,
+.pl-spatial-icon-btn:active,
+.pl-spatial-seg-btn:active:not(:disabled),
+.pl-spatial-building-chip:active,
+.pl-spatial-floor-btn:active,
+.pl-spatial-room-btn:active,
+.pl-spatial-counter-btn:active,
+.pl-desk-tile:active {
+  transform: translateY(0) scale(0.985);
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  .pl-spatial-building-chip,
+  .pl-spatial-icon-btn,
+  .pl-spatial-seg-btn,
+  .pl-spatial-crumb-btn,
+  .pl-spatial-floor-btn,
+  .pl-spatial-room-btn {
+    min-height: var(--pl-touch-min);
+  }
+
+  .pl-spatial-building-chip,
+  .pl-spatial-icon-btn,
+  .pl-spatial-seg-btn {
+    min-width: var(--pl-touch-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-spatial-crumb-btn,
+  .pl-spatial-crumb-btn:hover,
+  .pl-spatial-crumb-btn:active,
+  .pl-spatial-seg-btn,
+  .pl-spatial-seg-btn:active,
+  .pl-spatial-icon-btn,
+  .pl-spatial-icon-btn:hover,
+  .pl-spatial-icon-btn:active,
+  .pl-spatial-collapse-btn,
+  .pl-spatial-building-chip,
+  .pl-spatial-building-chip:hover,
+  .pl-spatial-building-chip:active,
+  .pl-spatial-floor-btn,
+  .pl-spatial-floor-btn:hover,
+  .pl-spatial-floor-btn:active,
+  .pl-spatial-counter-pill,
+  .pl-spatial-counter-btn:hover,
+  .pl-spatial-counter-btn:active,
+  .pl-spatial-room-btn,
+  .pl-spatial-room-btn:hover,
+  .pl-spatial-room-btn:active,
+  .pl-desk-tile,
+  .pl-desk-tile:hover,
+  .pl-desk-tile:active {
+    transition-duration: 0ms;
+    transform: none;
   }
 }

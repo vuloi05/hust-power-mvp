@@ -755,4 +755,26 @@ describe('API client & defensive guards D1-D10', () => {
     await expect(client.request('/v1/rooms')).rejects.toMatchObject({ name: 'AbortError' });
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
+
+  it('R10: serializes array query parameters as CSV in getStaffLoans({ studentCode, status: ["ACTIVE", "OVERDUE"] })', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const client = createApiClient({
+      fetchImpl: fetchMock,
+      getStaffToken: () => 'staff-token-csv',
+    });
+
+    await getStaffLoans(
+      { studentCode: ' 20235776 ', status: ['ACTIVE', 'OVERDUE'] },
+      client,
+    );
+
+    const calledUrl = String(fetchMock.mock.calls[0]?.[0]);
+    expect(calledUrl).toBe('/api/v1/staff/loans?status=ACTIVE%2COVERDUE&studentCode=20235776');
+  });
 });

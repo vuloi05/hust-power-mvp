@@ -1406,7 +1406,11 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     }
   });
 
-  await it("T3-19: AI Bot Hold (confirm -> stateChanged) x Staff QR Checkout x AI Bot Extend +30m x Staff Return", async () => {
+  await it("T3-19: AI Bot Hold (confirm -> stateChanged) x Staff QR Checkout x AI Bot Extend +30m x Staff Return", async (t) => {
+    if (!config.mockMode) {
+      t.skip("Skipped in live mode per AI free-tier anti-spam policy");
+      return;
+    }
     const tracker = new TestTracker();
     const { studentCode, token } = await createAuthenticatedStudent(client, "T319AI");
     const d9 = await findCounterByCode(client, "D9-T1");
@@ -1464,7 +1468,11 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     }
   });
 
-  await it("T3-20: AI Bot Desk Check-in x Room Map ETag Invalidation x AI Bot Leave Desk", async () => {
+  await it("T3-20: AI Bot Desk Check-in x Room Map ETag Invalidation x AI Bot Leave Desk", async (t) => {
+    if (!config.mockMode) {
+      t.skip("Skipped in live mode per AI free-tier anti-spam policy");
+      return;
+    }
     const tracker = new TestTracker();
     const { studentCode, token } = await createAuthenticatedStudent(client, "T320DK");
 
@@ -1535,13 +1543,15 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const anonDisabled = await client.aiChat({ message: "Check D9" });
       assertProblemDetailSchema(anonDisabled, 401, "UNAUTHORIZED_STAFF", "T3-21 anonymous disabled");
 
-      const restrictedHold = await client.aiChat(
-        { message: "Giu pin 100W o quay D9-T1 giup toi", language: "vi" },
-        { bearerToken: stuToken },
-      );
-      assert.equal(restrictedHold.status, 200);
-      assert.equal(restrictedHold.json?.pendingAction, null);
-      assert.equal((restrictedHold.json?.stateChanged ?? []).length, 0);
+      if (config.mockMode) {
+        const restrictedHold = await client.aiChat(
+          { message: "Giu pin 100W o quay D9-T1 giup toi", language: "vi" },
+          { bearerToken: stuToken },
+        );
+        assert.equal(restrictedHold.status, 200);
+        assert.equal(restrictedHold.json?.pendingAction, null);
+        assert.equal((restrictedHold.json?.stateChanged ?? []).length, 0);
+      }
 
       const restoredFlags = await client.adminUpdateAiConfig(adminToken, {
         guestChatEnabled: true,
@@ -1557,23 +1567,25 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
         "T3-21 anonymous blocked even when guestChatEnabled=true",
       );
 
-      const enabledHold = await client.aiChat(
-        { message: "Giu pin 100W o quay D9-T1 giup toi", language: "vi" },
-        { bearerToken: stuToken },
-      );
-      assert.equal(enabledHold.status, 200);
-      const pending = assertPresent(enabledHold.json?.pendingAction, "T3-21 restored pendingAction");
-      const confirmHold = await client.aiConfirmAction(pending.actionId, { bearerToken: stuToken });
-      assert.equal(confirmHold.status, 200);
-      assert.ok(confirmHold.json?.stateChanged.includes("lending"));
+      if (config.mockMode) {
+        const enabledHold = await client.aiChat(
+          { message: "Giu pin 100W o quay D9-T1 giup toi", language: "vi" },
+          { bearerToken: stuToken },
+        );
+        assert.equal(enabledHold.status, 200);
+        const pending = assertPresent(enabledHold.json?.pendingAction, "T3-21 restored pendingAction");
+        const confirmHold = await client.aiConfirmAction(pending.actionId, { bearerToken: stuToken });
+        assert.equal(confirmHold.status, 200);
+        assert.ok(confirmHold.json?.stateChanged.includes("lending"));
 
-      const statusRes = await client.getStudentLendingStatus({ bearerToken: stuToken });
-      assert.ok(statusRes.json?.activeHold);
-      tracker.trackHold({
-        holdId: statusRes.json.activeHold.holdId,
-        studentCode,
-        bearerToken: stuToken,
-      });
+        const statusRes = await client.getStudentLendingStatus({ bearerToken: stuToken });
+        assert.ok(statusRes.json?.activeHold);
+        tracker.trackHold({
+          holdId: statusRes.json.activeHold.holdId,
+          studentCode,
+          bearerToken: stuToken,
+        });
+      }
     } finally {
       await client.adminUpdateAiConfig(adminToken, {
         guestChatEnabled: original.json?.guestChatEnabled ?? false,
@@ -1602,8 +1614,10 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     const tok2 = assertPresent(refreshed.json?.token, "T3-22 rotated token");
     const refresh2 = assertPresent(extractRefreshCookie(refreshed.headers), "T3-22 rotated refresh");
 
-    const okBefore = await client.aiChat({ message: "Check D9" }, { bearerToken: tok2 });
-    assert.equal(okBefore.status, 200);
+    if (config.mockMode) {
+      const okBefore = await client.aiChat({ message: "Check D9" }, { bearerToken: tok2 });
+      assert.equal(okBefore.status, 200);
+    }
 
     const logout = await client.logout({ bearerToken: tok2, cookie: refresh2 });
     assert.equal(logout.status, 204);
@@ -1618,11 +1632,17 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     const relogin = await client.login({ username: code, password });
     assert.equal(relogin.status, 200);
     const tok3 = assertPresent(relogin.json?.token, "T3-22 relogin token");
-    const okAfter = await client.aiChat({ message: "Check D9" }, { bearerToken: tok3 });
-    assert.equal(okAfter.status, 200);
+    if (config.mockMode) {
+      const okAfter = await client.aiChat({ message: "Check D9" }, { bearerToken: tok3 });
+      assert.equal(okAfter.status, 200);
+    }
   });
 
-  await it("T3-23: AI SSE Streaming (stream=true) x Trilingual (vi/en/ja) x Gateway Proxy Headers", async () => {
+  await it("T3-23: AI SSE Streaming (stream=true) x Trilingual (vi/en/ja) x Gateway Proxy Headers", async (t) => {
+    if (!config.mockMode) {
+      t.skip("Skipped in live mode per AI free-tier anti-spam policy");
+      return;
+    }
     const { token } = await createAuthenticatedStudent(client, "T323SS");
     for (const [lang, msg] of [
       ["vi", "Phong D9 nao con o cam?"],
@@ -1650,25 +1670,31 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     const beforeReqs = beforeUsage.json?.summary.totalRequests ?? 0;
     const beforeTokens = beforeUsage.json?.summary.totalTokens ?? 0;
 
-    const chatRes = await client.aiChat(
-      {
-        message: "Check available 100W power banks at D9-T1 and TQB-T3",
-        language: "en",
-      },
-      { bearerToken: token },
-    );
-    assert.equal(chatRes.status, 200);
+    if (config.mockMode) {
+      const chatRes = await client.aiChat(
+        {
+          message: "Check available 100W power banks at D9-T1 and TQB-T3",
+          language: "en",
+        },
+        { bearerToken: token },
+      );
+      assert.equal(chatRes.status, 200);
+    }
 
     const [afterUsage, routerStatus] = await Promise.all([
       client.adminGetAiUsage(adminToken, "24h"),
       client.adminGetAiRouterStatus(adminToken),
     ]);
     assert.equal(afterUsage.status, 200);
-    assert.ok((afterUsage.json?.summary.totalRequests ?? 0) >= beforeReqs + 1);
-    assert.ok((afterUsage.json?.summary.totalTokens ?? 0) > beforeTokens);
-
     assert.equal(routerStatus.status, 200);
-    const totalKeyUsage = (routerStatus.json?.keys ?? []).reduce((acc, k) => acc + k.usageCount, 0);
-    assert.ok(totalKeyUsage >= 1);
+    if (config.mockMode) {
+      assert.ok((afterUsage.json?.summary.totalRequests ?? 0) >= beforeReqs + 1);
+      assert.ok((afterUsage.json?.summary.totalTokens ?? 0) > beforeTokens);
+      const totalKeyUsage = (routerStatus.json?.keys ?? []).reduce((acc, k) => acc + k.usageCount, 0);
+      assert.ok(totalKeyUsage >= 1);
+    } else {
+      assert.ok((afterUsage.json?.summary.totalRequests ?? 0) >= beforeReqs);
+      assert.ok((afterUsage.json?.summary.totalTokens ?? 0) >= beforeTokens);
+    }
   });
 });

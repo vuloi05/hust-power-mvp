@@ -126,8 +126,11 @@ body {
   text-decoration: none;
   cursor: pointer;
   transition:
-    background-color var(--pl-duration-fast) var(--pl-ease-standard),
-    border-color var(--pl-duration-fast) var(--pl-ease-standard);
+    transform var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
 }
 
 .pl-btn-label-desktop {
@@ -147,6 +150,7 @@ body {
     width: var(--pl-touch-min);
     min-width: var(--pl-touch-min);
     min-height: var(--pl-touch-min);
+    border-radius: var(--pl-radius-pill);
   }
 }
 
@@ -171,7 +175,7 @@ body {
   }
 }
 
-.pl-btn:hover {
+.pl-btn:hover:not(:disabled) {
   background-color: var(--pl-bg-subtle);
 }
 
@@ -181,9 +185,24 @@ body {
   color: var(--pl-text-inverse);
 }
 
-.pl-btn-primary:hover {
+.pl-btn-primary:hover:not(:disabled) {
   background-color: var(--pl-brand-primary-hover);
   border-color: var(--pl-brand-primary-hover);
+}
+
+@media (hover: hover) {
+  .pl-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: var(--pl-shadow-sm);
+  }
+
+  .pl-btn-primary:hover:not(:disabled) {
+    box-shadow: var(--pl-shadow-hover);
+  }
+}
+
+.pl-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
 }
 
 .pl-btn:disabled {
@@ -629,6 +648,13 @@ a:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .pl-btn,
+  .pl-btn:hover:not(:disabled),
+  .pl-btn:active:not(:disabled) {
+    transition-duration: 0ms;
+    transform: none;
+  }
+
   .pl-svg-energy-flow {
     animation: none;
     stroke-dasharray: none;

@@ -148,12 +148,13 @@ flowchart TB
 
 ## 3. セキュリティ強化および JVM コンテナ最適化（`[EXISTS]`）
 
-- **`[EXISTS]` 非root実行 & SCRAM-SHA-256**: `db` は `--auth-host=scram-sha-256 --auth-local=scram-sha-256` で稼働し、`backend` は `appuser:appgroup`、`frontend` は `nginx` ユーザーで動作します。全サービスに `no-new-privileges:true` と JSON ログローテーション（`10m x 5`）を適用しています。
+- **`[EXISTS]` 非root実行 & SCRAM-SHA-256**: `db` は `--auth-host=scram-sha-256 --auth-local=scram-sha-256` で稼働し、`backend` は `appuser:appgroup`、`frontend` は `nginx` ユーザーで動作します。全サービスに `no-new-privileges:true` と JSON ログローテーション（`10m x 5`）を適用しています（`[TARGET]` Round 11 で `backend`・`ai-service`・`frontend`・`tls-proxy` へ `cap_drop: [ALL]` と `read_only: true` + `tmpfs` マウントを追加し、`NET_BIND_SERVICE` 等の必要最小限権限を維持）。
 - **`[EXISTS]` JVM エルゴノミクス**: `compose.yaml` と `backend/Dockerfile` に `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"` を設定し、人為的なCPU・メモリ帯域制限を行わず、`spring.threads.virtual.enabled=true` および `hikari.minimum-idle: 16`（`compose.yaml` の `HIKARI_MINIMUM_IDLE=16` による指定、`application.yml` の既定値は `4`）と連携します。
-- **`[EXISTS]` Nginx ハードニング（`frontend/nginx.conf`、`frontend/nginx.security-headers.conf`、`infra/nginx/vps-tls.conf`）**:
+- **`[EXISTS]` Nginx ハードニング & Docker ビルドコンテキスト（`frontend/Dockerfile`、`.dockerignore`、`frontend/nginx.conf`、`frontend/nginx.security-headers.conf`、`infra/nginx/vps-tls.conf`）**:
+  - `frontend` はリポジトリルートコンテキスト（`context: .`、`dockerfile: frontend/Dockerfile`、ルート `.dockerignore` により `Server/`・`.env*`・`backend/`・`ai-service/`・`e2e/`・`node_modules/` を除外し `package.json`・`package-lock.json`・`packages/`・`frontend/` に限定）からビルドし、`tsc --noEmit`・`eslint --max-warnings=0`・`vite build` に先立って `@hust-power/qr-encoder` と `@hust-power/qr-decoder` をビルドします。`--profile dev` の `frontend-dev` もルート `package.json`・`package-lock.json`・`./packages`・`./frontend` と分離した匿名 `node_modules` ボリュームをマウントし、QRパッケージをビルド後に Vite HMR を起動します。
   - `server_tokens off;`、非root用 `/tmp/*_temp` バッファパス、および JS・CSS・JSON・`application/problem+json`・SVG に対する `gzip on`。
   - `/assets/*` への `Cache-Control: public, max-age=31536000, immutable`、`/index.html` と SPA ルートへの `Cache-Control: no-cache`。
-  - `client_max_body_size 1m`、`(%5c|\\\\|%00)` 正規表現遮断（`400`）、リバースプロキシ転送（`X-Forwarded-For $remote_addr`・`X-Forwarded-Proto`）、`proxy_hide_header` による重複防止、および OWASP ヘッダ（`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`、`Content-Security-Policy` `'self'`）。
+  - `client_max_body_size 1m`、`(%5c|\\\\|%00)` 正規表現遮断（`400`）、リバースプロキシ転送（`X-Forwarded-For $remote_addr`・`X-Forwarded-Proto`）、`proxy_hide_header` による重複防止、および OWASP ヘッダ（`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy: camera=(self), microphone=(), geolocation=()`、`Content-Security-Policy` `'self'`）。
 
 ---
 
@@ -180,6 +181,7 @@ curl -i http://localhost:8000/api/v1/ai/health
 curl -i http://localhost:3000/api/v1/ai/health
 curl -i http://localhost:3000/api/v1/topology/buildings
 curl -s http://localhost:3000/api/v1/counters
+curl -sSI http://localhost:3000/ | grep -i permissions-policy
 ```
 
 期待される確認結果：
@@ -189,6 +191,7 @@ curl -s http://localhost:3000/api/v1/counters
 - `/api/v1/ai/health`（`8000` および `3000` 経由）が `status: "UP"`・`db: "UP"`・`backend: "UP"` を返すこと。
 - `localhost:3000` 経由の `/api/v1/topology/buildings` が `ETag`、`gzip`（`Accept-Encoding: gzip` 指定時）、および Nginx OWASP セキュリティヘッダを返すこと。
 - `/api/v1/counters` が5つのカウンター（`D9-T1`・`TC-T1`・`D4-T1`・`TQB-T3`・`TQB-T4`）を返すこと。
+- `http://localhost:3000/` が `Permissions-Policy: camera=(self), microphone=(), geolocation=()` を返すこと。
 
 ---
 
@@ -210,7 +213,7 @@ curl -s http://localhost:3000/api/v1/counters
 2. **ミニマルヘッダーとデュアル `'3d'` / `'2d'` 空間ステージ**: コンパクトな **言語ドロップダウン**（`VI`/`EN`/`JA`）、**テーマアイコンスイッチ**（`role="switch"`）、統合 **アカウント/ユーティリティメニュー**（`HealthBadge` は `down` 時のみ上部に表示）を確認し、**17教室**を擁する4対応棟（`D9`・`TC`・`D4`・`TQB`）と周辺10棟を **3D Campus** / **2D Blueprint** で切り替えます。
 3. **周辺棟ガード誘導**: `C7` または `C1` をクリックして建築情報カードを表示し、**1タップジャンプ** で `D9` へ遷移します（`searchQuery` がクリアされることを確認）。
 4. **3言語切替・テーマ・`FB No.7` 4チャネル凡例**: 言語ドロップダウンで `vi` -> `en` -> `ja`、アイコンスイッチでライト <-> ダークを切り替え、アカウントメニューから **4チャネル凡例** および **3ステップ簡単ガイド** を開きます。
-5. **建物断面図＆教室2D/3Dブループリント**: `/map/D9/D9-401` または `/map/TQB/TQB-501` へ進み、`onlyAvailable` と `minFreePorts >= 2` で絞り込み、**チェックイン**、折りたたみ式 `DeskInspectorDrawer` 現場報告フォーム、1タップ **「Rời chỗ」（離席する）** を実演します。
+5. **建物断面図・対話型カウンター＆教室2D/3Dブループリント**: `/map/D9/D9-401` または `/map/TQB/TQB-501` へ進み（または Level-2 `BuildingBlueprint2D` / `BuildingCutaway3D` 内の貸出カウンターをクリックして `/lending` へ選択状態で遷移）、`onlyAvailable` と `minFreePorts >= 2` で絞り込み、**チェックイン**、折りたたみ式 `DeskInspectorDrawer` 現場報告フォーム、1タップ **「Rời chỗ」（離席する）** を実演します。
 
 ### パート B — 学生側 100W 5分間クイック予約＆最寄りカウンター案内（`/lending`）
 
@@ -220,7 +223,7 @@ curl -s http://localhost:3000/api/v1/counters
 ### パート C — カウンタースタッフ窓口端末（`/staff/terminal`）& 2時間貸出ライフサイクル
 
 1. 任意の窓口スタッフ（`staff_d9`..`staff_tqb4`）でログインし、単一カウンター選択を備えた `/staff` を開きます。
-2. `pickupCode` または学籍番号で `10秒未満` の **貸出確定（Checkout）** を実行し、学生側で **2時間（`120分`）カウントダウン**・**10分前アラート**・**`+30分` 延長** を確認した後、`/staff/terminal` で **交換（Swap）** および **返却（Return）** を完了します。
+2. **QRスキャン**（`QrScannerModal`：`getUserMedia` ライブカメラ・画像アップロード読取・HIDウェッジ対応）または `powerlink://hold/<pickupCode>/<studentCode>` / 8桁学籍番号（`20235776` 等のウォークイン貸出含む）で `10秒未満` の **貸出確定（Checkout）** を実行し、学生側で **2時間（`120分`）カウントダウン**・**10分前アラート**・**`+30分` 延長** を確認した後、返却／交換セクションでQR/MSSVをスキャン（他カウンター横断検索対応）して **交換（Swap）** および **返却（Return）** を完了します。
 
 ### パート D — 管理者コンソール（`/admin/*`）& RBAC ルートガード
 
@@ -230,10 +233,14 @@ curl -s http://localhost:3000/api/v1/counters
 
 ### ブラックボックス E2E スイート（`39` ファイル・`288` テスト）— `76` 件 `ai-service` pytest（`5` ファイル）
 
+> **恒久ルール：AI無料枠スパム禁止ポリシー**: 自動単体テスト・結合テスト・E2E・負荷試験・自動 `/browser` 監査から本番LLMプロバイダAPIキー（`GROQ_API_KEY*`・`OPENROUTER_API_KEY*`・`ORCAROUTER_API_KEY*`・9Router）へ連続送信・スパムテストを行うことは**厳禁**です。AI関連の自動テストはすべてモック／フェイク（`e2e npm run test:mock`、`ai-service pytest` フェイククライアント）で実行し、実スタックへの負荷試験では `/api/v1/ai/chat` を必ず除外してください（手動スモーク確認もAI設定変更が明示指示された場合のみ各ラウンド最大 `1` 回まで）。
+
 ```bash
-cd e2e
-npm run typecheck && npm run lint && npm run test:mock
-# ライブDockerスタック（http://localhost:3000 & http://localhost:8080）向け:
+# モック／オフラインでの AI & E2E 検証（実LLMリクエストゼロ）:
+cd ai-service && ruff check . && mypy app && pytest -q
+cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
+
+# ライブDockerスタック（http://localhost:3000 & http://localhost:8080、AIチャット負荷除外）向け:
 # npm test
 ```
 
@@ -284,6 +291,85 @@ npm run typecheck && npm run lint && npm run test:mock
   ```
 
   `.sha256` を検証し、`backend` を停止したうえで `pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction` を実行し、`backend` を再起動します。
+
+### 6.4 ローカル Docker CI ゲートと Pre-Push フック（`compose.ci.yaml`・`scripts/ci/run-ci-docker.*`・`.githooks/pre-push`）
+
+1. **分離された CI Compose スタック（`compose.ci.yaml`、`name: hust-power-ci`）**: ローカルの `hust-power` スタックおよび `hust_power_pgdata` に一切触れず、固定コンテナ群（5つのJSワークスペースすべてに匿名 `node_modules` ボリュームを分離した `ci-node` `node:26.13.1-alpine3.24`、`ci-python` `python:3.12.16-slim-bookworm`、`/var/run/docker.sock` と `hust_power_ci_m2_cache` をマウントした `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine`、および `ci-docs` `node:26.13.1-alpine3.24`）内で検証スイート全体を実行します。
+2. **ワンコマンド ローカル Docker CI**:
+
+   ```bash
+   # Linux / macOS / Git Bash:
+   ./scripts/ci/run-ci-docker.sh
+   ```
+
+   ```powershell
+   # Windows PowerShell:
+   ./scripts/ci/run-ci-docker.ps1
+   ```
+
+   フェイルファスト順で以下を実行します：`.gemini` == `.claude`（`18/18` SHA-256）一致検証および追跡対象シークレット／禁止ファイル検査 -> `packages` + `frontend`（`tsc`・`eslint --max-warnings=0`・`svgo:check`・`test`・`build`） -> `e2e`（`typecheck`・`lint`・`test:mock`） -> `ai-service`（`ruff check .`・`mypy app`・`pytest -q`） -> `backend`（Testcontainers `postgres:18.7-alpine3.24` による `mvn -B clean verify`） -> ドキュメント検証（`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`） -> 本番イメージビルド検証（`docker compose -f compose.yaml -f compose.prod.yaml build`） -> `hust-power-ci` クリーンアップ。
+3. **実 LLM 呼び出しゼロ**: `compose.ci.yaml`、`scripts/ci/run-ci-docker.*`、`.githooks/pre-push` のいずれも `GROQ_API_KEY*`・`OPENROUTER_API_KEY*`・`ORCAROUTER_API_KEY*` を渡さず、すべての AI／E2E 検証をモック／フェイク（`npm run test:mock`・`pytest` フェイク）のみで完結させます。
+4. **バージョン管理された Pre-Push フック**: クローンごとに1度有効化し、`git push` 前にシークレット検査・`.gemini`/`.claude` 一致確認・ローカル Docker CI を自動実行します：
+
+   ```bash
+   git config core.hooksPath .githooks
+   ```
+
+### 6.5 GitHub Actions CI & CD パイプライン（`.github/workflows/ci.yml`・`.github/workflows/cd.yml`）
+
+1. **CI パイプライン（`.github/workflows/ci.yml`、`CI`）**: `pull_request`（`main`）・`push`（`main`）・`workflow_dispatch` を契機に、`ubuntu-24.04` 上の最小権限（`contents: read`）で `node-packages-frontend`、`e2e-mock`、`ai-service`、`backend`（`mvn -B clean verify` + `~/.m2` キャッシュ）、`hygiene-and-docs`（一致検証・シークレット検査・`markdownlint-cli2`・`cspell`）、`docker-build`（`compose.yaml` + `compose.prod.yaml`）を固定イメージかつ実 LLM キーゼロで実行します。
+2. **CD パイプライン（`.github/workflows/cd.yml`、`CD`）**: `workflow_run`（`workflows: ["CI"]`、`types: [completed]`）および手動復旧用 `workflow_dispatch`（任意 `sha` 入力）で起動します。信頼境界の異なる PR 用 `CI` ジョブから本番 SSH 鍵を完全に分離し、`event == 'push'`・`head_branch == 'main'`・`conclusion == 'success'`・`head_repository.full_name == github.repository` を満たす場合のみ検証済みの 40 桁 `head_sha` をチェックアウトしてデプロイします。
+3. **暗号化リポジトリシークレットと直列制御**: `VPS_HOST`、`VPS_USER`、`VPS_SSH_KEY`、`VPS_SSH_KNOWN_HOSTS` は暗号化リポジトリシークレットとして管理します（非管理者コラボレータの `PUT /environments/production` `403` を回避するため `environment:` は省略）。ジョブは `concurrency: group: deploy-production`（`cancel-in-progress: false`）で直列化し、`StrictHostKeyChecking=yes` で接続して `~/.ssh/deploy_key`（`0600`）を `if: always()` で確実に削除します。
+
+```mermaid
+flowchart LR
+  Trigger["PR / main へ Push / 手動実行"] --> CI["CI ワークフロー - ubuntu-24.04"]
+  subgraph CIGates["コンテナ化 CI ゲート - 実 LLM 呼び出しゼロ"]
+    Node["node-packages-frontend - node:26.13.1"]
+    E2E["e2e-mock - test:mock"]
+    AI["ai-service - ruff + mypy + pytest"]
+    BE["backend - mvn clean verify + Testcontainers"]
+    Docs["hygiene-and-docs - parity + secrets + md + cspell"]
+    Build["docker-build - compose + compose.prod"]
+  end
+  CI --> CIGates
+  CIGates -->|"main への push + success"| Gate["workflow_run ゲート + SHA 検証"]
+  Gate --> CD["CD ワークフロー - concurrency: deploy-production"]
+  Secrets["暗号化シークレット: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_SSH_KNOWN_HOSTS"] --> CD
+  CD -->|"SSH StrictHostKeyChecking=yes"| VPS["VPS /opt/hust-power deploy.sh --sha SHA"]
+```
+
+### 6.6 VPS ブートストラップ・TLS 自動更新・自動デプロイ／ロールバック・Flyway 前進専用方針
+
+1. **べき等 VPS ブートストラップ（`scripts/deploy/vps-setup.sh`）**: Ubuntu 24.04（`x86_64`）上に `unattended-upgrades`、UFW（`default deny incoming`、`22/tcp`・`80/tcp`・`443/tcp` 許可）、`fail2ban`、`4G` `/swapfile`（`vm.swappiness=10`）、公式 Docker Engine + Compose v2（`json-file` `10m x 5` ログローテーション）、`docker` グループ所属の非 root `deploy` ユーザー、`/opt/hust-power` への読み取り専用 HTTPS チェックアウト、`/etc/hust-power/certs/`、`/var/www/certbot`、および `chmod 600 /opt/hust-power/.env` を構築します。
+2. **Let's Encrypt TLS と自動更新フック**: `hustpower.id.vn`・`www.hustpower.id.vn` の DNS `A` レコードがホストの公開 IPv4 と一致することを確認後、`certbot certonly`（`--webroot -w /var/www/certbot` または `--standalone`）で証明書を発行し、実体ファイルとして `fullchain.pem`（`0644`）と `privkey.pem`（`deploy:deploy` `0640`）を `/etc/hust-power/certs/` へ配置します。`certbot.timer` 連動の `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` が証明書を再配置し、`cd /opt/hust-power` のうえで `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true` を実行します。
+3. **アトミックデプロイ・スモーク検証・イメージ整理・自動ロールバック（`scripts/deploy/deploy.sh`）**: `ssh ... bash -s` 実行に対応するため `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` と `cd "${DEPLOY_DIR}"` を用い、排他ロック `flock`（`/var/lock/hust-power-deploy.lock`）下で動作します。`.env` 秘密値と TLS ファイルを事前検証し、`PREV_SHA` 記録とサービス別 `:rollback` タグ付けを行い、`db` 稼働中なら `./scripts/backup-db.sh` を実行してから `TARGET_SHA` をチェックアウトし、`compose.yaml` + `compose.prod.yaml` をビルド・起動（`--wait`）します。全5サービスの健全性と HTTPS スモーク（`301` HTTP->HTTPS、OWASP ヘッダ、`/actuator/health`、`/api/v1/ai/health`、`/api/v1/topology/buildings`、`--simulate-failure` 対応）が成功すれば `:rollback` を残して旧イメージを整理し、失敗時は `PREV_SHA` と `:rollback`（`up -d --no-build --wait`）へ自動ロールバックして復旧確認後に非ゼロ終了します。
+4. **Flyway 前進専用（Forward-Only）ロールバック方針**: Flyway マイグレーション（`V1`・`V2`・`V3`・`V5`）は厳格に前進専用であり、ダウングレードは行いません。通常のアプリロールバックは前方互換な DB 状態を維持し、将来の破壊的 DDL を含むリリースを戻す場合のみ事前に取得したバックアップを復元してから旧アプリを起動します：
+
+   ```bash
+   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --yes
+   ```
+
+```mermaid
+flowchart TB
+  Start["deploy.sh --sha TARGET_SHA"] --> Lock["flock 取得 + cd /opt/hust-power"]
+  Lock --> Preflight[".env 秘密値・TLS 証明書・TARGET_SHA 検証"]
+  Preflight --> Tag["PREV_SHA 記録 + :rollback タグ付与"]
+  Tag --> DbUp{"db コンテナ稼働中?"}
+  DbUp -->|"はい"| Backup["./scripts/backup-db.sh 実行"]
+  DbUp -->|"いいえ - 初回"| BuildUp
+  Backup --> BuildUp["git checkout TARGET_SHA + compose build + up -d --wait"]
+  BuildUp --> Smoke["5 コンテナ healthy + HTTPS スモーク確認"]
+  Smoke --> Green{"すべて正常?"}
+  Green -->|"はい"| Prune["不要イメージ整理 - :rollback は保持"]
+  Prune --> Done(["デプロイ完了 - exit 0"])
+  Green -->|"いいえ"| HasPrev{"PREV_SHA / :rollback 有?"}
+  HasPrev -->|"なし - 初回失敗"| FailInit(["診断出力 - exit 1"])
+  HasPrev -->|"あり"| Rollback["PREV_SHA 復元 + :rollback を :latest へ + up -d --no-build --wait"]
+  Rollback --> SchemaNote["Flyway 前進専用: 破壊的 DDL 時のみ restore-db.sh を併用"]
+  SchemaNote --> VerifyRB["復旧後ヘルス + HTTPS スモーク再検証"]
+  VerifyRB --> FailRB(["ロールバック検証完了 - exit 1 で CD 通知"])
+```
 
 ---
 

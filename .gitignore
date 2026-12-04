@@ -80,3 +80,9 @@ screenshots/
 backups/
 *.dump
 *.dump.sha256
+
+# ==============================================================================
+# Production TLS / ACME local mounts
+# ==============================================================================
+infra/nginx/certs/
+infra/nginx/certbot/
