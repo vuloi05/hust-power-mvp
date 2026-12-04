@@ -22,6 +22,7 @@ These rules encode the project's permanent operating contract for all agent roun
 - Keep `.claude/rules/` == `.gemini/rules/` and `.claude/skills/` == `.gemini/skills/` byte-for-byte identical.
 - Write only inside the repository root (`D:\GitHub\hust-power-mvp`), except temporary or screenshot files placed in the OS temp folder (or round-designated git-ignored scratch folder) and cleaned up afterwards. Never install global packages on the host (Docker containers are fine).
 - Never open, read, print, or commit `.env`, `*.pem`, `*.key`, credentials, or secret values.
+- **Permanent AI Free-Tier Anti-Spam Policy**: NEVER spam-test live LLM provider API keys (`GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, `ORCAROUTER_API_KEY*`, or 9Router upstreams). Automated unit tests, integration tests, E2E test suites, load/performance benchmarks, and scripted `/browser` UI audits MUST use mocks/fakes (`e2e npm run test:mock`, `ai-service pytest` fake clients/DB fixtures) and MUST exclude `/api/v1/ai/chat`. At most `1` single manual live smoke query per round is permitted, and ONLY when an AI provider change is explicitly requested.
 - Docker hygiene: scope every Compose command to project `hust-power`; never run `docker system prune` or touch non-`hust-power` containers/volumes.
 - Honest gates: claim PASS only after running real checks and capturing raw output and exit codes. Never fabricate numbers, fake tests, or use `sleep` workarounds; run clean builds after renames or deletions.
 - Do not add a new quality gate unless the active round prompt asks for it.

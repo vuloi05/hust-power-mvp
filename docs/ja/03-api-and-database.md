@@ -300,7 +300,7 @@ sequenceDiagram
 すべての `/api/v1/student/**` 貸出ルートおよび互換エイリアスは `ROLE_STUDENT` または `ROLE_ADMIN` を必須とします：
 
 - **`POST /api/v1/student/holds`**（エイリアス `/api/v1/holds`）（`{ counterId, studentCode?, needExtensionCord, laptopBatteryPercent? }`）
-  -> `201 HoldResponse`（`holdId`、`pickupCode`、`qrPayload`、`counterCode`、`status: "HELD"`、`needExtensionCord`、`heldAt`、`expiresAt` = `+5m`）| `409 Conflict`（`OUT_OF_STOCK` + `suggestedAlternatives`、または `ACTIVE_LIMIT_REACHED`）。
+  -> `201 HoldResponse`（`holdId`、`pickupCode`、`qrPayload`（正規形式 `powerlink://hold/<pickupCode>/<studentCode>`、`quietZone >= 4` の ISO/IEC 18004 SVG で描画）、`counterCode`、`status: "HELD"`、`needExtensionCord`、`heldAt`、`expiresAt` = `+5m`）| `409 Conflict`（`OUT_OF_STOCK` + `suggestedAlternatives`、または `ACTIVE_LIMIT_REACHED`）。
 - **`DELETE /api/v1/student/holds/{holdId}`**（エイリアス `/api/v1/holds/{holdId}?studentCode=`）-> `200 HoldResponse`（`status: "CANCELLED"`、カウンター在庫をアトミックに復元）。
 - **`POST /api/v1/student/loans/{loanId}/extend`**（エイリアス `/api/v1/loans/{loanId}/extend`）（`{ studentCode?, extendMinutes: 30 | 60 }`）
   -> `200 LoanResponse`（カウンターに予備バッテリー在庫があり `extensionCount < maxExtensions` の場合に `dueAt` を延長）。
@@ -311,9 +311,9 @@ sequenceDiagram
 
 すべての `/api/v1/staff/**` エンドポイントは `ROLE_STAFF` または `ROLE_ADMIN` を必須とし（未認証 `401`、`ROLE_STUDENT` `403`）、`@Valid` DTO検証失敗時は `400`（`VALIDATION_ERROR`）、レート制限超過時は `429`（`RATE_LIMIT_EXCEEDED`）を返します：
 
-- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]`（窓口キュー向けの貸出一覧を取得）。
+- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]`（窓口キュー向けの貸出一覧を取得。`ACTIVE,OVERDUE` 等のカンマ区切り複数 `status` および `counterId` 省略に対応し、他カウンター返却／交換時の横断検索を可能にします）。
 - **`POST /api/v1/staff/loans/checkout`**（`{ studentCodeOrQr, counterId, holdId?, needExtensionCord? }`）
-  -> `201 LoanResponse`（`loanId`、`studentCode`、`counterCode`、`batterySerial`、`batteryChargePercent`、`hasExtensionCord`、`status: "ACTIVE"`、`checkedOutAt`、`dueAt` = `+120m`、`extensionCount`、`maxExtensions`）| `409 Conflict`（`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED`）。
+  -> `201 LoanResponse`（`loanId`、`studentCode`、`counterCode`、`batterySerial`、`batteryChargePercent`、`hasExtensionCord`、`status: "ACTIVE"`、`checkedOutAt`、`dueAt` = `+120m`、`extensionCount`、`maxExtensions`）| `400 VALIDATION_ERROR`（未登録の `PL-xxxx` 予約コード。ウォークイン貸出へフォールバックしません）| `409 Conflict`（`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`）。`LendingService.normalizeCheckoutLookup` は正規 `powerlink://hold/<pickupCode>/<studentCode>`、旧 `POWERLINK:HOLD:<holdId>:<pickupCode>`、`PL-xxxx` 予約コード、および有効な8桁HUST学籍番号（`power_loans.student_code` は `app_users` への外部キー制約がないため、`20235776` 等の未シード学籍番号でのウォークイン貸出にも対応）を受け付けます。
 - **`POST /api/v1/staff/loans/{loanId}/return`**（`{ counterId, conditionNote? }`）-> `200 LoanResponse`（`status: "RETURNED"`、在庫をアトミックに復元）。
 - **`POST /api/v1/staff/loans/{loanId}/swap`**（`{ counterId }`）-> `200 LoanResponse`（`ORDER BY id ASC` ロック順で消耗済みバッテリーを満充電100W機とアトミック交換）。
 - **`POST /api/v1/staff/counters/{counterId}/restock`**（`{ addedBatteries?, addedExtensionCords? }`）-> `200 CounterSummary`。
@@ -354,8 +354,8 @@ stateDiagram-v2
 `/api/*` より優先して Nginx 経由（SSE 用 `proxy_buffering off`）でプロキシされます：
 
 - **`GET /api/v1/ai/health`**（公開）-> `200 { status, service: "ai-service", db, backend, providers, timestamp }`。
-- **`POST /api/v1/ai/chat`**（認証済みJWT/Cookie必須 -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`；未認証および不正JWT時は `401 UNAUTHORIZED_STAFF`）-> `{ message, conversationId?, language, stream?, context? }`。JSON（`reply`・`toolsUsed`・`pendingAction`・`stateChanged`・`links`・`usage`）または SSE（`event: meta`・`status`・`delta`・`action`・`done`・`error`）を返却。
-- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`**（`{ actionId, conversationId? }`）-> 認証済みユーザー専用（未認証 `401 UNAUTHORIZED_STAFF`・IDOR `403`・再実行/期限切れ `409`）。Zero-Trust トークン転送により `backend` 上で確定処理を実行。
+- **`POST /api/v1/ai/chat`**（認証済みJWT/Cookie必須 -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`；未認証および不正JWT時は `401 UNAUTHORIZED_STAFF`；`[TARGET]` で `Cache-Control: no-store` および `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` を返却）-> `{ message, conversationId?, language, stream?, context? }`。JSON（`reply`・`toolsUsed`・`pendingAction`・`stateChanged`・`links`・`usage`）または SSE（`event: meta`・`status`・`delta`・`action`・`done`・`error`）を返却。自動テストおよび `/browser` 監査ではモック／フェイク（`npm run test:mock`・`pytest` フェイク）を使用し、本番LLMへのスパム送信は厳禁です。
+- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`**（`{ actionId, conversationId? }`）-> 認証済みユーザー専用（未認証 `401 UNAUTHORIZED_STAFF`・IDOR `403`・再実行/期限切れ `409`；`[TARGET]` で `Cache-Control: no-store` を返却）。Zero-Trust トークン転送により `backend` 上で確定処理を実行。
 - **`GET/PUT /api/v1/ai/admin/config`**、**`GET /api/v1/ai/admin/router-status`**、**`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> `ROLE_ADMIN` 専用（その他は `403`）。
 
 ---
@@ -366,7 +366,7 @@ stateDiagram-v2
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql`（奇数バージョン `V1, V3, V5...`、DDL専用）：全 `20` テーブル、外部キー、`CHECK` 制約、明示的 `27` インデックス（部分/一意/`INCLUDE` カバリング）、および `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE` を統合定義し、`schema/V3__hardening_constraints.sql` で部分一意インデックス `ux_power_loans_active_battery`（計 `28` インデックス）と `5` つの時系列 `CHECK` 制約（`chk_class_shifts_time_order`・`chk_desk_sessions_time_order`・`chk_power_holds_time_order`・`chk_power_loans_time_order`・`chk_user_refresh_tokens_time_order`）を追加。
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql`（偶数バージョン `V2, V4, V6...`、DML専用）：初期データ（`14` 棟、`5` `class_shifts`、`17` `rooms`、`287` `desks`（全 `CENTER_NO_OUTLET` に `extension_cord_recommended = TRUE`）、`288` `outlet_ports`、`1` `desk_session`、`5` `lending_counters`（`TQB-T4 = 0/10`）、`46` `battery_units`（`AVAILABLE` 数を保つため `-07` `CHARGING` を使用）、`1` `staff_users` + `13` `app_users`（`!BOOTSTRAP_PENDING!`）、`3` `power_holds`、`4` `power_loans`、`4` `desk_reports`、`ai_config(id=1, guest_chat_enabled=FALSE)`、`rtk_stats(id=1)`）を統合投入。
-- 統合後の不変性ルール：今後のDDL追加は `schema/V5__*.sql`、今後のシード/データ投入は `seed/V4__*.sql` として追加します。
+- 統合後の不変性ルール：今後のDDL追加は `schema/V5__performance_indexes.sql`（`[TARGET]` Round 11 のカバリング・部分インデックス `idx_outlet_ports_desk_cover`・`idx_power_loans_active_counter_checkout`・`idx_power_holds_active_qr_lower`）、今後のシード/データ投入は `seed/V4__*.sql` として追加します。
 
 ### 7.1 主要テーブル・統合ユーザー・トークン・AIテーブル・空間カラム（`schema/V1`）
 
@@ -420,7 +420,11 @@ stateDiagram-v2
   - `idx_power_holds_expiry`（`status = 'HELD'`）、`idx_desk_sessions_autoreset`（`status = 'ACTIVE'`）、`idx_power_loans_due`（`status = 'ACTIVE'`）
   - `idx_rooms_building_cover`、`idx_desks_room_cover`、`idx_counters_building_cover`（Index-Only Scan 用 `INCLUDE` カバリングインデックス）
   - `idx_ai_conversations_user_updated`（`INCLUDE`）、`idx_ai_messages_conv_created`、`idx_ai_usage_logs_created_cover`（`INCLUDE`）、`idx_ai_usage_logs_role_created`、`idx_ai_usage_logs_provider_model_created`
-- **検証結果**: ホットクエリおよびスイーパー述語は実PostgreSQL `18.7`（`66` IT）で `EXPLAIN (ANALYZE, BUFFERS)` により検証済みです。
+- **Round 11 パフォーマンスインデックス（`[TARGET]`、`schema/V5__performance_indexes.sql`）**:
+  - `idx_outlet_ports_desk_cover` on `outlet_ports (desk_id, port_index) INCLUDE (outlet_type, status, id)`
+  - `idx_power_loans_active_counter_checkout` on `power_loans (counter_id, checked_out_at DESC, id DESC) WHERE status IN ('ACTIVE', 'OVERDUE')`
+  - `idx_power_holds_active_qr_lower` on `power_holds (LOWER(qr_payload)) WHERE status = 'HELD'`
+- **検証結果**: ホットクエリおよびスイーパー述語は実PostgreSQL `18.7` で `EXPLAIN (ANALYZE, BUFFERS)` により検証済みです。
 
 ### 7.4 全20テーブル データベースER図（`schema/V1`）
 

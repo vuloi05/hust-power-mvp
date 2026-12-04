@@ -4,7 +4,7 @@
 - **Primary Users**: HUST IT and engineering students (`STUDENT`), lending counter staff (`STAFF`), and system administrators (`ADMIN`) across `D9`, `TC`, `D4`, and `Tạ Quang Bửu Library` (`TQB`) on `375px` mobile, `768px` tablet, `1024–1366px` laptop, and `1440–1920px+` external desktop displays.
 - **Languages**: Trilingual live UI (`vi` default with full Vietnamese diacritics, `en`, `ja`).
 - **Governing Rules & Skills**: `.gemini/rules/06-ui-ux-and-design-system.md`, `.gemini/skills/ui-ux-design/SKILL.md`, `.gemini/skills/custom-icon-design/SKILL.md`.
-- **Scope Note (Round 3–7 Overhaul)**: Rebranded **Hust Power** design specification — clean minimalist surfaces with **mandatory global ban on caro/grid/checkerboard/graph-paper backgrounds** (`antiCaroGuard.test.ts`), calibrated W3C DTCG `v2.0.0` tokens (`--pl-brand-accent`, `--pl-brand-google-{blue,green,yellow,red}`, `--pl-max-workspace: 1840px`), recalculated 26-pair Light/Dark WCAG 2.2 AA contrast, self-hosted `@fontsource/*` static emission (`build.assetsInlineLimit: 0`), Dual **2D Architectural Blueprint** + **Realistic HUST 3D** spatial drill-down (`HUST_CAMPUS_3D`) with direct `'2d'` WebGL fallback, `1920x1080` + compact `375x812` layouts, `motion/react` choreography (including 3-phase kinetic `BrandIntroSplash`), 4-channel color-blind legend (`FB No.7`), bespoke Tier-2 **`HustPowerLogo`** (`mark`, `lockup`, `splash`) + **`GoogleBrandMark`** + `favicon.svg`, Round 4–5 Minimalist UX & Auth Polish, and authenticated-only Big-Tech AI popup & sculpted 3D robot launcher.
+- **Scope Note (Round 3–11 Overhaul)**: Rebranded **Hust Power** design specification — clean minimalist surfaces with **mandatory global ban on caro/grid/checkerboard/graph-paper backgrounds** (`antiCaroGuard.test.ts`), calibrated W3C DTCG `v2.0.0` tokens (`--pl-brand-accent`, `--pl-brand-google-{blue,green,yellow,red}`, `--pl-max-workspace: 1840px`), Round 11 compact desktop density (`--pl-control-h: 38px`, `--pl-control-compact-h: 34px` on `pointer: fine` `>= 768px` with `>= 44px` preserved on mobile/coarse pointers and `/login` isolated), TopCV-inspired pill/card/stepper polish (`--pl-radius-card: 12px`, `--pl-radius-pill: 999px`, `--pl-duration-hover: 160ms`, `--pl-shadow-hover`), recalculated 26-pair Light/Dark WCAG 2.2 AA contrast, self-hosted `@fontsource/*` static emission (`build.assetsInlineLimit: 0`), Dual **2D Architectural Blueprint** + **Realistic HUST 3D** spatial drill-down (`HUST_CAMPUS_3D`) with direct `'2d'` WebGL fallback, `1920x1080` + compact `375x812` layouts, `motion/react` choreography (including 3-phase kinetic `BrandIntroSplash`), 4-channel color-blind legend (`FB No.7`), bespoke Tier-2 **`HustPowerLogo`** (`mark`, `lockup`, `splash`) + **`GoogleBrandMark`** + `favicon.svg`, Round 4–5 Minimalist UX & Auth Polish, and authenticated-only Big-Tech AI popup & sculpted 3D robot launcher.
 
 ---
 
@@ -247,22 +247,27 @@ All Hust Power design tokens follow the W3C Design Tokens Community Group (`$typ
       "xs": { "$type": "dimension", "$value": "2px" },
       "sm": { "$type": "dimension", "$value": "4px" },
       "md": { "$type": "dimension", "$value": "6px" },
-      "lg": { "$type": "dimension", "$value": "8px" }
+      "lg": { "$type": "dimension", "$value": "8px" },
+      "card": { "$type": "dimension", "$value": "12px", "$description": "Rounded architectural panels and room/counter cards (Round 11)" },
+      "pill": { "$type": "dimension", "$value": "999px", "$description": "Soft pill buttons, filter chips, segmented switches, and circular steppers (Round 11)" }
     },
     "elevation": {
       "light": {
         "none": { "$type": "shadow", "$value": "none" },
         "sm": { "$type": "shadow", "$value": "0 1px 2px rgba(17, 24, 39, 0.06)" },
-        "md": { "$type": "shadow", "$value": "0 4px 12px rgba(17, 24, 39, 0.10)" }
+        "md": { "$type": "shadow", "$value": "0 4px 12px rgba(17, 24, 39, 0.10)" },
+        "hover": { "$type": "shadow", "$value": "0 8px 24px rgba(17, 24, 39, 0.10)" }
       },
       "dark": {
         "none": { "$type": "shadow", "$value": "none" },
         "sm": { "$type": "shadow", "$value": "0 1px 2px rgba(0, 0, 0, 0.32)" },
-        "md": { "$type": "shadow", "$value": "0 4px 12px rgba(0, 0, 0, 0.48)" }
+        "md": { "$type": "shadow", "$value": "0 4px 12px rgba(0, 0, 0, 0.48)" },
+        "hover": { "$type": "shadow", "$value": "0 10px 28px rgba(0, 0, 0, 0.55)" }
       }
     },
     "motion": {
-      "durationFast": { "$type": "duration", "$value": "120ms", "$description": "Hover, focus ring, button press feedback" },
+      "durationFast": { "$type": "duration", "$value": "120ms", "$description": "Focus ring and button press feedback" },
+      "durationHover": { "$type": "duration", "$value": "160ms", "$description": "TopCV-inspired smooth hover lift and color/shadow transition (Round 11)" },
       "durationBase": { "$type": "duration", "$value": "220ms", "$description": "Tab switch, filter update, popover & floor toggle" },
       "durationScene": { "$type": "duration", "$value": "420ms", "$description": "3D Campus -> Building -> Room camera & cutaway layer choreography" },
       "easeStandard": { "$type": "cubicBezier", "$value": [0.2, 0, 0, 1], "$description": "Crisp decelerated technical easing" },
@@ -276,7 +281,9 @@ All Hust Power design tokens follow the W3C Design Tokens Community Group (`$typ
         "desktop": { "$type": "dimension", "$value": "1440px", "$description": "1440px-1920px+ 3-pane command workspace" }
       },
       "maxWorkspaceWidth": { "$type": "dimension", "$value": "1840px", "$description": "Centered command workspace cap optimized for 1920x1080 displays" },
-      "touchTargetMin": { "$type": "dimension", "$value": "44px", "$description": "WCAG 2.2 AA minimum interactive box" }
+      "touchTargetMin": { "$type": "dimension", "$value": "44px", "$description": "WCAG 2.2 AA minimum interactive box for mobile, coarse pointers, and .pl-auth-shell" },
+      "desktopControlHeight": { "$type": "dimension", "$value": "38px", "$description": "Compact fine-pointer desktop control height (36-40px range on >= 768px)" },
+      "desktopControlCompactHeight": { "$type": "dimension", "$value": "34px", "$description": "Compact fine-pointer desktop segmented/tab height on >= 768px" }
     }
   }
 }
@@ -390,12 +397,16 @@ All Hust Power design tokens follow the W3C Design Tokens Community Group (`$typ
   --pl-radius-sm: 4px;
   --pl-radius-md: 6px;
   --pl-radius-lg: 8px;
+  --pl-radius-card: 12px;
+  --pl-radius-pill: 999px;
   --pl-shadow-none: none;
   --pl-shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
   --pl-shadow-md: 0 6px 20px rgba(17, 24, 39, 0.08);
+  --pl-shadow-hover: 0 8px 24px rgba(17, 24, 39, 0.10);
 
-  /* Tiered Motion, Breakpoints & Touch */
+  /* Tiered Motion, Breakpoints & Density */
   --pl-duration-fast: 120ms;
+  --pl-duration-hover: 160ms;
   --pl-duration-base: 220ms;
   --pl-duration-scene: 420ms;
   --pl-ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -405,6 +416,15 @@ All Hust Power design tokens follow the W3C Design Tokens Community Group (`$typ
   --pl-bp-desktop: 1440px;
   --pl-max-workspace: 1840px;
   --pl-touch-min: 44px;
+  --pl-control-h: 44px;
+  --pl-control-compact-h: 40px;
+}
+
+@media (pointer: fine) and (min-width: 768px) {
+  :root {
+    --pl-control-h: 38px;
+    --pl-control-compact-h: 34px;
+  }
 }
 
 [data-theme="dark"] {
@@ -468,11 +488,13 @@ All Hust Power design tokens follow the W3C Design Tokens Community Group (`$typ
   --pl-shadow-none: none;
   --pl-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --pl-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.50);
+  --pl-shadow-hover: 0 10px 28px rgba(0, 0, 0, 0.55);
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --pl-duration-fast: 0ms;
+    --pl-duration-hover: 0ms;
     --pl-duration-base: 0ms;
     --pl-duration-scene: 0ms;
   }
@@ -673,8 +695,20 @@ flowchart TD
 | --- | --- | --- |
 | **Mobile** | `375px–430px` | Single-row compact header (`<= 56px`), compact `44px` `PinnedActiveBar` with 1-tap `Rời chỗ`, compact `<= 54px` `MobileBottomNav`, collapsible filter chips, bottom-sheet detail drawer, `>= 44x44px` tap targets, `scrollWidth <= innerWidth`. |
 | **Tablet** | `768px–1023px` | 2-pane split keeping the Dual 2D/3D stage prominent alongside a collapsible filter rail and slide-over desk/counter inspector. |
-| **Laptop** | `1024px–1439px` (`720px–768px` height) | Compact top header (`52–56px`), single-row inline filter strip, and `clamp(380px, 50vh, 450px)` stage host height so the map and primary actions sit **100% above-the-fold** without vertical scrolling. |
-| **External Desktop** | `1440px–1920px+` | Bounded `--pl-max-workspace: 1840px` 3-pane command workspace: `300px minmax(0,1fr) 360px` at `>= 1440px`, expanding to **`320px minmax(0,1fr) 380px`** at `>= 1720px` (targeting `1920x1080`) with stage host height `clamp(480px, 62vh, 720px)` + persistent right-side inspector and 4-channel map legend. |
+| **Laptop** | `1024px–1439px` (`720px–768px` height) | Compact top header (`48–54px`, single-row `<= 56px`), fine-pointer compact controls (`34–38px`), single-row inline filter strip, and `clamp(380px, 50vh, 450px)` stage host height so the map and primary actions sit **100% above-the-fold** without vertical scrolling. |
+| **External Desktop** | `1440px–1920px+` | Bounded `--pl-max-workspace: 1840px` 3-pane command workspace: `300px minmax(0,1fr) 360px` at `>= 1440px`, expanding to **`320px minmax(0,1fr) 380px`** at `>= 1720px` (targeting `1920x1080`) with stage host height `clamp(480px, 62vh, 720px)`, compact `14px` workspace density, + persistent right-side inspector and 4-channel map legend. |
+
+### 7.0 Round 11 Desktop Density Scaling & TopCV-Inspired Motion/Surface Guidelines
+
+- **Desktop vs. Touch Density Scaling (`@media (pointer: fine) and (min-width: 768px)`)**:
+  - Workspace surfaces outside `.pl-auth-shell` use compact desktop controls (`--pl-control-h: 38px` in the `36–40px` band; `--pl-control-compact-h: 34px` for segmented switches and header tabs), compact `.pl-ws-shell` typography/spacing (`14px` body, `12px` labels, `12px–14px` panel padding/gaps), and a single-row `48–54px` header so more campus/lending information fits comfortably above the fold without horizontal overflow or Vietnamese/Japanese clipping.
+  - Mobile (`< 768px`) and coarse pointers (`@media (pointer: coarse)`) strictly retain `--pl-touch-min: 44px` (`>= 44x44px` touch targets).
+  - **Strict `.pl-auth-shell` Isolation (`/login`, `/forgot-password`)**: `.pl-auth-shell` explicitly locks `--pl-control-h: var(--pl-touch-min)` and `--pl-control-compact-h: var(--pl-touch-min)` so the auth card, `[Sign In | Quick Register]` tabs, `GoogleBrandMark` button, and inputs preserve 100% Round 5 visual parity.
+- **TopCV-Inspired Pill Controls, Cards & Smooth Micro-Interactions (Preserving Hust Power Crimson & Zero-Caro)**:
+  - **Soft Pill CTAs, Filter Chips & Segmented Controls**: Workspace buttons (`.pl-btn`, `.pl-ws-compact-btn`, `.pl-ws-lang-trigger`, `.pl-ws-account-trigger`), filter chips (`.pl-ws-checkbox-pill`), and `.pl-spatial-segmented` use `--pl-radius-pill: 999px` with smooth `var(--pl-duration-hover)` (`160ms`) `var(--pl-ease-standard)` transitions.
+  - **Circular Steppers & Icon Controls**: `.pl-spatial-icon-btn`, `.pl-btn-icon-mobile`, and modal close controls use circular `999px` geometry with subtle hover lift and `:focus-visible` ring.
+  - **Rounded Cards & Hover Elevation**: `.pl-panel`, `.pl-ws-room-card`, `.pl-ws-counter-card`, `.pl-admin-report-card`, and `.pl-ws-modal-card` use `--pl-radius-card: 12px` + `--pl-shadow-sm`; interactive room/counter cards lift gently (`transform: translateY(-2px); box-shadow: var(--pl-shadow-hover)`) under `@media (hover: hover)`, while buttons lift `translateY(-1px)` and press with `transform: translateY(0) scale(0.985)`.
+  - **GPU-Composited & Reduced-Motion Discipline**: Transitions animate ONLY `transform`, `opacity`, `background-color`, `border-color`, `color`, and `box-shadow` (never `width`, `height`, `top`, `left`, `margin`, or `padding`), and snap cleanly (`transform: none; transition-duration: 0ms`) under `@media (prefers-reduced-motion: reduce)`. All surfaces keep Hust Power crimson (`#A6192E` / `#F27484`) and zero caro/grid backgrounds.
 
 ### 7.1 Round 4–5 Minimalist UX & Auth Flow Architecture (`F9`–`F11`, Round 5 Auth Polish)
 

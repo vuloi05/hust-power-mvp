@@ -84,6 +84,17 @@
 - **Why `eslint@10.x` was rejected**: `eslint@10.x` fails `npm install` (`ERESOLVE`) because `eslint-plugin-jsx-a11y@6.10.2` (latest published release) caps peer `eslint` at `^9`. Pinning `eslint@9.39.5` + `@eslint/js@9.39.5` installs cleanly without `--legacy-peer-deps`.
 - **Why `typescript@7.0.2` was rejected**: `typescript-eslint@8.74.0` requires `typescript < 6.1.0`, so `typescript@6.0.3` remains pinned.
 
+### 3.3 Round 10 QR Workspace Packages & Cross-Validation Tooling
+
+Root npm workspaces (`"workspaces": ["packages/*", "frontend"]`) unify lockfile resolution in root `package-lock.json` while keeping `e2e/` isolated. Both internal QR packages ship **zero runtime `dependencies`**:
+
+| Category | npm Package | Pinned Version | Release Date (`npm view`) | License | Source URL & Compatibility Notes |
+| --- | --- | --- | --- | --- | --- |
+| **In-House QR Encoder** | `@hust-power/qr-encoder` | `1.0.0` | Local workspace (`2026-12-04`) | MIT | Pure TypeScript ISO/IEC 18004 encoder (Versions 1–40, L/M/Q/H, Numeric/Alphanumeric/UTF-8 Byte, GF(256) `0x11D` Reed-Solomon, 8 masks + ISO penalty rules, merged SVG path, `quietZone >= 4`); `0` runtime dependencies. |
+| **In-House QR Decoder** | `@hust-power/qr-decoder` | `1.0.0` | Local workspace (`2026-12-04`) | MIT | Native `BarcodeDetector` fast path + pure TypeScript ISO/IEC 18004 decoder (adaptive local + global luminance threshold + 3x3 smoothed + 2x upscale + inverted contrast, `1:1:3:1:1` finder triplet localization, alignment + 4-point perspective transform, BCH format/version, GF(256) Reed-Solomon error correction); `0` runtime dependencies (passed `Server/1c4eff571bc89b96c2d9.jpg` -> `"20235776"`, round-trips, cross-validation, and camera stress suite without fallback). |
+| **Cross-Validation Reference (`devDependencies`)** | `qrcode` + `@types/qrcode` | `1.5.4` + `1.5.6` | `2024-08-05` / `2025-10-24` | MIT | `https://github.com/soldair/node-qrcode` — test-only (`devDependencies`) generator verifying `@hust-power/qr-decoder` compatibility against an independent encoder. |
+| **Cross-Validation Reference (`devDependencies`)** | `jsqr` | `1.4.0` | `2021-04-24` | Apache-2.0 | `https://github.com/cozmo/jsQR` — test-only (`devDependencies`) verifier confirming `@hust-power/qr-encoder` matrices scan cleanly across modes, EC levels, masks, and Versions 1–40. |
+
 ---
 
 ## 4. Autonomous Architectural Decisions (Round 2–5)

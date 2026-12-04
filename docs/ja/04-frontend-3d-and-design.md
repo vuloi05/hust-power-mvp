@@ -20,13 +20,14 @@
 
 ## 2. デザイントークン（`v2.0.0`・Round 3）と 26ペア WCAG 2.2 AA コントラストマトリクス
 
-### 2.1 Round 3 トークン同期（`frontend/src/styles/tokens.css`）
+### 2.1 Round 3 & Round 11 トークン同期（`frontend/src/styles/tokens.css`）
 
-| 指標 / トークン | Round 1–2 ベースライン | Round 3 同期済み（`tokens.css` & `DESIGN_DIRECTION.md`） |
+| 指標 / トークン | Round 1–2 ベースライン | Round 3–11 同期済み（`tokens.css` & `DESIGN_DIRECTION.md`） |
 | --- | --- | --- |
 | **ライトサーフェス・境界線** | `#F6F7F9` / `#EAEEF3` / `#D0D7E2` / `#647284` | `--pl-bg-canvas: #F6F6F3`、`--pl-bg-subtle: #EFEFE9`、`--pl-bg-grid: #E3E3DC`、`--pl-border-subtle: #E2E2DA`、`--pl-border-control: #6B7280` |
 | **ダークサーフェス・境界線** | `#0D131A` / `#151E29` / `#1E2938` / `#2A374A` | `--pl-bg-canvas: #0B0F17`、`--pl-bg-surface: #111827`、`--pl-bg-subtle: #1A2232`、`--pl-bg-grid: #243044`、`--pl-border-subtle: #243044` |
-| **ブランドアクセント・最大幅** | `--pl-max-workspace: 1680px` | `HustPowerLogo` 向け `--pl-brand-accent`（Light `#B45309` / Dark `#FBBF24`）、`GoogleBrandMark` 向け公式4色トークン `--pl-brand-google-{blue,green,yellow,red}`（`#4285f4` / `#34a853` / `#fbbc05` / `#ea4335`、Light・Dark共通）を追加し、`1920x1080` 向けに `--pl-max-workspace: 1840px` へ拡張 |
+| **ブランドアクセント・最大幅** | `--pl-max-workspace: 1680px` | `HustPowerLogo` 向け `--pl-brand-accent`（Light `#B45309` / Dark `#FBBF24`）、`GoogleBrandMark` 向け公式4色トークン `--pl-brand-google-{blue,green,yellow,red}`（`#4285f4` / `#34a853` / `#fbbc05` / `#ea4335`、Light・Dark共通）、およびライト／ダーク双方で白背景・暗モジュール極性を保つ `--pl-qr-bg: #FFFFFF` / `--pl-qr-fg: #111827` を追加し、`1920x1080` 向けに `--pl-max-workspace: 1840px` へ拡張 |
+| **Round 11 密度・TopCV風モーション（`[TARGET]`）** | `44px` 固定ボタン、`4–8px` 角丸 | `@media (pointer: fine) and (min-width: 768px)` で `--pl-control-h: 38px`（`36–40px` 帯）・`--pl-control-compact-h: 34px` を適用（`< 768px`・`pointer: coarse`・`.pl-auth-shell` は `--pl-touch-min: 44px` を厳守）。`--pl-radius-card: 12px`、`--pl-radius-pill: 999px`、`--pl-duration-hover: 160ms`（`prefers-reduced-motion: reduce` 時は `0ms`）、`--pl-shadow-hover`（Light `0 8px 24px rgba(17,24,39,0.10)` / Dark `0 10px 28px rgba(0,0,0,0.55)`）を追加 |
 | **セルフホストフォント** | `@fontsource/*` | `@fontsource/be-vietnam-pro`、`@fontsource/inter`、`@fontsource/jetbrains-mono`、`@fontsource-variable/noto-sans-jp`（`build.assetsInlineLimit: 0`） |
 
 ### 2.2 検証済み26ペア WCAG 2.2 AA コントラストマトリクス（文字 `>= 4.5:1`、UI・図形 `>= 3.0:1`）
@@ -78,8 +79,9 @@
 
 ### 3.2 Tier 1（`24x24`）・Tier 2（`>= 32px`）カスタムSVGパイプラインと `HustPowerLogo`
 
-- **Tier 1（`Icon.tsx` + `svgo.config.mjs`）**: `24x24` `viewBox`、`2px` 余白、`1.75px` 線幅、`currentColor` のみ、`focusable="false"`、`<title>` 要素なし。**`43` 種のアイコン**（`pl-outlet`・`pl-power-bank`・`pl-desk`・`pl-building`・`pl-laptop-low-battery`・`pl-extension-cord`・`pl-refresh` に加え `pl-zoom-in` / `pl-zoom-out` やナビゲーション系）を実装済み。`StatusMarker.tsx` は `React.useId()` でSVGパターン衝突を防ぎます。
-- **Tier 2（`HustPowerLogo.tsx`・`GoogleBrandMark.tsx`・`public/favicon.svg`・`ComplexSvg.tsx`・`svgo.tier2.config.mjs`）**:
+- **Tier 1（`Icon.tsx` + `svgo.config.mjs`）**: `24x24` `viewBox`、`2px` 余白、`1.75px` 線幅、`currentColor` のみ、`focusable="false"`、`<title>` 要素なし。**`45` 種のアイコン**（`pl-outlet`・`pl-power-bank`・`pl-desk`・`pl-building`・`pl-laptop-low-battery`・`pl-extension-cord`・`pl-refresh`・`pl-camera`・`pl-upload` に加え `pl-zoom-in` / `pl-zoom-out` やナビゲーション系）を実装済み。`StatusMarker.tsx` は `React.useId()` でSVGパターン衝突を防ぎます。
+- **Tier 2 & 内製QR（`HustPowerLogo.tsx`・`GoogleBrandMark.tsx`・`QrMatrixSvg.tsx`・`public/favicon.svg`・`ComplexSvg.tsx`・`svgo.tier2.config.mjs`）**:
+  - **ISO/IEC 18004 準拠QR描画・スキャン（`@hust-power/qr-encoder`・`@hust-power/qr-decoder`・`QrMatrixSvg.tsx`・`QrScannerModal.tsx`・`qrDecodeWorker.ts`・`qrPayload.ts`）**: `QrMatrixSvg.tsx` は `@hust-power/qr-encoder`（ランタイム依存ゼロ、統合 `<path>` 描画、`quietZone >= 4` の動的 `viewBox`、`data-qr-version`・`data-qr-modules`）で予約ペイロード（`powerlink://hold/<pickupCode>/<studentCode>`）を符号化し、ライト／ダーク双方のテーマで白背景に濃色モジュール（`--pl-qr-bg`/`--pl-qr-fg`）を描画します。`/staff/terminal` の `QrScannerModal.tsx` は遅延読込に対応し、`@hust-power/qr-decoder`（キャッシュ化 `BarcodeDetector` 高速パス + 純TS ISO/IEC 18004 GF(256) RS デコーダ、ランタイム依存ゼロ）に `[TARGET]` Round 11 の強化（再利用可能な `QrScratchBuffers`、整数ボックス平均ダウンサンプリング、`3x3` アンシャープマスクによるブレ補正、パーセンタイル輝度正規化、マルチスケールピラミッド `'fast-video'` `720px`/`1280px` および `'thorough'` 最大 `2048px`、安全クランプ付きROI追跡＋全画面フォールバック、`requestVideoFrameCallback` 駆動、`1280x720`・連続フォーカス要求、CSP `worker-src 'self'` 下の `qrDecodeWorker.ts` オフメインスレッド処理 + `OffscreenCanvas`/`ImageData` フォールバック）を組み合わせてライブカメラ読取、画像アップロード（`decodeImageFile`）、HID正規化（`parsePowerLinkQrPayload`）、他カウンター横断検索を提供します。
   - **独自ブランドエンブレム（`HustPowerLogo.tsx`）**: `'mark'`・`'lockup'`（`viewBox="0 0 64 64"`、パラボラ門アーチと100W電力コンジットを4つの意味論的 `<g>` レイヤと `useId()` `hp-arch-*`・`hp-bolt-*`・`hp-ring-*`・`hp-clip-*` で構成）に加えて、3段階キネティック `BrandIntroSplash` 用の **`'splash'` バリアント（`128x128` SVG・`<rect>` ゼロ・`m.path`/`m.circle` + `useId()` `hp-splash-*`）** を備え、ライト／ダーク適応型 `frontend/public/favicon.svg`（`@media (prefers-color-scheme: dark)`）と連携します。
   - **公式4色 Google ブランドマーク（`GoogleBrandMark.tsx`）**: 標準の4つの `<path>` で構成された Google `"G"` ロゴ（`viewBox="0 0 24 24"`、`stroke="none"`、`focusable="false"`、`aria-hidden="true"`、`<title>` なし）を `fill="var(--pl-brand-google-{blue,green,yellow,red})"` で描画し（TSX内の生Hexゼロ、SVGO Tier 2 検証済み）、`LoginPage.tsx` および `GoogleSandboxModal.tsx` の従来の単色 `pl-google` アイコンを置き換えました。
   - **ハードウェア・建築図面（`ComplexSvg.tsx`）**: 100W PDバッテリー内部カットアウェイ、丸ピン変換アダプタ、3口延長コード、HUST建築シルエット（`D9`・`TQB`・`C7` E字型・`Cổng Parabol`）を清潔な `--pl-bg-subtle`/`--pl-bg-canvas` 塗りつぶし上で描画し、方眼 `<pattern>` を排除しています。
@@ -118,9 +120,9 @@
 ### 4.3 2D建築設計図 + リアルHUST 3D と `'2d'` WebGLフォールバック
 
 - **デュアルモード切替（`OutletMapWorkspace.tsx` -> `SpatialStage.tsx`）**: `OutletMapWorkspace.tsx`（`SPATIAL_VIEW_MODE_STORAGE_KEY`）が `localStorage` キー `'powerlink.spatial.viewMode'`（デフォルト `'3d'`、明示操作時のみ保存）を管理し、`viewMode` / `onViewModeChange` を `SpatialStage.tsx` へ渡して `'2d'` / `'3d'` を切り替えます。
-- **2D建築設計図（`CampusBlueprint2D`・`BuildingBlueprint2D`・`RoomBlueprint2D`）**: Phase 1 の試作設計図構成（コミット `0fe2f51`、`frontend/index.html` + `frontend/src/features/spatial/` へ移行済み）をベースに、`800x800` キャンパス平面図（方位磁針・道路・門・14棟）、カウンター階（`T1`/`T3`/`T4`）と教室階を分離する建物断面図、および `wall-top`（教壇/司書エリア + 出入口）・`wall-left`（廊下側電源）・`wall-right`（窓列）・`.pl-plug-strip` 付き座席グリッド + `FB No.7` 4チャネル凡例を描画します。
-- **リアルHUST 3D（`CampusScene3D`・`BuildingCutaway3D`・`RoomBlueprint3D`）**: `<gridHelper>` を完全排除し、植栽・歩道・標識付き5軸道路・複数マテリアル/窓/屋根付きの建物外観、および4種 `roomProfile` のリアルな教室内装を構築します。
-- **遅延読込とWebGL耐性**: `@react-three/fiber@9.8.2` + `three@0.187.0` を `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups` で分離。WebGL非対応、`ErrorBoundary` 捕捉、または `webglcontextlost`（`event.preventDefault()`）発生時は空白画面を出さずに **`'2d'`** モードへ直接フォールバックし、`.pl-spatial-notice` と `Retry 3D` ボタンを表示します。アンマウント時にはジオメトリ・マテリアル・レンダラを確実に `.dispose()` します（React 19 `StrictMode` 対応）。
+- **2D建築設計図（`CampusBlueprint2D`・`BuildingBlueprint2D`・`RoomBlueprint2D`）**: Phase 1 の試作設計図構成（コミット `0fe2f51`、`frontend/index.html` + `frontend/src/features/spatial/` へ移行済み）をベースに、`800x800` キャンパス平面図（方位磁針・道路・門・14棟）、カウンター階（`T1`/`T3`/`T4`）にクリック可能な `<button type="button">` カウンターピル（`>= 44px`、`onSelectCounter` で `/lending` へ選択状態で遷移）を備えた建物断面図、および `wall-top`（教壇/司書エリア + 出入口）・`wall-left`（廊下側電源）・`wall-right`（窓列）・`.pl-plug-strip` 付き座席グリッド + `FB No.7` 4チャネル凡例を描画します。
+- **リアルHUST 3D（`CampusScene3D`・`BuildingCutaway3D`・`RoomBlueprint3D`）**: `<gridHelper>` を完全排除し、植栽・歩道・標識付き5軸道路・複数マテリアル/窓/屋根付きの建物外観、クリックで `/lending` へ直接遷移できる Level-2 カウンターメッシュ（`onSelectCounter`）、および4種 `roomProfile` のリアルな教室内装を構築します。
+- **遅延読込・`demand` フレームループ・WebGL耐性**: `@react-three/fiber@9.8.2` + `three@0.187.0` を `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups` で分離し、さらに `[TARGET]` ルート単位の `React.lazy` 分割（`AdminLayout`・`OutletMapWorkspace`・`LendingWorkspace`・`StaffTerminalPanel`・`AiAssistantDrawer`）と動的 `import('@hust-power/qr-decoder')` により `/login` 初期バンドルを軽量化します。`[TARGET]` `SpatialCanvas3D` は `<Canvas frameloop="demand" shadows ... preserveDrawingBuffer: false>`（`PCFSoftShadowMap`・`dpr={[1, 1.5]}`）を採用し、カメラ遷移・`OrbitControls` 減衰・マウント後 `CanvasTexture`/`ExtrudeGeometry` 更新・`!reducedMotion` 時の `20–30fps` ビーコン点滅のみで `invalidate()` を発行します。WebGL非対応、`ErrorBoundary` 捕捉、または `webglcontextlost`（`event.preventDefault()`）発生時は空白画面を出さずに **`'2d'`** モードへ直接フォールバックし、`.pl-spatial-notice` と `Retry 3D` ボタンを表示します。アンマウント時にはジオメトリ・マテリアル・レンダラを確実に `.dispose()` します（React 19 `StrictMode` 対応）。
 
 ### 4.4 フロントエンド構成・2D/3D ドリルダウン & 4層WebGLフォールバックフロー
 
@@ -144,11 +146,14 @@ flowchart TD
 
 ---
 
-## 5. コレオグラフィ・モーション（`motion@14.14.0`）
+## 5. コレオグラフィ・モーション（`motion@14.14.0`）と TopCV 風サーフェス洗練
 
 - アプリケーションルートを `<MotionConfig reducedMotion="user">` と `<LazyMotion features={domAnimation}>` でラップします（フルバンドル約 `43 KB` に対し、`m` コンポーネントは約 `5 KB`）。
-- GPUコンポジタ属性（`transform`、`opacity`、軽量SVG `stroke-dashoffset`）のみをアニメーション対象とし、`60fps` および `CLS <= 0.05` を維持します。`width`・`height`・`top`・`left`・`margin`・`padding` は一切アニメーションしません。
-- R3Fシーン内でも `useReducedMotion()` を参照し、視覚効果の軽減が有効な場合は `useFrame` による環境アニメーションを停止します。
+- **TopCV 風コントロール＆モーション洗練（`[TARGET]`、HUST クリムゾンとアンチ格子ルールを維持）**：
+  - ソフトなピル型 CTA・フィルタチップ・セグメント切替（`--pl-radius-pill: 999px`）、円形ステッパー／アイコンボタン（`999px`）、角丸カード（`--pl-radius-card: 12px` + 微細な `--pl-shadow-sm`）を適用します。
+  - `@media (hover: hover)` 環境では、ボタン／ピルが `transform: translateY(-1px)`、対話型カードが `transform: translateY(-2px); box-shadow: var(--pl-shadow-hover)` へ `--pl-duration-hover: 160ms`（`var(--pl-ease-standard)`）で滑らかに浮上し、`:active:not(:disabled)` は `transform: translateY(0) scale(0.985)` で応答します。
+- GPUコンポジタ属性および色・影（`transform`、`opacity`、`background-color`、`border-color`、`color`、`box-shadow`、軽量SVG `stroke-dashoffset`）のみをアニメーション対象とし、`60fps` および `CLS <= 0.05` を維持します。`width`・`height`・`top`・`left`・`margin`・`padding` は一切アニメーションしません。
+- `prefers-reduced-motion: reduce` および `useReducedMotion()` 下では、`--pl-duration-hover`/`--pl-duration-fast`/`--pl-duration-base` を `0ms` にし、ホバー時の `transform` 浮上および R3F `useFrame`・`demand` アニメーションを停止します。
 
 ### 5.1 3段階キネティックSplash（`2.7s-3.02s`）・認証限定3Dロボット & コンパクトポップアップ状態遷移
 
@@ -184,21 +189,23 @@ stateDiagram-v2
 
 ---
 
-## 7. 4デバイス・レスポンシブアーキテクチャ（`1920x1080` & コンパクト `375x812`）
+## 7. 4デバイス・レスポンシブ & デスクトップ／タッチ密度設計（`1920x1080` & `375x812`）
+
+- **Round 11 密度スケーリング（`[TARGET]`）**：高精度ポインタ環境（`@media (pointer: fine) and (min-width: 768px)`）のワークスペースでは、`.pl-auth-shell` 以外の操作部品を `36–40px`（`--pl-control-h: 38px`、`--pl-control-compact-h: 34px`）に引き締め、`.pl-ws-shell` を `14px` 本文・`12px–14px` 余白・`48–54px` 単一行ヘッダーで構成します。モバイル（`< 768px`）・粗いポインタ（`@media (pointer: coarse)`）・`.pl-auth-shell`（`/login`・`/forgot-password`）は `--pl-touch-min: 44px` を厳守し、`/login` の外観を100%保持します。
 
 | デバイスクラス | ビューポート | レイアウト契約 |
 | --- | --- | --- |
 | **モバイル** | `375x812`（`375–430px`） | 1行コンパクトヘッダ（`<= 56px`）、コンパクトな `44px` `PinnedActiveBar`（1タップ **「Rời chỗ」** 付き）、`<= 54px` `MobileBottomNav`、折りたたみフィルタ、ボトムシート、`>= 44x44px` タップ領域、`scrollWidth <= innerWidth`。 |
-| **タブレット** | `768–1023px` | デュアル2D/3Dステージを主役に据えた2ペイン分割 + 折りたたみ可能フィルタレールおよびスライドオーバー詳細パネル。 |
-| **ノートPC** | `1024–1439px`（高さ `720–768px`） | コンパクトヘッダ（`52–56px`）、1行インラインフィルタ、および `clamp(380px, 50vh, 450px)` のステージ高さにより、マップと主要操作を **ファーストビュー（above-the-fold）** に収めます。 |
-| **外部デスクトップ** | `1440–1920px+` | `--pl-max-workspace: 1840px` の3ペイン・コマンドワークスペース（`>= 1440px` で `300px / 1fr / 360px`、`1920x1080` 向け `>= 1720px` で **`320px / 1fr / 380px`**）、ステージ高さ `clamp(480px, 62vh, 720px)` + 右側インスペクタ & 4チャネル凡例。 |
+| **タブレット** | `768–1023px` | デュアル2D/3Dステージを主役に据えた2ペイン分割 + 折りたたみ可能フィルタレールおよびスライドオーバー詳細パネル（マウス環境 `34–38px` / タッチ `>= 44px`）。 |
+| **ノートPC** | `1024–1439px`（高さ `720–768px`） | コンパクトヘッダ（`48–54px`）、1行インラインフィルタ、`34–38px` 操作部品、および `clamp(380px, 50vh, 450px)` のステージ高さにより、マップと主要操作を **ファーストビュー（above-the-fold）** に収めます。 |
+| **外部デスクトップ** | `1440–1920px+` | `--pl-max-workspace: 1840px` の3ペイン・コマンドワークスペース（`>= 1440px` で `300px / 1fr / 360px`、`1920x1080` 向け `>= 1720px` で **`320px / 1fr / 380px`**）、ステージ高さ `clamp(480px, 62vh, 720px)`、引き締めたデスクトップ密度 + 右側インスペクタ & 4チャネル凡例。 |
 
 ---
 
 ## 8. フロントエンド品質・リント・テストゲート（`[EXISTS]`）
 
-- **ゼロ警告リント・型チェック**: `npm run lint`（`eslint@9.39.5` `--max-warnings=0`）、`npx tsc --noEmit`（`typescript@6.0.3`・`strict: true`・`moduleResolution: "bundler"`）、`npm run svgo:check`（`svgo@4.1.0` Tier 1 & Tier 2 検証）、`npm run build`（`vite@8.4.0`）。
-- **Vitest スイート**: `35` テストファイル・**`253` 件の Vitest テスト**が合格（`node:26.13.1`、`antiCaroGuard`・ルーター・キネティック `BrandIntroSplash`・認証限定 `AiRobotTrigger` + 彫刻 `AiRobotCanvas3D` + コンパクト `AiAssistantDrawer`・レスポンシブ Icon-Only/Icon+Text ボタン・JWT/登録/Google/PasswordSetup/パスワード再設定認証・`AdminAiPage` ピュアSVGグラフ・ヘッダードロップダウン/スイッチ/メニュー・Adminモーダル・RBAC・`HustPowerLogo` + 4色 `GoogleBrandMark`・2D/3Dシーン・StrictMode解放・WebGLフォールバック・貸出・i18nを網羅）。
+- **ゼロ警告リント・型チェック**: ルートワークスペースコマンド `npm run lint:packages && npm run typecheck:packages && npm run build:packages` とフロントエンド `npm run lint --workspace=frontend`（`eslint@9.39.5` `--max-warnings=0`）、`npm --workspace=frontend exec -- tsc --noEmit`（`typescript@6.0.3`・`strict: true`・`moduleResolution: "bundler"`）、`npm run svgo:check --workspace=frontend`（`svgo@4.1.0` Tier 1 & Tier 2 検証）、`npm run build --workspace=frontend`（`vite@8.4.0`）。
+- **Vitest スイート**: QRパッケージ単体・相互検証テスト（`npm run test:packages`）およびフロントエンド Vitest スイート（`node:26.13.1`、`antiCaroGuard`・`QrMatrixSvg` ISO/IEC 18004 往復デコード・`QrScannerModal` カメラ/画像読取とストリーム解放・`qrPayload`・Level-2 カウンター遷移・ルーター・`BrandIntroSplash`・`AiRobotTrigger` + `AiAssistantDrawer`・JWT/登録/Google/PasswordSetup/パスワード再設定認証・`AdminAiPage`・2D/3Dシーン・StrictMode解放・WebGLフォールバック・貸出・i18nを網羅）。
 
 ---
 
