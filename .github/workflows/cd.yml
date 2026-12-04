@@ -24,7 +24,7 @@ jobs:
     name: Deploy to Production VPS
     runs-on: ubuntu-24.04
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.conclusion == 'success' &&
@@ -56,6 +56,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.target.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Verify target SHA is on main
+        env:
+          TARGET_SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "${TARGET_SHA}" origin/main; then
+            echo "Error: target SHA '${TARGET_SHA}' is not reachable from origin/main; refusing non-main deploy." >&2
+            exit 1
+          fi
 
       - name: Deploy over SSH
         env:

@@ -102,8 +102,8 @@ if [[ ! -s "${HUST_POWER_TLS_CERT_DIR}/fullchain.pem" || ! -e "${HUST_POWER_TLS_
   exit 1
 fi
 
-log "Fetching origin..."
-git fetch --prune origin
+log "Fetching origin/main..."
+git fetch --prune origin +refs/heads/main:refs/remotes/origin/main
 
 if [[ -z "${TARGET_SHA}" ]]; then
   TARGET_SHA="$(git rev-parse origin/main)"
@@ -111,6 +111,11 @@ fi
 
 if [[ ! "${TARGET_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Error: invalid target SHA '${TARGET_SHA}' (expected 40 lowercase hex chars)." >&2
+  exit 1
+fi
+
+if ! git merge-base --is-ancestor "${TARGET_SHA}" origin/main; then
+  echo "Error: target SHA '${TARGET_SHA}' is not reachable from origin/main; refusing non-main deploy." >&2
   exit 1
 fi
 
@@ -275,6 +280,11 @@ rollback_deployment() {
 
   if [[ "${PREV_SHA}" == "${TARGET_SHA}" && "${any_rollback}" == "false" ]]; then
     echo "Error: initial deploy failed at ${TARGET_SHA} with no prior rollback target; inspect container logs." >&2
+    return 1
+  fi
+
+  if ! git merge-base --is-ancestor "${PREV_SHA}" origin/main; then
+    echo "Error: previous SHA '${PREV_SHA}' is not reachable from origin/main; refusing non-main rollback." >&2
     return 1
   fi
 

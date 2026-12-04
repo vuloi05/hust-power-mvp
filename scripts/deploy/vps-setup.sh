@@ -173,10 +173,11 @@ if [[ ! -d "${DEPLOY_DIR}/.git" ]]; then
       exit 1
     }
   fi
-  git clone "${REPO_URL}" "${DEPLOY_DIR}"
+  git clone --branch main --single-branch "${REPO_URL}" "${DEPLOY_DIR}"
 else
   git -C "${DEPLOY_DIR}" remote set-url origin "${REPO_URL}"
-  git -C "${DEPLOY_DIR}" fetch --prune origin
+  git -C "${DEPLOY_DIR}" config remote.origin.fetch "+refs/heads/main:refs/remotes/origin/main"
+  git -C "${DEPLOY_DIR}" fetch --prune origin +refs/heads/main:refs/remotes/origin/main
 fi
 chown -R "${DEPLOY_USER}:${DEPLOY_USER}" "${DEPLOY_DIR}"
 
