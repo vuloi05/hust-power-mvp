@@ -49,13 +49,21 @@ read_env_var() {
 if [[ -f "${PROJECT_ROOT}/.env" ]]; then
   POSTGRES_DB_VAL="$(read_env_var "POSTGRES_DB" "${PROJECT_ROOT}/.env")"
   POSTGRES_USER_VAL="$(read_env_var "POSTGRES_USER" "${PROJECT_ROOT}/.env")"
+  POSTGRES_PASSWORD_VAL="$(read_env_var "POSTGRES_PASSWORD" "${PROJECT_ROOT}/.env")"
 else
   POSTGRES_DB_VAL=""
   POSTGRES_USER_VAL=""
+  POSTGRES_PASSWORD_VAL=""
 fi
 
 DB_NAME="${POSTGRES_DB:-${POSTGRES_DB_VAL:-hust_power}}"
 DB_USER="${POSTGRES_USER:-${POSTGRES_USER_VAL:-hust_power}}"
+DB_PASSWORD="${POSTGRES_PASSWORD:-${POSTGRES_PASSWORD_VAL:-}}"
+
+if [[ -z "${DB_PASSWORD}" ]]; then
+  echo "Error: POSTGRES_PASSWORD must be set in environment or .env." >&2
+  exit 1
+fi
 
 SERVICES_TO_RESTART=()
 RUNNING_SERVICES="$(docker compose -p hust-power -f "${COMPOSE_FILE}" --profile dev ps --services --status running 2>/dev/null || true)"
@@ -79,6 +87,6 @@ if [[ ${#SERVICES_TO_RESTART[@]} -gt 0 ]]; then
 fi
 
 echo "Restoring ${DUMP_FILE} into ${DB_NAME}..."
-docker compose -p hust-power -f "${COMPOSE_FILE}" exec -T db pg_restore -U "${DB_USER}" -d "${DB_NAME}" --clean --if-exists --no-owner --no-privileges --single-transaction < "${DUMP_FILE}"
+PGPASSWORD="${DB_PASSWORD}" docker compose -p hust-power -f "${COMPOSE_FILE}" exec -T -e PGPASSWORD db pg_restore -w -U "${DB_USER}" -d "${DB_NAME}" --clean --if-exists --no-owner --no-privileges --single-transaction < "${DUMP_FILE}"
 
 echo "Database restore completed successfully."
