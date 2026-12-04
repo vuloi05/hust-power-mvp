@@ -16,7 +16,7 @@ Therefore, EVERY agent working in this repository MUST explicitly:
 
 - `00-base-rules.md` — Base rules R0–R3, `[EXISTS]`/`[TARGET]` markers, browser & wait protocols
 - `01-project-overview-and-scope.md` — HUST domain context, real-campus 3D grounding, MVP Phase 2 scope, `vi`/`en`/`ja`
-- `02-git-workflow.md` — Read-only git guardrail, Trunk-Based branching, Atomic/Conventional Commits, immutable migrations
+- `02-git-workflow.md` — Read-only git guardrail, Trunk-Based branching, Atomic/Conventional Commits, immutable migrations, mandatory local Docker CI before commit/push (`git config core.hooksPath .githooks`)
 - `03-code-quality-and-review.md` — Clean code, zero-warning lint gates, concurrency/3D/motion gates, internal peer review
 - `04-backend-java-spring.md` — Java 25 Virtual Threads, Spring Boot 4.2.0, HikariCP, Caffeine/ETag/Gzip, Flyway, `-Xlint:all`
 - `05-frontend-react-typescript.md` — React 19.3, TS 6.0 strict, ESLint `--max-warnings=0`, `@fontsource/*`, `vi`/`en`/`ja`, lazy 3D
@@ -33,4 +33,6 @@ Therefore, EVERY agent working in this repository MUST explicitly:
 
 - `.agents/` is strictly READ-ONLY local prompt storage; never edit it or reference it from tracked files or builds.
 - Never open, read, print, or commit `.env`, `*.pem`, `*.key`, or credentials.
+- **Permanent AI Free-Tier Anti-Spam Policy**: NEVER spam-test live LLM provider keys (`GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, `ORCAROUTER_API_KEY*`, 9Router). Automated unit, integration, E2E, load, and scripted `/browser` tests MUST use mocks/fakes (`npm run test:mock`, `pytest` fakes) and exclude `/api/v1/ai/chat` (max `1` manual live smoke query per round only when an AI provider change is explicitly requested).
+- **Mandatory Local Docker CI Before Commit/Push**: Whenever commits/pushes are permitted, run `./scripts/ci/run-ci-docker.ps1` (Windows) or `./scripts/ci/run-ci-docker.sh` (Linux/macOS/Git Bash) to green inside Docker (`compose.ci.yaml`, zero live LLM keys), verify `git diff --cached --name-only` and secret-pattern scans are clean, and configure `git config core.hooksPath .githooks` once per clone (`.githooks/pre-push`).
 - When the active round specifies read-only git, never run state-changing git commands.
