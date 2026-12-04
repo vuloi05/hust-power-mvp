@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  hygiene-and-docs:
+    name: Hygiene & Docs
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify .gemini and .claude 18/18 parity
+        run: |
+          set -euo pipefail
+          mapfile -t GEMINI_FILES < <(find .gemini/rules .gemini/skills -type f | sed 's|^\.gemini/||' | LC_ALL=C sort)
+          mapfile -t CLAUDE_FILES < <(find .claude/rules .claude/skills -type f | sed 's|^\.claude/||' | LC_ALL=C sort)
+
+          if [[ "${#GEMINI_FILES[@]}" -ne 18 || "${#CLAUDE_FILES[@]}" -ne 18 ]]; then
+            echo "Error: expected 18 files in .gemini/{rules,skills} and .claude/{rules,skills}, got gemini=${#GEMINI_FILES[@]} claude=${#CLAUDE_FILES[@]}." >&2
+            exit 1
+          fi
+
+          for i in "${!GEMINI_FILES[@]}"; do
+            rel_g="${GEMINI_FILES[$i]}"
+            rel_c="${CLAUDE_FILES[$i]}"
+            if [[ "${rel_g}" != "${rel_c}" ]]; then
+              echo "Error: parity file mismatch: ${rel_g} != ${rel_c}" >&2
+              exit 1
+            fi
+            h_g="$(sha256sum ".gemini/${rel_g}" | awk '{print $1}')"
+            h_c="$(sha256sum ".claude/${rel_c}" | awk '{print $1}')"
+            if [[ "${h_g}" != "${h_c}" ]]; then
+              echo "Error: SHA-256 mismatch for ${rel_g}" >&2
+              exit 1
+            fi
+          done
+          echo "Parity OK: 18/18 files match by SHA-256."
+
+      - name: Scan for forbidden tracked files and secret leaks
+        run: |
+          set -euo pipefail
+          FORBIDDEN_FILES="$(git ls-files | grep -E '(^|/)\.env$|(^|/)\.env\.|\.pem$|\.key$|(^|/)Server(/|$)' | grep -vE '(^|/)\.env\.example$' || true)"
+          if [[ -n "${FORBIDDEN_FILES}" ]]; then
+            echo "Error: forbidden tracked files detected:" >&2
+            echo "${FORBIDDEN_FILES}" >&2
+            exit 1
+          fi
+
+          SECRET_MATCHES="$(git grep -I -nE '(BEGIN (RSA|EC|OPENSSH|PGP|PRIVATE) KEY|sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' || true)"
+          if [[ -n "${SECRET_MATCHES}" ]]; then
+            echo "Error: high-confidence secret pattern detected in tracked files:" >&2
+            echo "${SECRET_MATCHES}" >&2
+            exit 1
+          fi
+          echo "Secret and forbidden-file scan OK."
+
+      - name: Lint markdown and check spelling (pinned Node container)
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -w /workspace \
+            node:26.13.1-alpine3.24 \
+            sh -c "npx --yes markdownlint-cli2@0.18.1 '**/*.md' && npx --yes cspell@8.17.5 lint '**/*.md'"
+
+  node-packages-frontend:
+    name: Packages & Frontend
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build, typecheck, lint, test, and bundle in pinned Node container
+        run: |
+          docker run --rm \
+            -e CI=true \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            node:26.13.1-alpine3.24 \
+            sh -c "npm ci &&
+              npm run build:packages &&
+              npm run typecheck:packages &&
+              npm run lint:packages &&
+              npm run test:packages &&
+              npm run typecheck --workspace=frontend &&
+              npm run lint --workspace=frontend &&
+              npm run svgo:check --workspace=frontend &&
+              npm test --workspace=frontend &&
+              npm run build --workspace=frontend"
+
+  e2e-mock:
+    name: E2E Mock Suite
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run E2E mock suite (zero live LLM keys) in pinned Node container
+        run: |
+          docker run --rm \
+            -e CI=true \
+            -e E2E_MOCK_MODE=1 \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            node:26.13.1-alpine3.24 \
+            sh -c "apk add --no-cache chromium &&
+              npm ci &&
+              npm run build:packages &&
+              npm run build --workspace=frontend &&
+              cd /workspace/e2e &&
+              npm ci &&
+              npm run typecheck &&
+              npm run lint &&
+              npm run test:mock"
+
+  ai-service:
+    name: AI Service (ruff, mypy, pytest)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ruff, mypy, and pytest in pinned Python container
+        run: |
+          docker run --rm \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PYTHONUNBUFFERED=1 \
+            -e RUFF_CACHE_DIR=/tmp/.ruff_cache \
+            -e MYPY_CACHE_DIR=/tmp/.mypy_cache \
+            -v "${{ github.workspace }}/ai-service:/workspace/ai-service" \
+            -w /workspace/ai-service \
+            python:3.12.16-slim-bookworm \
+            sh -c "pip install --no-cache-dir -r requirements-dev.txt &&
+              ruff check . &&
+              mypy app &&
+              pytest -q -o cache_dir=/tmp/.pytest_cache"
+
+  backend:
+    name: Backend (Maven verify + Testcontainers)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('backend/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Run mvn -B clean verify in pinned Maven/Temurin 25 container
+        run: |
+          mkdir -p "${HOME}/.m2"
+          docker run --rm \
+            -e JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC" \
+            -v "${{ github.workspace }}/backend:/workspace/backend" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${HOME}/.m2:/root/.m2" \
+            -w /workspace/backend \
+            maven:3.10.2-eclipse-temurin-25-alpine \
+            mvn -B clean verify
+
+  docker-build:
+    name: Production Docker Build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate and build production Docker images
+        env:
+          POSTGRES_PASSWORD: ci_build_only_placeholder
+        run: |
+          docker compose -f compose.yaml -f compose.prod.yaml config -q
+          docker compose -f compose.yaml -f compose.prod.yaml build
