@@ -315,6 +315,16 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    git config core.hooksPath .githooks
    ```
 
+5. **Standalone Per-Workspace Commands (Optional Local Non-Container Runs)**:
+
+   ```bash
+   npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages
+   npm --workspace=frontend exec -- tsc --noEmit && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend
+   cd backend && mvn -B clean verify
+   cd ai-service && ruff check . && mypy app && pytest -q
+   cd e2e && npm run typecheck && npm run lint && npm run test:mock
+   ```
+
 ### 6.5 GitHub Actions CI & CD Pipelines (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
 
 1. **CI Pipeline (`.github/workflows/ci.yml`, `CI`)**: Runs on `pull_request` (`main`), `push` (`main`), and `workflow_dispatch` with `contents: read` least privilege on `ubuntu-24.04`. Runs `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + `~/.m2` cache), `hygiene-and-docs` (parity, secret scan, `markdownlint-cli2`, `cspell`), and `docker-build` (`compose.yaml` + `compose.prod.yaml`) using pinned images and zero live LLM keys.
@@ -393,6 +403,10 @@ flowchart TB
   ```
 
   Both filter checks must return empty output. **Never** run `docker system prune` or modify containers/volumes outside the `hust-power` project.
+
+- **Windows Host `:5432` Port Conflicts & Live Container Logs**:
+  - If a host PostgreSQL service or Windows excluded port range blocks `:5432`, stop the host service or change `POSTGRES_PORT` in `.env`, and inspect reserved ranges with `netsh interface ipv4 show excludedportrange protocol=tcp`.
+  - Tail live runtime logs across services with `docker compose logs -f db backend ai-service frontend`.
 
 ---
 

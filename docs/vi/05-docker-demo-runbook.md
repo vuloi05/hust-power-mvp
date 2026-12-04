@@ -315,6 +315,16 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    git config core.hooksPath .githooks
    ```
 
+5. **Lệnh Kiểm tra Từng Workspace Độc lập (Chạy Ngoài Container khi Cần)**:
+
+   ```bash
+   npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages
+   npm --workspace=frontend exec -- tsc --noEmit && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend
+   cd backend && mvn -B clean verify
+   cd ai-service && ruff check . && mypy app && pytest -q
+   cd e2e && npm run typecheck && npm run lint && npm run test:mock
+   ```
+
 ### 6.5 Quy trình GitHub Actions CI & CD (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`)
 
 1. **Pipeline CI (`.github/workflows/ci.yml`, `CI`)**: Chạy trên `pull_request` (`main`), `push` (`main`) và `workflow_dispatch` với quyền tối thiểu `contents: read` trên `ubuntu-24.04`. Chạy `node-packages-frontend`, `e2e-mock`, `ai-service`, `backend` (`mvn -B clean verify` + cache `~/.m2`), `hygiene-and-docs` (kiểm tra tương đồng, quét bí mật, `markdownlint-cli2`, `cspell`) và `docker-build` (`compose.yaml` + `compose.prod.yaml`) bằng image ghim cố định và tuyệt đối không dùng LLM thật.
@@ -393,6 +403,10 @@ flowchart TB
   ```
 
   Cả hai lệnh lọc đều phải trả về kết quả rỗng. **Tuyệt đối không** chạy `docker system prune` hay tác động vào container/volume nằm ngoài dự án `hust-power`.
+
+- **Xung đột Cổng `:5432` trên Windows & Theo dõi Log Trực tiếp**:
+  - Nếu dịch vụ PostgreSQL trên Windows hoặc dải cổng bị loại trừ chiếm `:5432`, hãy dừng dịch vụ host hoặc đổi `POSTGRES_PORT` trong `.env`, đồng thời kiểm tra bằng `netsh interface ipv4 show excludedportrange protocol=tcp`.
+  - Theo dõi log trực tiếp của các dịch vụ qua `docker compose logs -f db backend ai-service frontend`.
 
 ---
 

@@ -315,6 +315,16 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    git config core.hooksPath .githooks
    ```
 
+5. **ワークスペース別スタンドアロン検証コマンド（ローカル直接実行時）**:
+
+   ```bash
+   npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages
+   npm --workspace=frontend exec -- tsc --noEmit && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend
+   cd backend && mvn -B clean verify
+   cd ai-service && ruff check . && mypy app && pytest -q
+   cd e2e && npm run typecheck && npm run lint && npm run test:mock
+   ```
+
 ### 6.5 GitHub Actions CI & CD パイプライン（`.github/workflows/ci.yml`・`.github/workflows/cd.yml`）
 
 1. **CI パイプライン（`.github/workflows/ci.yml`、`CI`）**: `pull_request`（`main`）・`push`（`main`）・`workflow_dispatch` を契機に、`ubuntu-24.04` 上の最小権限（`contents: read`）で `node-packages-frontend`、`e2e-mock`、`ai-service`、`backend`（`mvn -B clean verify` + `~/.m2` キャッシュ）、`hygiene-and-docs`（一致検証・シークレット検査・`markdownlint-cli2`・`cspell`）、`docker-build`（`compose.yaml` + `compose.prod.yaml`）を固定イメージかつ実 LLM キーゼロで実行します。
@@ -393,6 +403,10 @@ flowchart TB
   ```
 
   両方のフィルタ出力が空であることを確認します。`hust-power` 以外のコンテナ・ボリュームへの影響を避けるため、**`docker system prune` は絶対に実行しないでください**。
+
+- **Windows ホスト `:5432` ポート競合確認とライブコンテナログ**:
+  - ホスト側の PostgreSQL や Windows の除外ポート範囲が `:5432` と競合する場合は、ホスト側サービスを停止するか `.env` の `POSTGRES_PORT` を変更し、`netsh interface ipv4 show excludedportrange protocol=tcp` で確認してください。
+  - 各サービスのリアルタイムログは `docker compose logs -f db backend ai-service frontend` で追跡できます。
 
 ---
 
