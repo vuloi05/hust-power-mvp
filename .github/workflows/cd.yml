@@ -98,7 +98,7 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile=~/.ssh/known_hosts \
             "${VPS_USER}@${VPS_HOST}" \
-            "DEPLOY_DIR=/opt/hust-power bash -s -- --sha '${TARGET_SHA}'" < scripts/deploy/deploy.sh
+            "set -euo pipefail; tmp_script=\$(mktemp /tmp/hust-power-deploy.XXXXXX.sh); trap 'rm -f \"\${tmp_script}\"' EXIT; cat > \"\${tmp_script}\"; chmod 0700 \"\${tmp_script}\"; DEPLOY_DIR=/opt/hust-power bash \"\${tmp_script}\" --sha '${TARGET_SHA}' </dev/null" < scripts/deploy/deploy.sh
 
       - name: Clean up SSH credentials
         if: always()
