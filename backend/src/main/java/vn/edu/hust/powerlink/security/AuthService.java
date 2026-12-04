@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -32,7 +33,6 @@ public class AuthService {
     private static final String ROLE_PREFIX = "ROLE_";
     private static final String ROLE_EXTERNAL_STUDENT = "STUDENT";
     private static final String ROLE_EXTERNAL_STAFF = "STAFF";
-    private static final String ROLE_EXTERNAL_ADMIN = "ADMIN";
     private static final String CODE_DUPLICATE_USER = "DUPLICATE_USER";
     private static final String MSG_INVALID_LOGIN = "Invalid username or password.";
     private static final String MSG_INVALID_STAFF_LOGIN = "Invalid staff credentials.";
@@ -448,42 +448,44 @@ public class AuthService {
         }
 
         return switch (principal) {
-            case AdminPrincipal admin -> new AuthUserView(
-                    null,
-                    admin.username(),
-                    ROLE_EXTERNAL_ADMIN,
-                    admin.displayName() != null ? admin.displayName() : admin.username(),
-                    null,
-                    null,
-                    null,
-                    null,
-                    AppUserEntity.PROVIDER_LOCAL,
-                    false
-            );
-            case StaffPrincipal staff -> new AuthUserView(
-                    null,
-                    staff.username(),
-                    ROLE_EXTERNAL_STAFF,
-                    staff.username(),
-                    null,
-                    null,
-                    null,
-                    staff.counterCode(),
-                    AppUserEntity.PROVIDER_LOCAL,
-                    false
-            );
-            case StudentPrincipal student -> new AuthUserView(
-                    null,
-                    student.studentCode(),
-                    ROLE_EXTERNAL_STUDENT,
-                    student.studentCode(),
-                    student.studentCode(),
-                    null,
-                    null,
-                    null,
-                    AppUserEntity.PROVIDER_LOCAL,
-                    false
-            );
+            case StaffPrincipal staff -> {
+                StaffAccountView staffAccount = staffUserRepository.findAccountByUsername(staff.username())
+                        .filter(account -> account.isActive()
+                                && Objects.equals(account.getCounterCode(), staff.counterCode()))
+                        .orElseThrow(() -> new InvalidCredentialsException(MSG_AUTH_REQUIRED));
+                yield new AuthUserView(
+                        null,
+                        staffAccount.getUsername(),
+                        ROLE_EXTERNAL_STAFF,
+                        staffAccount.getUsername(),
+                        null,
+                        null,
+                        staffAccount.getCounterId(),
+                        staffAccount.getCounterCode(),
+                        AppUserEntity.PROVIDER_LOCAL,
+                        false
+                );
+            }
+            case StudentPrincipal student -> {
+                if (!student.demoStudentSession()
+                        || googleOAuthService.isProdProfileActive()
+                        || !securityProperties.demoSeedAuthEnabled()
+                        || staffUserRepository.findAccountByUsername(student.studentCode()).isPresent()) {
+                    throw new InvalidCredentialsException(MSG_AUTH_REQUIRED);
+                }
+                yield new AuthUserView(
+                        null,
+                        student.studentCode(),
+                        ROLE_EXTERNAL_STUDENT,
+                        student.studentCode(),
+                        student.studentCode(),
+                        null,
+                        null,
+                        null,
+                        AppUserEntity.PROVIDER_LOCAL,
+                        false
+                );
+            }
             default -> throw new InvalidCredentialsException(MSG_AUTH_REQUIRED);
         };
     }

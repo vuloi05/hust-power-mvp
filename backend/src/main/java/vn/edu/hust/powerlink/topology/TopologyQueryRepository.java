@@ -72,6 +72,19 @@ public class TopologyQueryRepository {
             OutletType outletType,
             String queryPattern
     ) {
+        StringBuilder scopedSubqueryFilter = new StringBuilder();
+        Map<String, Object> params = new ConcurrentHashMap<>();
+        params.put("deskMinPorts", deskMinPorts);
+
+        if (buildingId != null) {
+            scopedSubqueryFilter.append(" AND r0.building_id = :buildingId");
+            params.put("buildingId", buildingId);
+        }
+        if (queryPattern != null && !queryPattern.isBlank()) {
+            scopedSubqueryFilter.append(" AND UPPER(r0.code) LIKE :queryPattern ESCAPE '\\'");
+            params.put("queryPattern", queryPattern);
+        }
+
         StringBuilder sql = new StringBuilder("""
                 SELECT r.code,
                        r.name_vi,
@@ -107,28 +120,35 @@ public class TopologyQueryRepository {
                                  AND d.free_ports >= :deskMinPorts
                            ) AS available_desks_count
                     FROM desks d
+                    JOIN rooms r0 ON r0.id = d.room_id
+                    JOIN buildings b0 ON b0.id = r0.building_id
+                    WHERE b0.powerlink_enabled = TRUE
+                """);
+        sql.append(scopedSubqueryFilter);
+        sql.append("""
                     GROUP BY d.room_id
                 ) ds ON ds.room_id = r.id
                 LEFT JOIN (
                     SELECT d.room_id,
                            ARRAY_AGG(DISTINCT op.outlet_type ORDER BY op.outlet_type) AS outlet_types
                     FROM desks d
+                    JOIN rooms r0 ON r0.id = d.room_id
+                    JOIN buildings b0 ON b0.id = r0.building_id
                     JOIN outlet_ports op ON op.desk_id = d.id
+                    WHERE b0.powerlink_enabled = TRUE
+                """);
+        sql.append(scopedSubqueryFilter);
+        sql.append("""
                     GROUP BY d.room_id
                 ) ot ON ot.room_id = r.id
                 WHERE b.powerlink_enabled = TRUE
                 """);
 
-        Map<String, Object> params = new ConcurrentHashMap<>();
-        params.put("deskMinPorts", deskMinPorts);
-
         if (buildingId != null) {
             sql.append(" AND r.building_id = :buildingId");
-            params.put("buildingId", buildingId);
         }
         if (queryPattern != null && !queryPattern.isBlank()) {
             sql.append(" AND UPPER(r.code) LIKE :queryPattern ESCAPE '\\'");
-            params.put("queryPattern", queryPattern);
         }
         if (outletType != null) {
             sql.append("""

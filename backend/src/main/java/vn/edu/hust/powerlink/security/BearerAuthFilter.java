@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -17,6 +18,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 import vn.edu.hust.powerlink.common.exception.ProblemResponseWriter;
+import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 
 public class BearerAuthFilter extends OncePerRequestFilter {
 
@@ -24,6 +26,7 @@ public class BearerAuthFilter extends OncePerRequestFilter {
     public static final String SESSION_COOKIE_NAME = "HUST_POWER_SESSION";
     public static final String REFRESH_COOKIE_NAME = "HUST_POWER_REFRESH";
 
+    private static final String PROD_PROFILE = "prod";
     private static final String AUTH_ME_PATH = "/api/v1/auth/me";
     private static final String AUTH_SETUP_PASSWORD_PATH = "/api/v1/auth/setup-password";
     private static final String STAFF_PREFIX = "/api/v1/staff";
@@ -39,15 +42,24 @@ public class BearerAuthFilter extends OncePerRequestFilter {
 
     private final TokenService tokenService;
     private final AppUserRepository appUserRepository;
+    private final StaffUserRepository staffUserRepository;
+    private final PowerlinkSecurityProperties securityProperties;
+    private final Environment environment;
     private final ProblemResponseWriter problemResponseWriter;
 
     public BearerAuthFilter(
             TokenService tokenService,
             AppUserRepository appUserRepository,
+            StaffUserRepository staffUserRepository,
+            PowerlinkSecurityProperties securityProperties,
+            Environment environment,
             ProblemResponseWriter problemResponseWriter
     ) {
         this.tokenService = tokenService;
         this.appUserRepository = appUserRepository;
+        this.staffUserRepository = staffUserRepository;
+        this.securityProperties = securityProperties;
+        this.environment = environment;
         this.problemResponseWriter = problemResponseWriter;
     }
 
@@ -70,11 +82,24 @@ public class BearerAuthFilter extends OncePerRequestFilter {
         }
 
         TokenService.VerifiedToken token = verified.get();
-        Optional<AppUserAccountView> appUser = appUserRepository.findAccountByUsername(token.subject());
-        if (appUser.isPresent() && !isTokenConsistentWithAccount(token, appUser.get())) {
+        boolean isStudentSession = TokenService.AUTH_METHOD_STUDENT_SESSION.equals(token.authMethod());
+        if (isStudentSession && !isEphemeralStudentSessionAllowed(token)) {
             rejectOrContinuePublic(request, response, filterChain);
             return;
         }
+
+        // Direct DB verification preserves zero-stale-auth-window revocation across deletes, disables, and logouts.
+        Optional<AppUserAccountView> appUser = appUserRepository.findAccountByUsername(token.subject());
+        if (appUser.isPresent()) {
+            if (!isTokenConsistentWithAccount(token, appUser.get())) {
+                rejectOrContinuePublic(request, response, filterChain);
+                return;
+            }
+        } else if (!isAllowedWithoutAppUserRow(token, isStudentSession)) {
+            rejectOrContinuePublic(request, response, filterChain);
+            return;
+        }
+
         boolean mustSetPassword = appUser.map(account -> account.isMustSetPassword())
                 .orElse(token.mustSetPassword());
         if (mustSetPassword && isBlockedPendingPasswordSetup(request)) {
@@ -149,6 +174,29 @@ public class BearerAuthFilter extends OncePerRequestFilter {
             }
         }
         return tokens;
+    }
+
+    private boolean isEphemeralStudentSessionAllowed(TokenService.VerifiedToken token) {
+        return !isProdProfileActive()
+                && securityProperties != null
+                && securityProperties.demoSeedAuthEnabled()
+                && TokenService.ROLE_STUDENT.equals(token.role());
+    }
+
+    private boolean isAllowedWithoutAppUserRow(TokenService.VerifiedToken token, boolean isStudentSession) {
+        if (isStudentSession) {
+            // Ephemeral student sessions remain dev/demo-only and must never impersonate a staff account.
+            return staffUserRepository.findAccountByUsername(token.subject()).isEmpty();
+        }
+        return TokenService.ROLE_STAFF.equals(token.role())
+                && staffUserRepository.findAccountByUsername(token.subject())
+                        .filter(staff -> staff.isActive()
+                                && Objects.equals(staff.getCounterCode(), token.counterCode()))
+                        .isPresent();
+    }
+
+    private boolean isProdProfileActive() {
+        return environment != null && environment.matchesProfiles(PROD_PROFILE);
     }
 
     private static boolean isTokenConsistentWithAccount(

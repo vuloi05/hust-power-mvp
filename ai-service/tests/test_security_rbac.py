@@ -782,3 +782,45 @@ async def test_rate_limiter_evicts_oldest_when_at_capacity_and_get_client_ip_che
         }
     )
     assert get_client_ip(trusted_req) == "198.51.100.42"
+
+
+async def test_owasp_security_headers_allow_same_origin_camera(monkeypatch) -> None:
+    from app.routers import health as health_router
+
+    async def _always_up() -> bool:
+        return True
+
+    monkeypatch.setattr("app.routers.health.db_manager.ping", _always_up)
+    monkeypatch.setattr("app.routers.health.backend_client.check_health", _always_up)
+    monkeypatch.setattr(
+        health_router,
+        "config_service",
+        type("CfgStub", (), {"get_config": lambda _self: _async_val(AiConfigView())})(),
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    app.dependency_overrides.clear()
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp_hist = await client.get("/api/v1/ai/history")
+        resp_chat = await client.post("/api/v1/ai/chat", json={"message": "hello"})
+        resp_confirm = await client.post("/api/v1/ai/actions/confirm", json={"actionId": "act-1"})
+        resp_health = await client.get("/api/v1/ai/health")
+
+    for resp in (resp_hist, resp_chat, resp_confirm):
+        assert resp.status_code == 401
+        assert resp.headers.get("x-content-type-options") == "nosniff"
+        assert resp.headers.get("x-frame-options") == "DENY"
+        assert resp.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+        assert resp.headers.get("permissions-policy") == "camera=(self), microphone=(), geolocation=()"
+        assert resp.headers.get("content-security-policy") == "default-src 'none'; frame-ancestors 'none'"
+        assert "no-store" in (resp.headers.get("cache-control") or "")
+
+    assert resp_health.status_code == 200
+    assert resp_health.headers.get("content-security-policy") == "default-src 'none'; frame-ancestors 'none'"
+    health_text = resp_health.text
+    assert "keyMask" not in health_text
+    assert "gsk_" not in health_text
+
+
+async def _async_val(val: Any) -> Any:
+    return val

@@ -74,7 +74,9 @@ class ExplainAnalyzeM2BIT {
                     WHERE d.room_id = (SELECT id FROM rooms WHERE code = 'D9-501')
                     ORDER BY op.desk_id ASC, op.port_index ASC
                     """);
-            assertThat(portsBatchPlan).contains("ux_outlet_ports_desk_idx");
+            assertThat(portsBatchPlan)
+                    .doesNotContain("Seq Scan on outlet_ports")
+                    .containsAnyOf("idx_outlet_ports_desk_cover", "ux_outlet_ports_desk_idx");
 
             String activeHoldersPlan = explain("""
                     EXPLAIN (ANALYZE, BUFFERS)

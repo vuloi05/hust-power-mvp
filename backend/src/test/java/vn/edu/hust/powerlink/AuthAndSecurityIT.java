@@ -10,6 +10,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,6 +21,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
@@ -34,6 +36,7 @@ import vn.edu.hust.powerlink.security.RateLimitFilter;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
+import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -49,6 +52,12 @@ class AuthAndSecurityIT {
 
     @Autowired
     private StaffUserRepository staffUserRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TokenService tokenService;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -76,6 +85,16 @@ class AuthAndSecurityIT {
         staffUserRepository.save(staff);
     }
 
+    @AfterEach
+    void cleanupSecurityProbeRows() {
+        jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '20298%'");
+        jdbcTemplate.update("DELETE FROM app_users WHERE username IN ('20298801', 'it_deleted_admin')");
+        jdbcTemplate.update(
+                "UPDATE lending_counters SET available_batteries = 6, available_extension_cords = 5 "
+                        + "WHERE code = 'D9-T1'"
+        );
+    }
+
     @Test
     void issuesStudentAndStaffTokensWithNoStoreAndOwaspHeaders() {
         byte[] studentBody = restTestClient.post().uri("/api/v1/auth/student-session")
@@ -87,8 +106,12 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
                 .expectHeader().valueEquals("X-Frame-Options", "DENY")
                 .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
-                .expectHeader().exists("Permissions-Policy")
-                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
+                        .contains("default-src 'self'")
+                        .contains("worker-src 'self'")
+                        .contains("base-uri 'self'")
+                        .contains("form-action 'self'"))
                 .expectBody()
                 .jsonPath("$.studentCode").isEqualTo("20225678")
                 .jsonPath("$.token").isNotEmpty()
@@ -268,8 +291,12 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
                 .expectHeader().valueEquals("X-Frame-Options", "DENY")
                 .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
-                .expectHeader().exists("Permissions-Policy")
-                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
+                        .contains("default-src 'self'")
+                        .contains("worker-src 'self'")
+                        .contains("base-uri 'self'")
+                        .contains("form-action 'self'"))
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF")
                 .jsonPath("$.status").isEqualTo(401);
@@ -386,8 +413,12 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
                 .expectHeader().valueEquals("X-Frame-Options", "DENY")
                 .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
-                .expectHeader().exists("Permissions-Policy")
-                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
+                        .contains("default-src 'self'")
+                        .contains("worker-src 'self'")
+                        .contains("base-uri 'self'")
+                        .contains("form-action 'self'"))
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("NOT_ACCEPTABLE")
                 .jsonPath("$.status").isEqualTo(406);
@@ -402,8 +433,12 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
                 .expectHeader().valueEquals("X-Frame-Options", "DENY")
                 .expectHeader().valueEquals("Referrer-Policy", "strict-origin-when-cross-origin")
-                .expectHeader().exists("Permissions-Policy")
-                .expectHeader().value("Content-Security-Policy", v -> assertThat(v).contains("default-src 'self'"))
+                .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+                .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
+                        .contains("default-src 'self'")
+                        .contains("worker-src 'self'")
+                        .contains("base-uri 'self'")
+                        .contains("form-action 'self'"))
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("UNSUPPORTED_MEDIA_TYPE")
                 .jsonPath("$.status").isEqualTo(415);
@@ -429,7 +464,8 @@ class AuthAndSecurityIT {
                 assertThat(traceRes.headers().firstValue("X-Frame-Options")).contains("DENY");
                 assertThat(traceRes.headers().firstValue("Referrer-Policy"))
                         .contains("strict-origin-when-cross-origin");
-                assertThat(traceRes.headers().firstValue("Permissions-Policy")).isPresent();
+                assertThat(traceRes.headers().firstValue("Permissions-Policy"))
+                        .contains("camera=(self), microphone=(), geolocation=()");
                 assertThat(traceRes.headers().firstValue("Content-Security-Policy").orElse(""))
                         .contains("default-src 'self'");
                 assertThat(traceRes.body())
@@ -437,6 +473,98 @@ class AuthAndSecurityIT {
                         .doesNotContain("\"error\":\"Method Not Allowed\"");
             }
         }
+    }
+
+    @Test
+    void rejectsDeletedAppUsersJwtImmediatelyAndEnforcesHoldIdorProtection() {
+        byte[] registerBody = restTestClient.post().uri("/api/v1/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "studentCode", "20298801",
+                        "displayName", "Deleted User Probe",
+                        "email", "delprobe20298801@sis.hust.edu.vn",
+                        "password", "StrongProbe@2026"
+                ))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        String registeredToken = jsonMapper.readTree(registerBody).get("token").asString();
+
+        restTestClient.get().uri("/api/v1/auth/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + registeredToken)
+                .exchange()
+                .expectStatus().isOk();
+
+        // Deleting the backing app_users row must invalidate the active JWT immediately with zero cache lag.
+        jdbcTemplate.update("DELETE FROM app_users WHERE username = '20298801'");
+
+        restTestClient.get().uri("/api/v1/auth/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + registeredToken)
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+
+        // Deleted admin account JWT must immediately return 401 on /api/v1/admin/overview.
+        jdbcTemplate.update("""
+                INSERT INTO app_users (
+                    username, password_hash, role, display_name, enabled, auth_provider, token_version
+                )
+                VALUES ('it_deleted_admin', 'unused', 'ROLE_ADMIN', 'Temp Admin', TRUE, 'LOCAL', 1)
+                """);
+        String tempAdminJwt = tokenService.issueAdminToken("it_deleted_admin", "Temp Admin").token();
+        restTestClient.get().uri("/api/v1/admin/overview")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tempAdminJwt)
+                .exchange()
+                .expectStatus().isOk();
+
+        jdbcTemplate.update("DELETE FROM app_users WHERE username = 'it_deleted_admin'");
+        restTestClient.get().uri("/api/v1/admin/overview")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tempAdminJwt)
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+
+        // Forged student_session JWT for a staff_users username must be rejected even in test/demo mode.
+        String forgedStaffAsStudent = tokenService.issueStudentToken(TEST_STAFF_USERNAME).token();
+        restTestClient.get().uri("/api/v1/auth/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + forgedStaffAsStudent)
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+
+        // IDOR check: Student B cannot cancel Student A's hold.
+        Long d9CounterId = jdbcTemplate.queryForObject(
+                "SELECT id FROM lending_counters WHERE code = 'D9-T1'", Long.class
+        );
+        String studentAToken = issueTestStudentToken("20298802");
+        String studentBToken = issueTestStudentToken("20298803");
+        byte[] holdBody = restTestClient.post().uri("/api/v1/holds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentAToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", d9CounterId, "studentCode", "20298802", "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        long holdId = jsonMapper.readTree(holdBody).get("holdId").asLong();
+
+        restTestClient.delete().uri("/api/v1/holds/" + holdId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentBToken)
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+
+        restTestClient.delete().uri("/api/v1/holds/" + holdId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentAToken)
+                .exchange()
+                .expectStatus().isOk();
     }
 
     @TestConfiguration(proxyBeanMethods = false)

@@ -11,11 +11,13 @@ public final class SecurityHeaders {
     public static final String HEADER_REFERRER_POLICY = "Referrer-Policy";
     public static final String VALUE_REFERRER = "strict-origin-when-cross-origin";
     public static final String HEADER_PERMISSIONS_POLICY = "Permissions-Policy";
-    public static final String VALUE_PERMISSIONS = "camera=(), microphone=(), geolocation=()";
+    public static final String VALUE_PERMISSIONS = "camera=(self), microphone=(), geolocation=()";
     public static final String HEADER_CSP = "Content-Security-Policy";
     public static final String VALUE_CSP =
-            "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; "
-            + "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'";
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            + "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; "
+            + "worker-src 'self'; base-uri 'self'; form-action 'self'; "
+            + "frame-ancestors 'none'; object-src 'none'";
 
     private SecurityHeaders() {
     }

@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -238,6 +240,135 @@ class LendingServiceUnitTest {
         verify(repository, org.mockito.Mockito.never()).restockCounter(anyLong(), eq(1), eq(1));
         verify(counterService, org.mockito.Mockito.never()).evictCountersAfterCommit();
         verify(repository, org.mockito.Mockito.never()).atomicClaimCounterForHold(anyLong(), anyBoolean());
+    }
+
+    @Test
+    void normalizeCheckoutLookupClassifiesCanonicalLegacyPickupAndStudentCodes() {
+        LendingService.NormalizedCheckoutLookup holdUri =
+                LendingService.normalizeCheckoutLookup("  powerlink://hold/pl-0042/20235768/  ");
+        assertThat(holdUri.kind()).isEqualTo(LendingService.LookupKind.HOLD_URI);
+        assertThat(holdUri.pickupCode()).isEqualTo("PL-0042");
+        assertThat(holdUri.studentCode()).isEqualTo("20235768");
+        assertThat(holdUri.canonicalQrPayload()).isEqualTo("powerlink://hold/PL-0042/20235768");
+
+        LendingService.NormalizedCheckoutLookup badHoldUri =
+                LendingService.normalizeCheckoutLookup("powerlink://hold/PL-0042/bad!");
+        assertThat(badHoldUri.kind()).isEqualTo(LendingService.LookupKind.INVALID);
+
+        LendingService.NormalizedCheckoutLookup legacyUri =
+                LendingService.normalizeCheckoutLookup("powerlink:hold:42:pl-0042");
+        assertThat(legacyUri.kind()).isEqualTo(LendingService.LookupKind.LEGACY_HOLD_URI);
+        assertThat(legacyUri.holdId()).isEqualTo(42L);
+        assertThat(legacyUri.pickupCode()).isEqualTo("PL-0042");
+
+        LendingService.NormalizedCheckoutLookup pickupOnly =
+                LendingService.normalizeCheckoutLookup("pl-9999");
+        assertThat(pickupOnly.kind()).isEqualTo(LendingService.LookupKind.PICKUP_CODE);
+        assertThat(pickupOnly.pickupCode()).isEqualTo("PL-9999");
+
+        LendingService.NormalizedCheckoutLookup studentOnly =
+                LendingService.normalizeCheckoutLookup(" 20235776 ");
+        assertThat(studentOnly.kind()).isEqualTo(LendingService.LookupKind.STUDENT_CODE);
+        assertThat(studentOnly.studentCode()).isEqualTo("20235776");
+    }
+
+    @Test
+    void staffCheckoutRejectsUnmatchedPickupCodeWithoutWalkInOrFakeAdvisoryLock() {
+        LendingRepository repository = mock(LendingRepository.class);
+        CounterService counterService = mock(CounterService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+        LendingService service = new LendingService(repository, counterService, resolver, FIXED_CLOCK);
+
+        when(repository.findStudentCodeByQrOrPickup("PL-9999")).thenReturn(Optional.empty());
+        when(repository.lockActiveHoldByQrOrPickupOrStudent("PL-9999")).thenReturn(Optional.empty());
+        when(repository.lockLatestHoldByQrOrPickup("PL-9999")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.staffCheckout(
+                new StaffCheckoutRequest("pl-9999", 1L, null, false)
+        ))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+
+        verify(repository, never()).acquireStudentLendingAdvisoryLock(anyString());
+        verify(repository, never()).atomicClaimCounterForHold(anyLong(), anyBoolean());
+        verify(repository, never()).insertLoan(anyLong(), anyLong(), any(), anyString(), anyBoolean(),
+                any(), any(), eq(2));
+    }
+
+    @Test
+    void staffCheckoutResolvesRealStudentForPickupCodeCanonicalHoldLegacyHoldAndWalkIn() {
+        LendingRepository repository = mock(LendingRepository.class);
+        CounterService counterService = mock(CounterService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+        LendingService service = new LendingService(repository, counterService, resolver, FIXED_CLOCK);
+
+        LendingRepository.HoldRow hold12 = new LendingRepository.HoldRow(
+                12L, 1L, "D9-T1", "20225678", "PL-0012", "powerlink://hold/PL-0012/20225678",
+                false, 20, HoldStatus.HELD, FIXED_NOW.minusSeconds(30), FIXED_NOW.plusSeconds(270)
+        );
+        when(repository.findStudentCodeByQrOrPickup("PL-0012")).thenReturn(Optional.of("20225678"));
+        when(repository.lockActiveHoldByQrOrPickupOrStudent("PL-0012")).thenReturn(Optional.of(hold12));
+        when(repository.lockCounterForUpdate(1L)).thenReturn(Optional.of(
+                new LendingRepository.CounterLockState(1L, "D9-T1", "D9", 1, 0.0, 0.0, 5, 10, 4, 8)
+        ));
+        when(repository.hasActiveOrOverdueLoan("20225678")).thenReturn(false);
+        when(repository.transitionHoldStatus(12L, HoldStatus.HELD, HoldStatus.CONVERTED)).thenReturn(1);
+        when(repository.lockFirstAvailableBatteryUnit(1L)).thenReturn(Optional.of(
+                new LendingRepository.BatteryUnitRow(101L, 1L, "PL-D9-T1-01", 100, BatteryUnitStatus.AVAILABLE)
+        ));
+        when(repository.insertLoan(eq(1L), eq(101L), eq(12L), eq("20225678"), eq(false),
+                eq(FIXED_NOW), eq(FIXED_NOW.plus(Duration.ofMinutes(120))), eq(2))).thenReturn(501L);
+        LoanResponse expectedHoldLoan = new LoanResponse(
+                501L, "20225678", "D9-T1", "PL-D9-T1-01", 100, false,
+                LoanStatus.ACTIVE, FIXED_NOW, FIXED_NOW.plus(Duration.ofMinutes(120)), null, 0, 2, null
+        );
+        when(repository.findLoanResponseById(501L)).thenReturn(Optional.of(expectedHoldLoan));
+
+        LoanResponse pickupResult = service.staffCheckout(new StaffCheckoutRequest("pl-0012", 1L, null, false));
+        assertThat(pickupResult.loanId()).isEqualTo(501L);
+        verify(repository).acquireStudentLendingAdvisoryLock("20225678");
+        verify(repository, never()).acquireStudentLendingAdvisoryLock("PL-0012");
+        verify(repository, never()).acquireStudentLendingAdvisoryLock("pl-0012");
+
+        // Canonical Hold URI with mismatched embedded studentCode is rejected with 409 INVALID_STATE_TRANSITION.
+        when(repository.findStudentCodeByQrOrPickup("powerlink://hold/PL-0012/20229999"))
+                .thenReturn(Optional.empty());
+        when(repository.lockActiveHoldByQrOrPickupOrStudent("powerlink://hold/PL-0012/20229999"))
+                .thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.staffCheckout(
+                new StaffCheckoutRequest("powerlink://hold/PL-0012/20229999", 1L, null, false)
+        ))
+                .isInstanceOf(ConflictException.class)
+                .hasFieldOrPropertyWithValue("code", "INVALID_STATE_TRANSITION");
+
+        // Legacy Hold URI extracts holdId=12 when requestBody.holdId() is null.
+        when(repository.findStudentCodeByHoldId(12L)).thenReturn(Optional.of("20225678"));
+        when(repository.lockHoldByIdForUpdate(12L)).thenReturn(Optional.of(hold12));
+        LoanResponse legacyResult = service.staffCheckout(
+                new StaffCheckoutRequest("POWERLINK:HOLD:12:pl-0012", 1L, null, false)
+        );
+        assertThat(legacyResult.loanId()).isEqualTo(501L);
+
+        // Walk-in checkout for unseeded 8-digit MSSV 20235776 succeeds cleanly.
+        when(repository.expireStaleHoldForStudent("20235776", FIXED_NOW)).thenReturn(Optional.empty());
+        when(repository.lockActiveHoldByQrOrPickupOrStudent("20235776")).thenReturn(Optional.empty());
+        when(repository.hasActiveOrOverdueLoan("20235776")).thenReturn(false);
+        when(repository.atomicClaimCounterForHold(1L, false)).thenReturn(Optional.of("D9-T1"));
+        when(repository.lockFirstAvailableBatteryUnit(1L)).thenReturn(Optional.of(
+                new LendingRepository.BatteryUnitRow(102L, 1L, "PL-D9-T1-02", 100, BatteryUnitStatus.AVAILABLE)
+        ));
+        when(repository.insertLoan(eq(1L), eq(102L), eq(null), eq("20235776"), eq(false),
+                eq(FIXED_NOW), eq(FIXED_NOW.plus(Duration.ofMinutes(120))), eq(2))).thenReturn(502L);
+        LoanResponse walkInExpected = new LoanResponse(
+                502L, "20235776", "D9-T1", "PL-D9-T1-02", 100, false,
+                LoanStatus.ACTIVE, FIXED_NOW, FIXED_NOW.plus(Duration.ofMinutes(120)), null, 0, 2, null
+        );
+        when(repository.findLoanResponseById(502L)).thenReturn(Optional.of(walkInExpected));
+
+        LoanResponse walkInResult = service.staffCheckout(new StaffCheckoutRequest("20235776", 1L, null, false));
+        assertThat(walkInResult.loanId()).isEqualTo(502L);
+        assertThat(walkInResult.studentCode()).isEqualTo("20235776");
+        verify(repository).acquireStudentLendingAdvisoryLock("20235776");
     }
 
     private static LendingRepository.CounterRow counterRow(

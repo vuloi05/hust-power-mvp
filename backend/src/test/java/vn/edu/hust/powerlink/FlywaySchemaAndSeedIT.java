@@ -206,7 +206,7 @@ class FlywaySchemaAndSeedIT {
         List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
                 "SELECT version, script, success FROM flyway_schema_history ORDER BY installed_rank"
         );
-        assertThat(historyRows).hasSize(3);
+        assertThat(historyRows).hasSize(4);
         assertThat(String.valueOf(historyRows.get(0).get("version"))).isEqualTo("1");
         assertThat(String.valueOf(historyRows.get(0).get("script"))).endsWith("V1__init_schema.sql");
         assertThat(historyRows.get(0).get("success")).isEqualTo(Boolean.TRUE);
@@ -216,6 +216,9 @@ class FlywaySchemaAndSeedIT {
         assertThat(String.valueOf(historyRows.get(2).get("version"))).isEqualTo("3");
         assertThat(String.valueOf(historyRows.get(2).get("script"))).endsWith("V3__hardening_constraints.sql");
         assertThat(historyRows.get(2).get("success")).isEqualTo(Boolean.TRUE);
+        assertThat(String.valueOf(historyRows.get(3).get("version"))).isEqualTo("5");
+        assertThat(String.valueOf(historyRows.get(3).get("script"))).endsWith("V5__performance_indexes.sql");
+        assertThat(historyRows.get(3).get("success")).isEqualTo(Boolean.TRUE);
 
         Boolean guestChatEnabled = jdbcTemplate.queryForObject(
                 "SELECT guest_chat_enabled FROM ai_config WHERE id = 1",

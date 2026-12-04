@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
@@ -41,7 +43,21 @@ public class LendingService {
     private static final String FIELD_CONDITION_NOTE = "conditionNote";
 
     private static final String MSG_COUNTER_NOT_FOUND = "Counter not found: ";
+    private static final String MSG_HOLD_NOT_FOUND = "Hold not found: ";
     private static final String MSG_LOAN_NOT_FOUND = "Loan not found: ";
+    private static final String HOLD_QR_PREFIX = "powerlink://hold/";
+    private static final Pattern HOLD_URI_PATTERN = Pattern.compile(
+            "^powerlink://hold/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/?$",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern LEGACY_HOLD_URI_PATTERN = Pattern.compile(
+            "^POWERLINK:HOLD:(\\d+):([A-Za-z0-9_-]+)$",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern PICKUP_CODE_PATTERN = Pattern.compile(
+            "^PL-\\d+$",
+            Pattern.CASE_INSENSITIVE
+    );
 
     private final LendingRepository lendingRepository;
     private final CounterService counterService;
@@ -104,7 +120,7 @@ public class LendingService {
 
         long holdId = lendingRepository.nextHoldId();
         String pickupCode = String.format(Locale.ROOT, "PL-%04d", holdId);
-        String qrPayload = "powerlink://hold/" + pickupCode + "/" + callerCode;
+        String qrPayload = HOLD_QR_PREFIX + pickupCode + "/" + callerCode;
         Instant expiresAt = heldAt.plus(HOLD_TTL);
 
         try {
@@ -155,7 +171,7 @@ public class LendingService {
         Instant now = Instant.now(clock);
 
         LendingRepository.HoldRow hold = lendingRepository.lockHoldByIdForUpdate(holdId)
-                .orElseThrow(() -> new ResourceNotFoundException("Hold not found: " + holdId));
+                .orElseThrow(() -> new ResourceNotFoundException(MSG_HOLD_NOT_FOUND + holdId));
 
         if (!hold.studentCode().equals(callerCode)) {
             throw new ForbiddenScopeException(null);
@@ -256,10 +272,18 @@ public class LendingService {
         InputGuards.rejectNullBytes(FIELD_STUDENT_CODE_OR_QR, requestBody.studentCodeOrQr());
         Instant now = Instant.now(clock);
         long counterId = requestBody.counterId();
-        String lookup = requestBody.studentCodeOrQr().trim();
+        NormalizedCheckoutLookup lookup = normalizeCheckoutLookup(requestBody.studentCodeOrQr());
+        if (lookup.kind() == LookupKind.INVALID) {
+            throw invalidCheckoutLookupException();
+        }
 
-        acquireAdvisoryLockForCheckout(requestBody.holdId(), lookup);
-        CheckoutTarget target = resolveCheckoutTarget(requestBody, lookup, counterId, now);
+        Long effectiveHoldId = requestBody.holdId();
+        if (effectiveHoldId == null && lookup.kind() == LookupKind.LEGACY_HOLD_URI) {
+            effectiveHoldId = lookup.holdId();
+        }
+
+        acquireAdvisoryLockForCheckout(effectiveHoldId, lookup);
+        CheckoutTarget target = resolveCheckoutTarget(effectiveHoldId, lookup, counterId, now);
 
         // Lock lending_counters after power_holds (global lock DAG: holds -> loans -> counters -> units).
         lendingRepository.lockCounterForUpdate(counterId)
@@ -439,14 +463,92 @@ public class LendingService {
         return counterService.getCounterSummaryUncached(counterId);
     }
 
-    private void acquireAdvisoryLockForCheckout(Long holdId, String lookup) {
+    static NormalizedCheckoutLookup normalizeCheckoutLookup(String rawLookup) {
+        if (rawLookup == null) {
+            return new NormalizedCheckoutLookup(LookupKind.INVALID, "", null, null, null, null);
+        }
+        String trimmed = rawLookup.trim();
+        if (trimmed.isEmpty()) {
+            return new NormalizedCheckoutLookup(LookupKind.INVALID, "", null, null, null, null);
+        }
+
+        Matcher holdUriMatcher = HOLD_URI_PATTERN.matcher(trimmed);
+        if (holdUriMatcher.matches()) {
+            String pickupCode = holdUriMatcher.group(1).toUpperCase(Locale.ROOT);
+            String studentCode = holdUriMatcher.group(2);
+            if (!StudentCodeValidator.isValidFormat(studentCode)) {
+                return new NormalizedCheckoutLookup(LookupKind.INVALID, trimmed, null, null, null, null);
+            }
+            return new NormalizedCheckoutLookup(
+                    LookupKind.HOLD_URI,
+                    trimmed,
+                    null,
+                    pickupCode,
+                    studentCode,
+                    HOLD_QR_PREFIX + pickupCode + "/" + studentCode
+            );
+        }
+
+        Matcher legacyMatcher = LEGACY_HOLD_URI_PATTERN.matcher(trimmed);
+        if (legacyMatcher.matches()) {
+            long parsedHoldId;
+            try {
+                parsedHoldId = Long.parseLong(legacyMatcher.group(1));
+            } catch (NumberFormatException ex) {
+                return new NormalizedCheckoutLookup(LookupKind.INVALID, trimmed, null, null, null, null);
+            }
+            if (parsedHoldId <= 0L) {
+                return new NormalizedCheckoutLookup(LookupKind.INVALID, trimmed, null, null, null, null);
+            }
+            String pickupCode = legacyMatcher.group(2).toUpperCase(Locale.ROOT);
+            return new NormalizedCheckoutLookup(
+                    LookupKind.LEGACY_HOLD_URI,
+                    trimmed,
+                    parsedHoldId,
+                    pickupCode,
+                    null,
+                    null
+            );
+        }
+
+        if (PICKUP_CODE_PATTERN.matcher(trimmed).matches()) {
+            String pickupCode = trimmed.toUpperCase(Locale.ROOT);
+            return new NormalizedCheckoutLookup(
+                    LookupKind.PICKUP_CODE,
+                    trimmed,
+                    null,
+                    pickupCode,
+                    null,
+                    null
+            );
+        }
+
+        if (StudentCodeValidator.isValidFormat(trimmed)) {
+            return new NormalizedCheckoutLookup(
+                    LookupKind.STUDENT_CODE,
+                    trimmed,
+                    null,
+                    null,
+                    trimmed,
+                    null
+            );
+        }
+
+        return new NormalizedCheckoutLookup(LookupKind.INVALID, trimmed, null, null, null, null);
+    }
+
+    private void acquireAdvisoryLockForCheckout(Long effectiveHoldId, NormalizedCheckoutLookup lookup) {
         final String studentCode;
-        if (holdId != null) {
-            studentCode = lendingRepository.findStudentCodeByHoldId(holdId).orElse(null);
-        } else if (StudentCodeValidator.isValidFormat(lookup)) {
-            studentCode = lookup;
+        if (effectiveHoldId != null) {
+            studentCode = lendingRepository.findStudentCodeByHoldId(effectiveHoldId).orElse(null);
+        } else if (lookup.kind() == LookupKind.STUDENT_CODE) {
+            studentCode = lookup.studentCode();
+        } else if (lookup.kind() == LookupKind.HOLD_URI) {
+            studentCode = lendingRepository.findStudentCodeByQrOrPickup(lookup.canonicalQrPayload())
+                    .or(() -> lendingRepository.findStudentCodeByQrOrPickup(lookup.pickupCode()))
+                    .orElse(lookup.studentCode());
         } else {
-            studentCode = lendingRepository.findStudentCodeByQrOrPickup(lookup).orElse(null);
+            studentCode = lendingRepository.findStudentCodeByQrOrPickup(lookup.pickupCode()).orElse(null);
         }
         if (studentCode != null) {
             lendingRepository.acquireStudentLendingAdvisoryLock(studentCode);
@@ -454,22 +556,22 @@ public class LendingService {
     }
 
     private CheckoutTarget resolveCheckoutTarget(
-            StaffCheckoutRequest requestBody,
-            String lookup,
+            Long effectiveHoldId,
+            NormalizedCheckoutLookup lookup,
             long counterId,
             Instant now
     ) {
-        if (requestBody.holdId() != null) {
-            LendingRepository.HoldRow hold = lendingRepository.lockHoldByIdForUpdate(requestBody.holdId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Hold not found: " + requestBody.holdId()));
+        if (effectiveHoldId != null) {
+            LendingRepository.HoldRow hold = lendingRepository.lockHoldByIdForUpdate(effectiveHoldId)
+                    .orElseThrow(() -> new ResourceNotFoundException(MSG_HOLD_NOT_FOUND + effectiveHoldId));
             validateHoldForCheckout(hold, counterId, lookup, now);
             return new CheckoutTarget(hold.studentCode(), hold);
         }
 
-        if (StudentCodeValidator.isValidFormat(lookup)) {
+        if (lookup.kind() == LookupKind.STUDENT_CODE) {
             // Walk-in checkout by studentCode auto-expires stale holds instead of blocking with 409 HOLD_EXPIRED.
             Optional<LendingRepository.ExpiredHoldCandidate> staleHold =
-                    lendingRepository.expireStaleHoldForStudent(lookup, now);
+                    lendingRepository.expireStaleHoldForStudent(lookup.studentCode(), now);
             if (staleHold.isPresent()) {
                 LendingRepository.ExpiredHoldCandidate expired = staleHold.get();
                 lendingRepository.lockCountersByIdsOrdered(distinctSorted(expired.counterId(), counterId));
@@ -478,10 +580,12 @@ public class LendingService {
             }
         }
 
-        Optional<LendingRepository.HoldRow> activeHold =
-                lendingRepository.lockActiveHoldByQrOrPickupOrStudent(lookup);
+        Optional<LendingRepository.HoldRow> activeHold = findActiveHoldForLookup(lookup);
         if (activeHold.isPresent()) {
             LendingRepository.HoldRow hold = activeHold.get();
+            if (lookup.kind() == LookupKind.HOLD_URI && !lookup.studentCode().equals(hold.studentCode())) {
+                throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+            }
             if (hold.counterId() != counterId) {
                 throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
             }
@@ -491,29 +595,44 @@ public class LendingService {
             return new CheckoutTarget(hold.studentCode(), hold);
         }
 
-        Optional<LendingRepository.HoldRow> historicalHold =
-                lendingRepository.lockLatestHoldByQrOrPickup(lookup);
-        if (historicalHold.isPresent()) {
-            LendingRepository.HoldRow hold = historicalHold.get();
-            if (hold.status() == HoldStatus.EXPIRED || !hold.expiresAt().isAfter(now)) {
-                throw new ConflictException(CODE_HOLD_EXPIRED, null);
+        if (lookup.kind() != LookupKind.STUDENT_CODE) {
+            Optional<LendingRepository.HoldRow> historicalHold = findLatestHoldForLookup(lookup);
+            if (historicalHold.isPresent()) {
+                LendingRepository.HoldRow hold = historicalHold.get();
+                if (lookup.kind() == LookupKind.HOLD_URI && !lookup.studentCode().equals(hold.studentCode())) {
+                    throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+                }
+                if (hold.status() == HoldStatus.EXPIRED || !hold.expiresAt().isAfter(now)) {
+                    throw new ConflictException(CODE_HOLD_EXPIRED, null);
+                }
+                throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
             }
-            throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+            throw invalidCheckoutLookupException();
         }
 
-        if (!StudentCodeValidator.isValidFormat(lookup)) {
-            throw new BadRequestException(
-                    "Invalid studentCodeOrQr.",
-                    List.of(new FieldViolation("studentCodeOrQr", "must be valid student code or active hold QR"))
-            );
+        return new CheckoutTarget(lookup.studentCode(), null);
+    }
+
+    private Optional<LendingRepository.HoldRow> findActiveHoldForLookup(NormalizedCheckoutLookup lookup) {
+        if (lookup.kind() == LookupKind.HOLD_URI) {
+            return lendingRepository.lockActiveHoldByQrOrPickupOrStudent(lookup.canonicalQrPayload())
+                    .or(() -> lendingRepository.lockActiveHoldByQrOrPickupOrStudent(lookup.pickupCode()));
         }
-        return new CheckoutTarget(lookup, null);
+        return lendingRepository.lockActiveHoldByQrOrPickupOrStudent(lookup.dbLookupKey());
+    }
+
+    private Optional<LendingRepository.HoldRow> findLatestHoldForLookup(NormalizedCheckoutLookup lookup) {
+        if (lookup.kind() == LookupKind.HOLD_URI) {
+            return lendingRepository.lockLatestHoldByQrOrPickup(lookup.canonicalQrPayload())
+                    .or(() -> lendingRepository.lockLatestHoldByQrOrPickup(lookup.pickupCode()));
+        }
+        return lendingRepository.lockLatestHoldByQrOrPickup(lookup.dbLookupKey());
     }
 
     private void validateHoldForCheckout(
             LendingRepository.HoldRow hold,
             long counterId,
-            String lookup,
+            NormalizedCheckoutLookup lookup,
             Instant now
     ) {
         if (hold.counterId() != counterId) {
@@ -526,12 +645,29 @@ public class LendingService {
         if (hold.status() != HoldStatus.HELD) {
             throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
         }
-        boolean matchesLookup = lookup.equals(hold.studentCode())
-                || lookup.equals(hold.pickupCode())
-                || lookup.equals(hold.qrPayload());
+        boolean matchesLookup = switch (lookup.kind()) {
+            case HOLD_URI -> lookup.studentCode().equals(hold.studentCode())
+                    && (lookup.pickupCode().equalsIgnoreCase(hold.pickupCode())
+                            || lookup.canonicalQrPayload().equalsIgnoreCase(hold.qrPayload()));
+            case LEGACY_HOLD_URI -> Objects.equals(lookup.holdId(), hold.id())
+                    && lookup.pickupCode().equalsIgnoreCase(hold.pickupCode());
+            case PICKUP_CODE -> lookup.pickupCode().equalsIgnoreCase(hold.pickupCode());
+            case STUDENT_CODE -> lookup.studentCode().equals(hold.studentCode());
+            case INVALID -> false;
+        };
         if (!matchesLookup) {
             throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
         }
+    }
+
+    private static BadRequestException invalidCheckoutLookupException() {
+        return new BadRequestException(
+                "Invalid studentCodeOrQr.",
+                List.of(new FieldViolation(
+                        FIELD_STUDENT_CODE_OR_QR,
+                        "must be valid student code or active hold QR"
+                ))
+        );
     }
 
     private boolean prepareCheckoutInventory(
@@ -605,6 +741,32 @@ public class LendingService {
                 .distinct()
                 .sorted()
                 .toList();
+    }
+
+    enum LookupKind {
+        HOLD_URI,
+        LEGACY_HOLD_URI,
+        PICKUP_CODE,
+        STUDENT_CODE,
+        INVALID
+    }
+
+    record NormalizedCheckoutLookup(
+            LookupKind kind,
+            String raw,
+            Long holdId,
+            String pickupCode,
+            String studentCode,
+            String canonicalQrPayload
+    ) {
+        String dbLookupKey() {
+            return switch (kind) {
+                case HOLD_URI -> canonicalQrPayload;
+                case LEGACY_HOLD_URI, PICKUP_CODE -> pickupCode;
+                case STUDENT_CODE -> studentCode;
+                case INVALID -> raw;
+            };
+        }
     }
 
     private record CheckoutTarget(String studentCode, LendingRepository.HoldRow hold) {

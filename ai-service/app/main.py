@@ -29,8 +29,9 @@ logging.basicConfig(
 logger = logging.getLogger("app.main")
 
 _NO_STORE_PREFIXES = (
+    "/api/v1/ai/chat",
     "/api/v1/ai/history",
-    "/api/v1/ai/actions/confirm",
+    "/api/v1/ai/actions",
     "/api/v1/ai/admin",
 )
 
@@ -115,9 +116,14 @@ async def apply_security_headers(request: Request, call_next: RequestResponseEnd
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
     if any(request.url.path.startswith(prefix) for prefix in _NO_STORE_PREFIXES):
-        response.headers["Cache-Control"] = "no-store"
+        content_type = response.headers.get("content-type", "").lower()
+        if "text/event-stream" in content_type:
+            response.headers["Cache-Control"] = "no-cache, no-store"
+        else:
+            response.headers["Cache-Control"] = "no-store"
     return response
 
 

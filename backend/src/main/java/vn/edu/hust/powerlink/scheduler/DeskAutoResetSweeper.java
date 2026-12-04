@@ -3,7 +3,6 @@ package vn.edu.hust.powerlink.scheduler;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import org.slf4j.Logger;
@@ -96,14 +95,22 @@ public class DeskAutoResetSweeper {
             );
         }
 
-        for (Map.Entry<Long, DeskResetAggregate> entry : byDesk.entrySet()) {
-            DeskResetAggregate target = entry.getValue();
-            if (target.hasOutlet() && target.deskStatus() != DeskStatus.MAINTENANCE) {
-                long deskId = entry.getKey();
-                List<Long> releasedPortIds =
-                        deskMutationRepository.releaseInUseOutletPorts(deskId, target.portCount());
-                deskMutationRepository.restoreDeskPorts(deskId, releasedPortIds.size(), now);
-            }
+        List<DeskMutationRepository.DeskPortResetTarget> targets = byDesk.entrySet().stream()
+                .filter(entry -> entry.getValue().hasOutlet()
+                        && entry.getValue().deskStatus() != DeskStatus.MAINTENANCE)
+                .map(entry -> new DeskMutationRepository.DeskPortResetTarget(
+                        entry.getKey(),
+                        entry.getValue().portCount()
+                ))
+                .toList();
+
+        if (targets.size() == 1) {
+            DeskMutationRepository.DeskPortResetTarget single = targets.getFirst();
+            List<Long> releasedPortIds =
+                    deskMutationRepository.releaseInUseOutletPorts(single.deskId(), single.portCount());
+            deskMutationRepository.restoreDeskPorts(single.deskId(), releasedPortIds.size(), now);
+        } else if (!targets.isEmpty()) {
+            deskMutationRepository.batchReleaseAndRestoreDesks(targets, now);
         }
         return updated;
     }
