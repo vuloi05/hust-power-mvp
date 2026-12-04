@@ -1,0 +1,1482 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  checkInDesk,
+  getBuildings,
+  getCurrentShifts,
+  getRoomMap,
+  getRooms,
+  isAbortError,
+  leaveDesk,
+  reportDesk,
+  sanitizeShiftCode,
+} from '../../api';
+import { ApiError } from '../../api/problemDetail';
+import type {
+  BuildingSummary,
+  CurrentShiftsResponse,
+  OutletType,
+  ReportableDeskStatus,
+  RoomMapDetail,
+  RoomSummary,
+  ShiftCode,
+} from '../../api/types';
+import { Icon } from '../../components/Icon';
+import { pickLocalizedName, useI18n } from '../../i18n';
+import { useLocation, useNavigate, useParams } from '../../router';
+import {
+  HUST_DEFAULT_BUILDINGS,
+  SpatialStage,
+  findNearestPowerLinkBuilding,
+  isContextualBuildingCode,
+  normalizeRoomSearchQuery,
+  type CampusBuildingItem,
+  type CampusLandmarkGuidance,
+  type CounterFloorItem,
+  type DeskItem,
+  type SpatialLevel,
+  type SpatialRendererReason,
+  type SpatialViewMode,
+} from '../spatial';
+import type { WorkspaceController } from '../workspace';
+import { DeskInspectorDrawer } from './DeskInspectorDrawer';
+import { OutletFilterBar, type OutletFilterState } from './OutletFilterBar';
+import { ShiftStatusBar } from './ShiftStatusBar';
+
+export interface OutletMapWorkspaceProps {
+  readonly workspace: WorkspaceController;
+  readonly legendSlot?: React.ReactNode;
+}
+
+const INITIAL_FILTERS: OutletFilterState = {
+  buildingCode: '',
+  onlyAvailable: false,
+  minFreePorts: undefined,
+  outletType: '',
+  searchQuery: '',
+};
+
+const SPATIAL_VIEW_MODE_STORAGE_KEY = 'powerlink.spatial.viewMode';
+
+function readStoredSpatialViewMode(): SpatialViewMode {
+  if (typeof window === 'undefined') {
+    return '3d';
+  }
+  try {
+    const stored = window.localStorage.getItem(SPATIAL_VIEW_MODE_STORAGE_KEY);
+    if (stored === '2d' || stored === '3d') {
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+  return '3d';
+}
+
+function writeStoredSpatialViewMode(mode: SpatialViewMode): void {
+  if (typeof window === 'undefined' || (mode !== '2d' && mode !== '3d')) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(SPATIAL_VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage write errors in restricted environments.
+  }
+}
+
+function matchesDeskFilter(
+  desk: DeskItem,
+  onlyAvailable: boolean,
+  minFreePorts: 1 | 2 | 3 | undefined,
+  outletType: OutletType | '',
+): boolean {
+  if (onlyAvailable && (desk.status !== 'AVAILABLE' || desk.freePorts <= 0)) {
+    return false;
+  }
+  if (minFreePorts !== undefined && desk.freePorts < minFreePorts) {
+    return false;
+  }
+  if (outletType && !desk.outletTypes.includes(outletType)) {
+    return false;
+  }
+  return true;
+}
+
+export function OutletMapWorkspace({
+  workspace,
+  legendSlot,
+}: OutletMapWorkspaceProps) {
+  const { language, t } = useI18n();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const routeParams = useParams<{ buildingCode?: string; roomCode?: string }>();
+  const isMapRoute = pathname === '/map' || pathname.startsWith('/map/');
+  const {
+    apiClient,
+    counters,
+    activeDesk,
+    setActiveDesk,
+    requireStudentIdentity,
+    handleApiError,
+    setActionBanner,
+    handleLeaveActiveDesk,
+    isLeavingDesk,
+    deskMutationSeq,
+    jumpToLending,
+    roomJumpTarget,
+    acknowledgeRoomJump,
+    rateLimitRemainingSeconds,
+  } = workspace;
+
+  const [level, setLevel] = useState<SpatialLevel>('campus');
+  const [viewMode, setViewMode] = useState<SpatialViewMode>(() => readStoredSpatialViewMode());
+  const [isCollapsedMobile, setIsCollapsedMobile] = useState<boolean>(false);
+
+  const [shiftsData, setShiftsData] = useState<CurrentShiftsResponse | null>(null);
+  const [selectedShiftCode, setSelectedShiftCode] = useState<string>('');
+  const [resolvedShiftCode, setResolvedShiftCode] = useState<ShiftCode | undefined>(undefined);
+  const [previewNextShift, setPreviewNextShift] = useState<boolean>(false);
+
+  const [rawBuildings, setRawBuildings] = useState<readonly BuildingSummary[]>([]);
+  const [rooms, setRooms] = useState<readonly RoomSummary[]>([]);
+  const [buildingRooms, setBuildingRooms] = useState<readonly RoomSummary[]>([]);
+  const [roomMap, setRoomMap] = useState<RoomMapDetail | null>(null);
+
+  const [filters, setFilters] = useState<OutletFilterState>(INITIAL_FILTERS);
+  const [searchInput, setSearchInput] = useState<string>('');
+  const [selectedBuildingCode, setSelectedBuildingCode] = useState<string | null>(null);
+  const [selectedFloorNumber, setSelectedFloorNumber] = useState<number | null>(null);
+  const [selectedDeskId, setSelectedDeskId] = useState<number | null>(null);
+  const [contextualLandmark, setContextualLandmark] =
+    useState<CampusLandmarkGuidance | null>(null);
+
+  const [isLoadingMap, setIsLoadingMap] = useState<boolean>(false);
+  const [isCheckingIn, setIsCheckingIn] = useState<boolean>(false);
+  const [isSwitchingDesk, setIsSwitchingDesk] = useState<boolean>(false);
+  const [activeDeskPortInfo, setActiveDeskPortInfo] = useState<{
+    readonly deskId: number;
+    readonly count: number;
+  } | null>(null);
+  const [isReporting, setIsReporting] = useState<boolean>(false);
+  const [reportSuccess, setReportSuccess] = useState<boolean>(false);
+  const [roomsLoadError, setRoomsLoadError] = useState<string | null>(null);
+
+  const tRef = useRef(t);
+  const unmountAbortRef = useRef<AbortController | null>(null);
+  const checkingInRef = useRef<boolean>(false);
+  const switchingDeskRef = useRef<boolean>(false);
+  const reportingRef = useRef<boolean>(false);
+  const lastHandledJumpSeqRef = useRef<number>(0);
+  const lastHandledDeskMutationSeqRef = useRef<number>(deskMutationSeq);
+  const buildingsAbortRef = useRef<AbortController | null>(null);
+  const buildingsSeqRef = useRef<number>(0);
+  const roomsAbortRef = useRef<AbortController | null>(null);
+  const roomsSeqRef = useRef<number>(0);
+  const roomDetailAbortRef = useRef<AbortController | null>(null);
+  const roomDetailSeqRef = useRef<number>(0);
+  const buildingRoomsAbortRef = useRef<AbortController | null>(null);
+  const buildingRoomsSeqRef = useRef<number>(0);
+  const roomsRef = useRef<readonly RoomSummary[]>([]);
+  const lastSyncedMapPathRef = useRef<string | null>(
+    isMapRoute && !routeParams.buildingCode && !routeParams.roomCode
+      ? pathname
+      : null,
+  );
+
+  const navigateMapUrl = useCallback(
+    (targetPath: string, replace = false) => {
+      if (!isMapRoute) {
+        return;
+      }
+      lastSyncedMapPathRef.current = targetPath;
+      navigate(targetPath, { replace });
+    },
+    [isMapRoute, navigate],
+  );
+
+  const handleSelectDesk = useCallback((deskId: number | null) => {
+    setSelectedDeskId(deskId);
+    setReportSuccess(false);
+  }, []);
+
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  useEffect(() => {
+    roomsRef.current = rooms;
+  }, [rooms]);
+
+  useEffect(() => {
+    const unmountController = new AbortController();
+    unmountAbortRef.current = unmountController;
+    return () => {
+      unmountController.abort();
+      buildingsAbortRef.current?.abort();
+      roomsAbortRef.current?.abort();
+      roomDetailAbortRef.current?.abort();
+      buildingRoomsAbortRef.current?.abort();
+    };
+  }, []);
+
+  const buildings = useMemo<readonly CampusBuildingItem[]>(() => {
+    const baseList =
+      rawBuildings.length > 0 ? rawBuildings : HUST_DEFAULT_BUILDINGS;
+    return baseList.map((building) => {
+      const matchingCounters = counters.filter(
+        (counter) => counter.buildingCode === building.code,
+      );
+      const lendingCounterCode =
+        matchingCounters.length > 0
+          ? matchingCounters.map((c) => c.code).join(' / ')
+          : undefined;
+      return {
+        ...building,
+        lendingCounterCode,
+      };
+    });
+  }, [counters, rawBuildings]);
+
+  const activeBuildingCodes = useMemo<readonly string[]>(() => {
+    if (rawBuildings.length === 0) {
+      return [];
+    }
+    return rawBuildings.filter((b) => b.powerLinkEnabled).map((b) => b.code);
+  }, [rawBuildings]);
+
+  const buildingCounters = useMemo<readonly CounterFloorItem[]>(() => {
+    if (!selectedBuildingCode) {
+      return [];
+    }
+    return counters.filter((c) => c.buildingCode === selectedBuildingCode);
+  }, [counters, selectedBuildingCode]);
+
+  const enrichedDesks = useMemo<readonly DeskItem[]>(() => {
+    const sourceDesks = roomMap?.desks ?? [];
+    return sourceDesks.map((desk) => ({
+      ...desk,
+      isSelected: desk.id === selectedDeskId,
+      isUserActive: activeDesk?.status === 'ACTIVE' && activeDesk.deskId === desk.id,
+      matchesFilter: matchesDeskFilter(
+        desk,
+        filters.onlyAvailable,
+        filters.minFreePorts,
+        filters.outletType,
+      ),
+    }));
+  }, [
+    activeDesk,
+    filters.minFreePorts,
+    filters.onlyAvailable,
+    filters.outletType,
+    roomMap?.desks,
+    selectedDeskId,
+  ]);
+
+  const selectedDesk = useMemo<DeskItem | null>(
+    () => enrichedDesks.find((d) => d.id === selectedDeskId) ?? null,
+    [enrichedDesks, selectedDeskId],
+  );
+
+  const loadRoomDetail = useCallback(
+    async (
+      roomCode: string,
+      shiftOverride?: string,
+      targetDeskId?: number,
+      syncUrlMode: 'none' | 'push' | 'replace' = 'none',
+    ) => {
+      roomDetailAbortRef.current?.abort();
+      const controller = new AbortController();
+      roomDetailAbortRef.current = controller;
+      const seq = ++roomDetailSeqRef.current;
+
+      setIsLoadingMap(true);
+      setReportSuccess(false);
+      try {
+        const detail = await getRoomMap(
+          roomCode,
+          sanitizeShiftCode(shiftOverride ?? selectedShiftCode),
+          apiClient,
+          controller.signal,
+        );
+        if (controller.signal.aborted || seq !== roomDetailSeqRef.current) {
+          return;
+        }
+        setRoomMap(detail);
+        setSelectedBuildingCode(detail.room.buildingCode);
+        setSelectedFloorNumber(detail.room.floorNumber);
+        setLevel('room');
+        setContextualLandmark(null);
+        if (targetDeskId !== undefined) {
+          setSelectedDeskId(targetDeskId);
+        } else {
+          setSelectedDeskId(null);
+        }
+        setReportSuccess(false);
+        if (detail.resolvedShiftCode) {
+          setResolvedShiftCode(detail.resolvedShiftCode);
+        }
+        if (detail.previewNextShift !== undefined) {
+          setPreviewNextShift(detail.previewNextShift);
+        }
+        if (syncUrlMode !== 'none') {
+          navigateMapUrl(
+            `/map/${encodeURIComponent(detail.room.buildingCode)}/${encodeURIComponent(detail.room.code)}`,
+            syncUrlMode === 'replace',
+          );
+        }
+      } catch (error) {
+        if (!isAbortError(error) && !controller.signal.aborted && seq === roomDetailSeqRef.current) {
+          handleApiError(error, 'public');
+        }
+      } finally {
+        if (seq === roomDetailSeqRef.current) {
+          setIsLoadingMap(false);
+        }
+      }
+    },
+    [apiClient, handleApiError, navigateMapUrl, selectedShiftCode],
+  );
+
+  // Load initial shifts, buildings, and rooms on mount.
+  useEffect(() => {
+    const controller = new AbortController();
+    const initialRoomsSeq = ++roomsSeqRef.current;
+
+    async function loadInitial() {
+      setIsLoadingMap(true);
+      const [shiftRes, buildingsRes, roomsRes] = await Promise.allSettled([
+        getCurrentShifts(apiClient, controller.signal),
+        getBuildings(apiClient, controller.signal),
+        getRooms({}, apiClient, controller.signal),
+      ]);
+
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      if (shiftRes.status === 'fulfilled') {
+        setShiftsData(shiftRes.value);
+      }
+
+      if (buildingsRes.status === 'fulfilled') {
+        setRawBuildings(buildingsRes.value);
+      }
+
+      if (roomsSeqRef.current === initialRoomsSeq) {
+        if (roomsRes.status === 'fulfilled') {
+          setRooms(roomsRes.value.rooms);
+          setResolvedShiftCode(roomsRes.value.resolvedShiftCode);
+          setPreviewNextShift(roomsRes.value.previewNextShift);
+          setRoomsLoadError(null);
+        } else if (!isAbortError(roomsRes.reason)) {
+          const banner = handleApiError(roomsRes.reason, 'public');
+          setRoomsLoadError(banner?.message ?? tRef.current.problemCodes.NETWORK_ERROR);
+        }
+        setIsLoadingMap(false);
+      }
+    }
+
+    void loadInitial();
+    return () => controller.abort();
+  }, [apiClient, handleApiError]);
+
+  const refreshBuildings = useCallback(async () => {
+    buildingsAbortRef.current?.abort();
+    const controller = new AbortController();
+    buildingsAbortRef.current = controller;
+    const seq = ++buildingsSeqRef.current;
+
+    try {
+      const nextBuildings = await getBuildings(apiClient, controller.signal);
+      if (controller.signal.aborted || seq !== buildingsSeqRef.current) {
+        return;
+      }
+      setRawBuildings(nextBuildings);
+    } catch {
+      // Preserve last known building summaries on transient background refresh failure.
+    }
+  }, [apiClient]);
+
+  // Reload rooms whenever filter criteria or selectedShiftCode change.
+  const refreshFilteredRooms = useCallback(
+    async (
+      nextFilters: OutletFilterState,
+      shiftCodeValue: string,
+      externalSignal?: AbortSignal,
+    ) => {
+      roomsAbortRef.current?.abort();
+      const controller = new AbortController();
+      roomsAbortRef.current = controller;
+      const seq = ++roomsSeqRef.current;
+
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+          return null;
+        }
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+
+      setIsLoadingMap(true);
+      try {
+        const result = await getRooms(
+          {
+            buildingCode: nextFilters.buildingCode || undefined,
+            shiftCode: sanitizeShiftCode(shiftCodeValue),
+            onlyAvailable: nextFilters.onlyAvailable || undefined,
+            minFreePorts: nextFilters.minFreePorts,
+            outletType: nextFilters.outletType || undefined,
+            query: nextFilters.searchQuery || undefined,
+          },
+          apiClient,
+          controller.signal,
+        );
+        if (controller.signal.aborted || seq !== roomsSeqRef.current) {
+          return null;
+        }
+        setRooms(result.rooms);
+        setResolvedShiftCode(result.resolvedShiftCode);
+        setPreviewNextShift(result.previewNextShift);
+        setRoomsLoadError(null);
+        return result;
+      } catch (error) {
+        if (!isAbortError(error) && !controller.signal.aborted && seq === roomsSeqRef.current) {
+          const banner = handleApiError(error, 'public');
+          setRoomsLoadError(banner?.message ?? tRef.current.problemCodes.NETWORK_ERROR);
+        }
+        return null;
+      } finally {
+        externalSignal?.removeEventListener('abort', onExternalAbort);
+        if (seq === roomsSeqRef.current) {
+          setIsLoadingMap(false);
+        }
+      }
+    },
+    [apiClient, handleApiError],
+  );
+
+  const loadBuildingOverviewRooms = useCallback(
+    async (buildingCode: string, shiftCodeValue: string) => {
+      buildingRoomsAbortRef.current?.abort();
+      const controller = new AbortController();
+      buildingRoomsAbortRef.current = controller;
+      const seq = ++buildingRoomsSeqRef.current;
+
+      try {
+        const result = await getRooms(
+          {
+            buildingCode,
+            shiftCode: sanitizeShiftCode(shiftCodeValue),
+          },
+          apiClient,
+          controller.signal,
+        );
+        if (controller.signal.aborted || seq !== buildingRoomsSeqRef.current) {
+          return;
+        }
+        setBuildingRooms(result.rooms);
+        const firstFloor = result.rooms[0]?.floorNumber ?? 1;
+        setSelectedFloorNumber((prev) => prev ?? firstFloor);
+      } catch (error) {
+        if (isAbortError(error) || controller.signal.aborted || seq !== buildingRoomsSeqRef.current) {
+          return;
+        }
+        // Fallback to filtering current rooms list by buildingCode if dedicated fetch fails.
+        setBuildingRooms(roomsRef.current.filter((r) => r.buildingCode === buildingCode));
+      }
+    },
+    [apiClient],
+  );
+
+  // Handle cross-tab jump from PinnedActiveBar once without replaying on tab switches.
+  useEffect(() => {
+    if (!roomJumpTarget || roomJumpTarget.seq === lastHandledJumpSeqRef.current) {
+      return;
+    }
+    const target = roomJumpTarget;
+    lastHandledJumpSeqRef.current = target.seq;
+    async function runRoomJump() {
+      await Promise.resolve();
+      acknowledgeRoomJump(target.seq);
+      await loadRoomDetail(target.roomCode, selectedShiftCode, target.deskId, 'replace');
+    }
+    void runRoomJump();
+  }, [acknowledgeRoomJump, loadRoomDetail, roomJumpTarget, selectedShiftCode]);
+
+  const buildContextualGuidance = useCallback(
+    (
+      buildingCode: string,
+      matchedRoomCode?: string,
+      explicitNearestCode?: string,
+      explicitDistanceMeters?: number,
+    ): CampusLandmarkGuidance | null => {
+      const targetBuilding =
+        buildings.find((b) => b.code === buildingCode) ??
+        HUST_DEFAULT_BUILDINGS.find((b) => b.code === buildingCode);
+      if (!targetBuilding) {
+        return null;
+      }
+      const nearest = findNearestPowerLinkBuilding(targetBuilding, buildings);
+      const nearestCode =
+        explicitNearestCode ?? nearest?.building.code ?? 'D9';
+      const distanceMeters =
+        explicitDistanceMeters ?? nearest?.distanceMeters ?? 120;
+      const walkMinutes =
+        nearest?.walkMinutes ?? Math.max(1, Math.round(distanceMeters / 75));
+      return {
+        building: targetBuilding,
+        nearestActiveBuildingCode: nearestCode,
+        distanceMeters,
+        walkMinutes,
+        matchedRoomCode,
+      };
+    },
+    [buildings],
+  );
+
+  const applyBuildingSelection = useCallback(
+    (buildingCode: string, syncUrl: boolean, clearSearch = false) => {
+      roomDetailAbortRef.current?.abort();
+      roomDetailSeqRef.current += 1;
+
+      if (clearSearch) {
+        setSearchInput('');
+      }
+
+      const target = buildings.find((b) => b.code === buildingCode);
+      setSelectedBuildingCode(buildingCode);
+      handleSelectDesk(null);
+
+      if (syncUrl) {
+        navigateMapUrl(`/map/${encodeURIComponent(buildingCode)}`);
+      }
+
+      if ((target && !target.powerLinkEnabled) || (isContextualBuildingCode(buildingCode) && !target)) {
+        buildingRoomsAbortRef.current?.abort();
+        buildingRoomsSeqRef.current += 1;
+        setLevel('campus');
+        setRoomMap(null);
+        setContextualLandmark(buildContextualGuidance(buildingCode));
+        if (clearSearch && filters.searchQuery) {
+          const nextFilters: OutletFilterState = {
+            ...filters,
+            searchQuery: '',
+          };
+          setFilters(nextFilters);
+          void refreshFilteredRooms(nextFilters, selectedShiftCode);
+        }
+        return;
+      }
+
+      setContextualLandmark(null);
+      setLevel('building');
+      setSelectedFloorNumber(null);
+      setRoomMap(null);
+      const nextFilters: OutletFilterState = {
+        ...filters,
+        buildingCode,
+        ...(clearSearch ? { searchQuery: '' } : {}),
+      };
+      setFilters(nextFilters);
+      void refreshFilteredRooms(nextFilters, selectedShiftCode);
+      void loadBuildingOverviewRooms(buildingCode, selectedShiftCode);
+    },
+    [
+      buildContextualGuidance,
+      buildings,
+      filters,
+      handleSelectDesk,
+      loadBuildingOverviewRooms,
+      navigateMapUrl,
+      refreshFilteredRooms,
+      selectedShiftCode,
+    ],
+  );
+
+  const handleSelectBuilding = useCallback(
+    (buildingCode: string) => {
+      applyBuildingSelection(buildingCode, true, true);
+    },
+    [applyBuildingSelection],
+  );
+
+  const resetToCampusLevel = useCallback(
+    (syncUrl: boolean) => {
+      roomDetailAbortRef.current?.abort();
+      roomDetailSeqRef.current += 1;
+      buildingRoomsAbortRef.current?.abort();
+      buildingRoomsSeqRef.current += 1;
+      setLevel('campus');
+      setRoomMap(null);
+      setContextualLandmark(null);
+      setSelectedBuildingCode(null);
+      handleSelectDesk(null);
+
+      if (
+        filters.buildingCode !== '' ||
+        filters.searchQuery !== '' ||
+        searchInput !== ''
+      ) {
+        setSearchInput('');
+        const nextFilters: OutletFilterState = {
+          ...filters,
+          buildingCode: '',
+          searchQuery: '',
+        };
+        setFilters(nextFilters);
+        void refreshFilteredRooms(nextFilters, selectedShiftCode);
+      }
+
+      if (syncUrl) {
+        navigateMapUrl('/map');
+      }
+    },
+    [
+      filters,
+      handleSelectDesk,
+      navigateMapUrl,
+      refreshFilteredRooms,
+      searchInput,
+      selectedShiftCode,
+    ],
+  );
+
+  const handleBackToCampus = useCallback(() => {
+    resetToCampusLevel(true);
+  }, [resetToCampusLevel]);
+
+  // Sync URL (/map, /map/:buildingCode, /map/:buildingCode/:roomCode) on F5 reload or Back/Forward popstate.
+  useEffect(() => {
+    if (!isMapRoute) {
+      return undefined;
+    }
+    if (roomJumpTarget && roomJumpTarget.seq !== lastHandledJumpSeqRef.current) {
+      lastSyncedMapPathRef.current = pathname;
+      return undefined;
+    }
+    if (lastSyncedMapPathRef.current === pathname) {
+      return undefined;
+    }
+
+    const paramBuilding = routeParams.buildingCode;
+    const paramRoom = routeParams.roomCode;
+
+    let cancelled = false;
+    async function syncFromUrl() {
+      await Promise.resolve();
+      if (cancelled) {
+        return;
+      }
+      // Record synced path only after surviving StrictMode/microtask cancellation so aborted runs never suppress the active sync.
+      lastSyncedMapPathRef.current = pathname;
+      if (paramRoom) {
+        await loadRoomDetail(paramRoom, selectedShiftCode, undefined, 'none');
+        if (!cancelled && paramBuilding) {
+          void loadBuildingOverviewRooms(paramBuilding, selectedShiftCode);
+        }
+        return;
+      }
+      if (paramBuilding) {
+        applyBuildingSelection(paramBuilding, false, true);
+        return;
+      }
+      resetToCampusLevel(false);
+    }
+
+    void syncFromUrl();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    applyBuildingSelection,
+    isMapRoute,
+    loadBuildingOverviewRooms,
+    loadRoomDetail,
+    pathname,
+    resetToCampusLevel,
+    roomJumpTarget,
+    routeParams.buildingCode,
+    routeParams.roomCode,
+    selectedShiftCode,
+  ]);
+
+  const handleFiltersChange = useCallback(
+    (nextFilters: OutletFilterState) => {
+      setFilters(nextFilters);
+      void refreshFilteredRooms(nextFilters, selectedShiftCode);
+      if (nextFilters.buildingCode && level === 'campus') {
+        setSelectedBuildingCode(nextFilters.buildingCode);
+        setContextualLandmark(null);
+      }
+    },
+    [level, refreshFilteredRooms, selectedShiftCode],
+  );
+
+  const handleShiftSelect = useCallback(
+    (nextShiftCode: string) => {
+      setSelectedShiftCode(nextShiftCode);
+      void refreshFilteredRooms(filters, nextShiftCode);
+      if (selectedBuildingCode && level === 'building') {
+        void loadBuildingOverviewRooms(selectedBuildingCode, nextShiftCode);
+      }
+      if (roomMap && level === 'room') {
+        void loadRoomDetail(roomMap.room.code, nextShiftCode, selectedDeskId ?? undefined);
+      }
+    },
+    [
+      filters,
+      level,
+      loadBuildingOverviewRooms,
+      loadRoomDetail,
+      refreshFilteredRooms,
+      roomMap,
+      selectedBuildingCode,
+      selectedDeskId,
+    ],
+  );
+
+  const handleSearchSubmit = useCallback(
+    async (rawQuery: string) => {
+      const normalized = normalizeRoomSearchQuery(rawQuery);
+      const nextFilters: OutletFilterState = {
+        ...filters,
+        searchQuery: normalized.canonicalRoomCode || rawQuery.trim(),
+      };
+      setFilters(nextFilters);
+
+      const searchPromise = refreshFilteredRooms(nextFilters, selectedShiftCode);
+      const searchSeq = roomsSeqRef.current;
+      const result = await searchPromise;
+      if (searchSeq !== roomsSeqRef.current) {
+        return;
+      }
+      const guidance = result?.contextualGuidance ?? null;
+
+      if (guidance) {
+        roomDetailAbortRef.current?.abort();
+        roomDetailSeqRef.current += 1;
+        buildingRoomsAbortRef.current?.abort();
+        buildingRoomsSeqRef.current += 1;
+        setLevel('campus');
+        setRoomMap(null);
+        setSelectedBuildingCode(guidance.buildingCode);
+        setContextualLandmark(
+          buildContextualGuidance(
+            guidance.buildingCode,
+            guidance.queriedCode || normalized.canonicalRoomCode,
+            guidance.nearestActiveBuildingCode,
+            guidance.distanceMeters,
+          ),
+        );
+        return;
+      }
+
+      if (normalized.isContextualBuilding && normalized.buildingCode) {
+        roomDetailAbortRef.current?.abort();
+        roomDetailSeqRef.current += 1;
+        buildingRoomsAbortRef.current?.abort();
+        buildingRoomsSeqRef.current += 1;
+        setLevel('campus');
+        setRoomMap(null);
+        setSelectedBuildingCode(normalized.buildingCode);
+        setContextualLandmark(
+          buildContextualGuidance(
+            normalized.buildingCode,
+            normalized.canonicalRoomCode,
+          ),
+        );
+        return;
+      }
+
+      if (result && result.rooms.length > 0) {
+        const exactMatch =
+          result.rooms.find(
+            (r) =>
+              r.code.toUpperCase() === normalized.canonicalRoomCode.toUpperCase(),
+          ) ?? (result.rooms.length === 1 ? result.rooms[0] : undefined);
+
+        if (exactMatch) {
+          await loadRoomDetail(exactMatch.code, selectedShiftCode, undefined, 'push');
+          void loadBuildingOverviewRooms(exactMatch.buildingCode, selectedShiftCode);
+          return;
+        }
+      }
+
+      if (normalized.buildingCode && !normalized.isContextualBuilding) {
+        setSelectedBuildingCode(normalized.buildingCode);
+        setContextualLandmark(null);
+        setLevel('building');
+        void loadBuildingOverviewRooms(normalized.buildingCode, selectedShiftCode);
+      }
+    },
+    [
+      buildContextualGuidance,
+      filters,
+      loadBuildingOverviewRooms,
+      loadRoomDetail,
+      refreshFilteredRooms,
+      selectedShiftCode,
+    ],
+  );
+
+  const handleClearFilters = useCallback(() => {
+    setSearchInput('');
+    setFilters(INITIAL_FILTERS);
+    setContextualLandmark(null);
+    void refreshFilteredRooms(INITIAL_FILTERS, selectedShiftCode);
+  }, [refreshFilteredRooms, selectedShiftCode]);
+
+  const handleViewModeChange = useCallback(
+    (mode: SpatialViewMode, reason: SpatialRendererReason) => {
+      setViewMode(mode);
+      if (reason === 'user-selected') {
+        writeStoredSpatialViewMode(mode);
+      }
+    },
+    [],
+  );
+
+  const handleJumpToNearestActive = useCallback(
+    (targetBuildingCode: string) => {
+      handleSelectBuilding(targetBuildingCode);
+    },
+    [handleSelectBuilding],
+  );
+
+  const syncWorkspaceAfterDeskMutation = useCallback(
+    async (options?: { readonly skipRoomMap?: boolean; readonly targetDeskId?: number | null }) => {
+      const targetBuilding =
+        selectedBuildingCode ?? roomMap?.room.buildingCode ?? (filters.buildingCode || null);
+      const tasks: Promise<unknown>[] = [
+        refreshBuildings(),
+        refreshFilteredRooms(filters, selectedShiftCode),
+      ];
+      if (targetBuilding) {
+        tasks.push(loadBuildingOverviewRooms(targetBuilding, selectedShiftCode));
+      }
+      if (!options?.skipRoomMap && roomMap && level === 'room') {
+        const nextDeskId =
+          options?.targetDeskId !== undefined ? options.targetDeskId : selectedDeskId;
+        tasks.push(
+          loadRoomDetail(roomMap.room.code, selectedShiftCode, nextDeskId ?? undefined),
+        );
+      }
+      await Promise.allSettled(tasks);
+    },
+    [
+      filters,
+      level,
+      loadBuildingOverviewRooms,
+      loadRoomDetail,
+      refreshBuildings,
+      refreshFilteredRooms,
+      roomMap,
+      selectedBuildingCode,
+      selectedDeskId,
+      selectedShiftCode,
+    ],
+  );
+
+  // Sync open room map, rooms list, and building counters when PinnedActiveBar triggers Leave Desk.
+  useEffect(() => {
+    if (deskMutationSeq === 0 || deskMutationSeq === lastHandledDeskMutationSeqRef.current) {
+      return;
+    }
+    lastHandledDeskMutationSeqRef.current = deskMutationSeq;
+    void syncWorkspaceAfterDeskMutation();
+  }, [deskMutationSeq, syncWorkspaceAfterDeskMutation]);
+
+  const handleCheckIn = useCallback(
+    async (deskId: number, portCount: number) => {
+      if (checkingInRef.current) {
+        return;
+      }
+      const identity = requireStudentIdentity();
+      if (!identity.authorized) {
+        return;
+      }
+      const signal = unmountAbortRef.current?.signal;
+      checkingInRef.current = true;
+      setIsCheckingIn(true);
+      try {
+        const session = await checkInDesk(
+          deskId,
+          {
+            studentCode: identity.studentCode,
+            shiftCode: sanitizeShiftCode(selectedShiftCode),
+            portCount,
+          },
+          apiClient,
+          signal,
+        );
+        if (signal?.aborted) {
+          return;
+        }
+        setActiveDesk(session);
+        setActiveDeskPortInfo({ deskId: session.deskId, count: portCount });
+        setActionBanner(null);
+        await syncWorkspaceAfterDeskMutation({ targetDeskId: deskId });
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          return;
+        }
+        handleApiError(error, 'student');
+        if (
+          error instanceof ApiError &&
+          (error.status === 409 ||
+            error.code === 'NO_FREE_PORTS' ||
+            error.code === 'ACTIVE_LIMIT_REACHED' ||
+            error.code === 'INVALID_STATE_TRANSITION')
+        ) {
+          await Promise.allSettled([
+            workspace.refreshStudentState(identity.studentCode, signal),
+            syncWorkspaceAfterDeskMutation({ targetDeskId: deskId }),
+          ]);
+        }
+      } finally {
+        checkingInRef.current = false;
+        if (!signal?.aborted) {
+          setIsCheckingIn(false);
+        }
+      }
+    },
+    [
+      apiClient,
+      handleApiError,
+      requireStudentIdentity,
+      selectedShiftCode,
+      setActionBanner,
+      setActiveDesk,
+      syncWorkspaceAfterDeskMutation,
+      workspace,
+    ],
+  );
+
+  const handleSwitchDesk = useCallback(
+    async (newDeskId: number, portCount: number) => {
+      if (switchingDeskRef.current) {
+        return;
+      }
+      const identity = requireStudentIdentity();
+      if (!identity.authorized) {
+        return;
+      }
+      if (!activeDesk || activeDesk.status !== 'ACTIVE') {
+        await handleCheckIn(newDeskId, portCount);
+        return;
+      }
+      const oldDesk = activeDesk;
+      const signal = unmountAbortRef.current?.signal;
+      switchingDeskRef.current = true;
+      setIsSwitchingDesk(true);
+      try {
+        await leaveDesk(
+          oldDesk.deskId,
+          { studentCode: identity.studentCode, sessionId: oldDesk.sessionId },
+          apiClient,
+          signal,
+        );
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          switchingDeskRef.current = false;
+          return;
+        }
+        handleApiError(error, 'student');
+        if (
+          error instanceof ApiError &&
+          (error.status === 409 || error.code === 'INVALID_STATE_TRANSITION')
+        ) {
+          await Promise.allSettled([
+            workspace.refreshStudentState(identity.studentCode, signal),
+            syncWorkspaceAfterDeskMutation({ targetDeskId: newDeskId }),
+          ]);
+        }
+        switchingDeskRef.current = false;
+        setIsSwitchingDesk(false);
+        return;
+      }
+
+      try {
+        const newSession = await checkInDesk(
+          newDeskId,
+          {
+            studentCode: identity.studentCode,
+            shiftCode: sanitizeShiftCode(selectedShiftCode),
+            portCount,
+          },
+          apiClient,
+          signal,
+        );
+        if (signal?.aborted) {
+          return;
+        }
+        setActiveDesk(newSession);
+        setActiveDeskPortInfo({ deskId: newSession.deskId, count: portCount });
+        setActionBanner({
+          kind: 'info',
+          message: tRef.current.outletMap.switchDeskSuccess(
+            oldDesk.deskCode,
+            newSession.deskCode,
+            newSession.roomCode,
+          ),
+        });
+        await syncWorkspaceAfterDeskMutation({ targetDeskId: newDeskId });
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          return;
+        }
+        setActiveDesk(null);
+        setActiveDeskPortInfo(null);
+        const banner = handleApiError(error, 'student');
+        if (banner) {
+          setActionBanner({
+            ...banner,
+            message: `${tRef.current.outletMap.switchDeskCheckInFailedAfterLeave(oldDesk.deskCode)} ${banner.message}`,
+          });
+        }
+        await syncWorkspaceAfterDeskMutation({ targetDeskId: newDeskId });
+      } finally {
+        switchingDeskRef.current = false;
+        if (!signal?.aborted) {
+          setIsSwitchingDesk(false);
+        }
+      }
+    },
+    [
+      activeDesk,
+      apiClient,
+      handleApiError,
+      handleCheckIn,
+      requireStudentIdentity,
+      selectedShiftCode,
+      setActionBanner,
+      setActiveDesk,
+      syncWorkspaceAfterDeskMutation,
+      workspace,
+    ],
+  );
+
+  const handleLeaveFromInspector = useCallback(async () => {
+    await handleLeaveActiveDesk();
+  }, [handleLeaveActiveDesk]);
+
+  const handleReportDesk = useCallback(
+    async (deskId: number, reportedStatus: ReportableDeskStatus, note?: string) => {
+      if (reportingRef.current) {
+        return;
+      }
+      const identity = requireStudentIdentity();
+      if (!identity.authorized) {
+        return;
+      }
+      const signal = unmountAbortRef.current?.signal;
+      reportingRef.current = true;
+      setIsReporting(true);
+      setReportSuccess(false);
+      try {
+        const updatedDesk = await reportDesk(
+          deskId,
+          {
+            studentCode: identity.studentCode,
+            reportedStatus,
+            note,
+          },
+          apiClient,
+          signal,
+        );
+        if (signal?.aborted) {
+          return;
+        }
+        setRoomMap((prev) => {
+          if (!prev) {
+            return prev;
+          }
+          return {
+            ...prev,
+            desks: prev.desks.map((d) => (d.id === updatedDesk.id ? updatedDesk : d)),
+          };
+        });
+        setReportSuccess(true);
+        setActionBanner(null);
+        void syncWorkspaceAfterDeskMutation({ skipRoomMap: true });
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          return;
+        }
+        handleApiError(error, 'student');
+        if (
+          error instanceof ApiError &&
+          (error.status === 409 ||
+            error.code === 'NO_FREE_PORTS' ||
+            error.code === 'ACTIVE_LIMIT_REACHED' ||
+            error.code === 'INVALID_STATE_TRANSITION')
+        ) {
+          await Promise.allSettled([
+            workspace.refreshStudentState(identity.studentCode, signal),
+            syncWorkspaceAfterDeskMutation({ targetDeskId: deskId }),
+          ]);
+        }
+      } finally {
+        reportingRef.current = false;
+        if (!signal?.aborted) {
+          setIsReporting(false);
+        }
+      }
+    },
+    [
+      apiClient,
+      handleApiError,
+      requireStudentIdentity,
+      setActionBanner,
+      syncWorkspaceAfterDeskMutation,
+      workspace,
+    ],
+  );
+
+  const stageRooms = useMemo(() => {
+    if (!selectedBuildingCode) {
+      return [];
+    }
+    if (buildingRooms.length > 0 && buildingRooms[0]?.buildingCode === selectedBuildingCode) {
+      return buildingRooms;
+    }
+    return rooms.filter((r) => r.buildingCode === selectedBuildingCode);
+  }, [buildingRooms, rooms, selectedBuildingCode]);
+
+  const matchingFilteredDesksCount = useMemo(
+    () => enrichedDesks.filter((d) => d.matchesFilter !== false).length,
+    [enrichedDesks],
+  );
+
+  const hasActiveDeskFilter =
+    filters.onlyAvailable ||
+    filters.minFreePorts !== undefined ||
+    filters.outletType !== '';
+
+  const roomFreePortsCount = useMemo(() => {
+    if (!roomMap) {
+      return 0;
+    }
+    return roomMap.desks.reduce(
+      (sum, desk) => sum + (desk.status === 'AVAILABLE' ? desk.freePorts : 0),
+      0,
+    );
+  }, [roomMap]);
+
+  const isRoomOutOfOutlets =
+    level === 'room' &&
+    roomMap !== null &&
+    roomMap.desks.length > 0 &&
+    roomFreePortsCount === 0;
+
+  const isDeskFilterEmpty =
+    level === 'room' &&
+    roomMap !== null &&
+    !isRoomOutOfOutlets &&
+    matchingFilteredDesksCount === 0;
+
+  const suggestedRooms = useMemo(() => {
+    if (!roomMap) {
+      return [];
+    }
+    if (roomMap.nearbyAvailableRooms.length > 0) {
+      return roomMap.nearbyAvailableRooms;
+    }
+    return rooms
+      .filter((r) => r.code !== roomMap.room.code && (r.freePorts ?? 0) > 0)
+      .slice(0, 3);
+  }, [roomMap, rooms]);
+
+  const activeDeskPortCount =
+    activeDesk?.status === 'ACTIVE' && activeDeskPortInfo?.deskId === activeDesk.deskId
+      ? activeDeskPortInfo.count
+      : 1;
+
+  return (
+    <div className="pl-ws-outlet-workspace">
+      <div className="pl-ws-top-strip">
+        <ShiftStatusBar
+          shiftsData={shiftsData}
+          selectedShiftCode={selectedShiftCode}
+          previewNextShift={previewNextShift}
+          resolvedShiftCode={resolvedShiftCode}
+          onSelectShift={handleShiftSelect}
+          isLoading={isLoadingMap}
+        />
+        <OutletFilterBar
+          filters={filters}
+          activeBuildings={activeBuildingCodes}
+          searchInput={searchInput}
+          onSearchInputChange={setSearchInput}
+          onFiltersChange={handleFiltersChange}
+          onSearchSubmit={(q) => void handleSearchSubmit(q)}
+          onClearFilters={handleClearFilters}
+        />
+      </div>
+
+      <div className={`pl-ws-outlet-grid ${selectedDesk ? 'has-desk-selected' : ''}`.trim()}>
+        <aside className="pl-panel pl-ws-rooms-rail" aria-label={t.outletMap.roomsHeading(rooms.length)}>
+          <div className="pl-panel-header">
+            <h2 className="pl-panel-title">
+              <Icon name="pl-building" size={20} />
+              <span>{t.outletMap.roomsHeading(rooms.length)}</span>
+            </h2>
+          </div>
+
+          {roomsLoadError ? (
+            <div className="pl-alert" role="alert">
+              <p className="pl-alert-body">{roomsLoadError}</p>
+              <button
+                type="button"
+                className="pl-btn pl-btn-primary"
+                onClick={() => void refreshFilteredRooms(filters, selectedShiftCode)}
+              >
+                {t.common.retry}
+              </button>
+            </div>
+          ) : rooms.length === 0 ? (
+            <div className="pl-ws-empty-state">
+              <h3 className="pl-ws-empty-title">{t.outletMap.emptyRoomsTitle}</h3>
+              <p className="pl-note">{t.outletMap.emptyRoomsBody}</p>
+              <div className="pl-ws-empty-actions">
+                <button type="button" className="pl-btn" onClick={handleClearFilters}>
+                  {t.common.clear}
+                </button>
+                <button
+                  type="button"
+                  className="pl-btn pl-btn-primary"
+                  onClick={() => jumpToLending(filters.buildingCode || undefined)}
+                >
+                  <Icon name="pl-power-bank" size={16} />
+                  <span>{t.nav.tabLending}</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <ul className="pl-ws-room-list">
+              {rooms.map((room) => {
+                const isSelected = roomMap?.room.code === room.code;
+                const freePorts = room.freePorts ?? 0;
+                const totalPorts = room.totalPorts ?? 0;
+                return (
+                  <li key={room.code}>
+                    <button
+                      type="button"
+                      className={`pl-ws-room-card ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => {
+                        void loadRoomDetail(room.code, selectedShiftCode, undefined, 'push');
+                        void loadBuildingOverviewRooms(room.buildingCode, selectedShiftCode);
+                      }}
+                    >
+                      <div className="pl-ws-room-card-top">
+                        <strong className="pl-tabular">{room.code}</strong>
+                        <span
+                          className={`pl-chip pl-tabular ${
+                            freePorts > 0 ? 'pl-chip-up' : 'pl-chip-down'
+                          }`}
+                        >
+                          {freePorts}/{totalPorts} {t.common.portsUnit}
+                        </span>
+                      </div>
+                      <span className="pl-ws-room-name">
+                        {pickLocalizedName(language, room)}
+                      </span>
+                      <div className="pl-ws-room-meta pl-tabular">
+                        <span>{t.outletMap.roomCapacityMeta(room.capacitySeats, freePorts, totalPorts)}</span>
+                        <span>{t.outletMap.noiseLevels[room.noiseLevel]}</span>
+                        {room.hasNearWindow && (
+                          <span className="pl-chip">{t.outletMap.nearWindowBadge}</span>
+                        )}
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </aside>
+
+        <div className="pl-ws-stage-column">
+          <SpatialStage
+            level={level}
+            viewMode={viewMode}
+            onViewModeChange={handleViewModeChange}
+            buildings={buildings}
+            selectedBuildingCode={selectedBuildingCode}
+            onSelectBuilding={handleSelectBuilding}
+            selectedFloorNumber={selectedFloorNumber}
+            onSelectFloor={setSelectedFloorNumber}
+            buildingRooms={stageRooms}
+            buildingCounters={buildingCounters}
+            selectedRoom={
+              roomMap
+                ? {
+                    ...roomMap.room,
+                    resolvedShiftCode: roomMap.resolvedShiftCode,
+                    previewNextShift: roomMap.previewNextShift,
+                  }
+                : null
+            }
+            desks={enrichedDesks}
+            selectedDeskId={selectedDeskId}
+            activeUserDeskId={activeDesk?.status === 'ACTIVE' ? activeDesk.deskId : null}
+            onSelectRoom={(code) => void loadRoomDetail(code, selectedShiftCode, undefined, 'push')}
+            onSelectDesk={handleSelectDesk}
+            onBackToCampus={handleBackToCampus}
+            onBackToBuilding={() => {
+              roomDetailAbortRef.current?.abort();
+              roomDetailSeqRef.current += 1;
+              setLevel('building');
+              setRoomMap(null);
+              handleSelectDesk(null);
+              if (selectedBuildingCode) {
+                navigateMapUrl(`/map/${encodeURIComponent(selectedBuildingCode)}`);
+                void loadBuildingOverviewRooms(selectedBuildingCode, selectedShiftCode);
+              }
+            }}
+            onJumpToNearestActive={handleJumpToNearestActive}
+            contextualLandmark={contextualLandmark}
+            hasActiveDeskFilter={hasActiveDeskFilter}
+            isInspectorOpen={selectedDesk !== null}
+            isLoading={isLoadingMap}
+            isCollapsedMobile={isCollapsedMobile}
+            onToggleCollapseMobile={() => setIsCollapsedMobile((prev) => !prev)}
+          />
+
+          {(isRoomOutOfOutlets || isDeskFilterEmpty) && roomMap && (
+            <section
+              className="pl-panel pl-ws-cross-sell-banner"
+              role="status"
+              aria-label={
+                isRoomOutOfOutlets
+                  ? t.outletMap.roomFullTitle(roomMap.room.code)
+                  : t.outletMap.emptyDesksFilterBody
+              }
+            >
+              <div className="pl-ws-cross-sell-head">
+                <h3 className="pl-ws-subheading">
+                  <Icon name="pl-alert" size={16} />
+                  <span>
+                    {isRoomOutOfOutlets
+                      ? t.outletMap.roomFullTitle(roomMap.room.code)
+                      : t.outletMap.emptyDesksFilterBody}
+                  </span>
+                </h3>
+                <p className="pl-note pl-ws-compact-note">
+                  {t.outletMap.roomFullCrossSellBody(roomMap.room.buildingCode)}
+                </p>
+              </div>
+
+              {suggestedRooms.length > 0 && (
+                <div className="pl-ws-nearby-chips">
+                  {suggestedRooms.map((nearby) => (
+                    <button
+                      key={nearby.code}
+                      type="button"
+                      className="pl-btn pl-ws-compact-btn pl-tabular"
+                      onClick={() => void loadRoomDetail(nearby.code, selectedShiftCode, undefined, 'push')}
+                    >
+                      <span>{nearby.code}</span>
+                      <span className="pl-chip pl-chip-up">
+                        {nearby.freePorts ?? 0}/{nearby.totalPorts ?? 0}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="pl-ws-empty-actions">
+                {hasActiveDeskFilter && (
+                  <button
+                    type="button"
+                    className="pl-btn pl-ws-compact-btn"
+                    onClick={handleClearFilters}
+                  >
+                    {t.common.clear}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pl-btn pl-btn-primary pl-ws-compact-btn"
+                  onClick={() => jumpToLending(roomMap.room.buildingCode)}
+                >
+                  <Icon name="pl-power-bank" size={16} />
+                  <span>{t.outletMap.roomFullBorrowPowerBankCta}</span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {level === 'room' &&
+            roomMap &&
+            !isRoomOutOfOutlets &&
+            !isDeskFilterEmpty &&
+            roomMap.nearbyAvailableRooms.length > 0 && (
+              <section
+                className="pl-panel pl-ws-nearby-panel"
+                aria-label={t.outletMap.nearbyRoomsTitle}
+              >
+              <div className="pl-ws-nearby-header">
+                <h3 className="pl-ws-subheading">
+                  <Icon name="pl-outlet" size={16} />
+                  <span>{t.outletMap.nearbyRoomsTitle}</span>
+                </h3>
+                <button
+                  type="button"
+                  className="pl-btn pl-ws-compact-btn"
+                  onClick={() => jumpToLending(roomMap.room.buildingCode)}
+                >
+                  <Icon name="pl-power-bank" size={16} />
+                  <span>{t.nav.tabLending}</span>
+                </button>
+              </div>
+              <div className="pl-ws-nearby-chips">
+                {roomMap.nearbyAvailableRooms.map((nearby) => (
+                  <button
+                    key={nearby.code}
+                    type="button"
+                    className="pl-btn pl-ws-compact-btn pl-tabular"
+                    onClick={() =>
+                      void loadRoomDetail(nearby.code, selectedShiftCode, undefined, 'push')
+                    }
+                  >
+                    <span>{nearby.code}</span>
+                    <span className="pl-chip pl-chip-up">
+                      {nearby.freePorts ?? 0}/{nearby.totalPorts ?? 0}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+
+        <div className="pl-ws-inspector-column">
+          <DeskInspectorDrawer
+            desk={selectedDesk}
+            roomCode={roomMap?.room.code ?? null}
+            activeUserDeskId={activeDesk?.status === 'ACTIVE' ? activeDesk.deskId : null}
+            activeDesk={activeDesk}
+            activeDeskPortCount={activeDeskPortCount}
+            onClose={() => handleSelectDesk(null)}
+            onCheckIn={handleCheckIn}
+            onSwitchDesk={handleSwitchDesk}
+            onLeaveDesk={handleLeaveFromInspector}
+            onReport={handleReportDesk}
+            onJumpToLending={() =>
+              jumpToLending(roomMap?.room.buildingCode ?? (selectedBuildingCode || undefined))
+            }
+            isCheckingIn={isCheckingIn}
+            isSwitchingDesk={isSwitchingDesk}
+            isLeaving={isLeavingDesk}
+            isReporting={isReporting}
+            reportSuccess={reportSuccess}
+            rateLimitRemainingSeconds={rateLimitRemainingSeconds}
+          />
+          {legendSlot}
+        </div>
+      </div>
+    </div>
+  );
+}

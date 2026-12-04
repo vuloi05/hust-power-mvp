@@ -1,0 +1,607 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MotionShell } from '../../components/Layout/MotionShell';
+import { I18nProvider, type LanguageCode } from '../../i18n';
+import { SpatialFallback2D3D } from './SpatialFallback2D3D';
+import type {
+  CounterFloorItem,
+  DeskItem,
+  RoomDetailItem,
+  RoomFloorItem,
+} from './contracts';
+import { HUST_DEFAULT_BUILDINGS } from './hustCampusLayout';
+
+afterEach(() => {
+  cleanup();
+});
+
+const SAMPLE_ROOMS: readonly RoomFloorItem[] = [
+  {
+    code: 'D9-306',
+    nameVi: 'Giảng đường D9-306',
+    nameEn: 'Hall D9-306',
+    nameJa: 'D9-306大講義室',
+    buildingCode: 'D9',
+    floorNumber: 3,
+    roomProfile: 'LECTURE_TIERED',
+    capacitySeats: 144,
+    freePorts: 10,
+    totalPorts: 12,
+    noiseLevel: 'MODERATE',
+    hasNearWindow: true,
+  },
+];
+
+const SAMPLE_COUNTERS: readonly CounterFloorItem[] = [
+  {
+    id: 1,
+    code: 'D9-T1',
+    buildingCode: 'D9',
+    floorNumber: 1,
+    availableBatteries: 8,
+    totalBatteries: 10,
+    availableExtensionCords: 4,
+    totalExtensionCords: 5,
+  },
+];
+
+const SAMPLE_DESKS: readonly DeskItem[] = [
+  {
+    id: 101,
+    deskCode: 'A1',
+    gridX: 1,
+    gridY: 1,
+    elevationLevel: 0,
+    zone: 'WALL_OUTLET',
+    hasOutlet: true,
+    status: 'AVAILABLE',
+    totalPorts: 2,
+    freePorts: 2,
+    outletTypes: ['TWO_PIN'],
+    extensionCordRecommended: false,
+    activeHolderMasked: null,
+    lastVerifiedAt: null,
+    ports: [],
+  },
+  {
+    id: 102,
+    deskCode: 'B1',
+    gridX: 2,
+    gridY: 1,
+    elevationLevel: 0,
+    zone: 'CENTER_NO_OUTLET',
+    hasOutlet: false,
+    status: 'NO_OUTLET',
+    totalPorts: 0,
+    freePorts: 0,
+    outletTypes: [],
+    extensionCordRecommended: false,
+    activeHolderMasked: null,
+    lastVerifiedAt: null,
+    ports: [],
+  },
+  {
+    id: 103,
+    deskCode: 'A2',
+    gridX: 1,
+    gridY: 2,
+    elevationLevel: 0.08,
+    zone: 'WALL_OUTLET',
+    hasOutlet: true,
+    status: 'IN_USE',
+    totalPorts: 2,
+    freePorts: 0,
+    outletTypes: ['TWO_PIN'],
+    extensionCordRecommended: false,
+    activeHolderMasked: '2022****',
+    lastVerifiedAt: null,
+    ports: [],
+  },
+  {
+    id: 104,
+    deskCode: 'D2',
+    gridX: 4,
+    gridY: 2,
+    elevationLevel: 0.08,
+    zone: 'WINDOW_OUTLET',
+    hasOutlet: true,
+    status: 'MAINTENANCE',
+    totalPorts: 2,
+    freePorts: 0,
+    outletTypes: ['THREE_PIN'],
+    extensionCordRecommended: false,
+    activeHolderMasked: null,
+    lastVerifiedAt: null,
+    ports: [],
+    matchesFilter: false,
+  },
+];
+
+function makeRoomDetail(overrides: Partial<RoomDetailItem> = {}): RoomDetailItem {
+  return {
+    code: 'D9-401',
+    nameVi: 'Giảng đường D9-401',
+    nameEn: 'Hall D9-401',
+    nameJa: 'D9-401階段講義室',
+    buildingCode: 'D9',
+    floorNumber: 4,
+    roomProfile: 'LECTURE_TIERED',
+    capacitySeats: 224,
+    layoutWidth: 4,
+    layoutHeight: 7,
+    noiseLevel: 'MODERATE',
+    hasNearWindow: true,
+    ...overrides,
+  };
+}
+
+function renderFallback(
+  props: Partial<React.ComponentProps<typeof SpatialFallback2D3D>> = {},
+  language: LanguageCode = 'vi',
+) {
+  return render(
+    <MotionShell>
+      <I18nProvider initialLanguage={language}>
+        <SpatialFallback2D3D
+          mode="isometric"
+          level="campus"
+          zoomScale={1}
+          buildings={HUST_DEFAULT_BUILDINGS}
+          selectedBuildingCode={null}
+          onSelectBuilding={vi.fn()}
+          selectedFloorNumber={3}
+          onSelectFloor={vi.fn()}
+          buildingRooms={SAMPLE_ROOMS}
+          buildingCounters={SAMPLE_COUNTERS}
+          selectedRoom={makeRoomDetail()}
+          desks={SAMPLE_DESKS}
+          selectedDeskId={null}
+          activeUserDeskId={101}
+          onSelectRoom={vi.fn()}
+          onSelectDesk={vi.fn()}
+          ariaLabel="HUST Campus Map"
+          {...props}
+        />
+      </I18nProvider>
+    </MotionShell>,
+  );
+}
+
+describe('SpatialFallback2D3D', () => {
+  it('renders Level 1 isometric and 2D campus preserving preserve-3d hierarchy and C1 anti-Z-fighting', () => {
+    const onSelectBuilding = vi.fn();
+    const { container, rerender } = renderFallback({
+      mode: 'isometric',
+      onSelectBuilding,
+    });
+
+    expect(container.querySelectorAll('.pl-iso-prism')).toHaveLength(14);
+    expect(container.querySelectorAll('.pl-iso-street')).toHaveLength(5);
+    expect(container.querySelectorAll('.pl-iso-gate')).toHaveLength(3);
+    expect(container.querySelector('[data-landmark-id="c1-plaza"]')).not.toBeNull();
+    expect(container.querySelector('[data-landmark-id="ho-tien"]')).not.toBeNull();
+    expect(container.querySelector('[data-landmark-id="hust-stadium"]')).not.toBeNull();
+
+    // Verify C1 prism stays elevated and buttons live inside .pl-iso-face--top (never flattening preserve-3d)
+    const c1Prism = container.querySelector('[data-building-code="C1"]');
+    expect(c1Prism?.classList.contains('pl-iso-prism--elevated')).toBe(true);
+    expect(c1Prism?.tagName).toBe('DIV');
+    expect(c1Prism?.querySelector('.pl-iso-face--top > button.pl-iso-hit-target')).not.toBeNull();
+
+    // Verify no inline overflow: hidden on preserve-3d ancestors
+    for (const selector of [
+      '.pl-spatial-perspective',
+      '.pl-spatial-world',
+      '.pl-spatial-ground',
+      '.pl-iso-prism',
+    ]) {
+      const el = container.querySelector(selector) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      expect(el?.style.overflow).not.toBe('hidden');
+    }
+
+    const d9Button = container.querySelector(
+      '[data-building-code="D9"] button.pl-iso-hit-target',
+    ) as HTMLButtonElement;
+    fireEvent.click(d9Button);
+    expect(onSelectBuilding).toHaveBeenCalledWith('D9');
+
+    // Switch to 2D Architectural Blueprint mode (Level 1 CampusBlueprint2D)
+    rerender(
+      <MotionShell>
+        <I18nProvider key="vi-2d" initialLanguage="vi">
+          <SpatialFallback2D3D
+            mode="2d"
+            level="campus"
+            zoomScale={1.16}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="D9"
+            onSelectBuilding={onSelectBuilding}
+            selectedFloorNumber={3}
+            onSelectFloor={vi.fn()}
+            buildingRooms={SAMPLE_ROOMS}
+            buildingCounters={SAMPLE_COUNTERS}
+            selectedRoom={makeRoomDetail()}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={null}
+            activeUserDeskId={null}
+            onSelectRoom={vi.fn()}
+            onSelectDesk={vi.fn()}
+            ariaLabel="HUST Campus Map 2D"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    expect(container.querySelector('.pl-bp-campus-viewport')).not.toBeNull();
+    expect(container.querySelectorAll('[data-street-id]')).toHaveLength(5);
+    expect(container.querySelectorAll('[data-gate-id]')).toHaveLength(3);
+    expect(container.querySelectorAll('.pl-bp-building-btn')).toHaveLength(14);
+    expect(container.querySelectorAll('.pl-bp-building-btn.is-active')).toHaveLength(4);
+    expect(container.querySelectorAll('.pl-bp-building-btn.is-contextual')).toHaveLength(10);
+    const campusSurface = container.querySelector('.pl-bp-campus-surface') as HTMLElement;
+    expect(campusSurface.style.getPropertyValue('--pl-iso-scale')).toBe('1.16');
+    const buildingButtons = Array.from(
+      container.querySelectorAll('.pl-bp-building-btn'),
+    ) as HTMLButtonElement[];
+    expect(buildingButtons.length).toBe(14);
+    for (const button of buildingButtons) {
+      expect(button.style.width).not.toBe('');
+      expect(button.style.height).not.toBe('');
+      expect(button.style.minWidth).toBe('');
+      expect(button.style.minHeight).toBe('');
+    }
+    fireEvent.click(container.querySelector('.pl-bp-building-btn[data-building-code="TQB"]')!);
+    expect(onSelectBuilding).toHaveBeenCalledWith('TQB');
+    expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+
+  it('renders Level 2 building floor cutaway with counters and rooms', () => {
+    const onSelectFloor = vi.fn();
+    const onSelectRoom = vi.fn();
+    renderFallback({
+      level: 'building',
+      selectedBuildingCode: 'D9',
+      selectedFloorNumber: 3,
+      onSelectFloor,
+      onSelectRoom,
+    });
+
+    expect(screen.getByText(/D9-T1/)).toBeTruthy();
+    expect(screen.getByText(/8\/10/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Tầng 1/ }));
+    expect(onSelectFloor).toHaveBeenCalledWith(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /D9-306/ }));
+    expect(onSelectRoom).toHaveBeenCalledWith('D9-306');
+  });
+
+  it('renders Level 3 room blueprints across all 4 profiles and 4-channel desk cues', () => {
+    const onSelectDesk = vi.fn();
+    const { container, rerender } = renderFallback({
+      level: 'room',
+      selectedRoom: makeRoomDetail({ roomProfile: 'LECTURE_TIERED' }),
+      onSelectDesk,
+    });
+
+    expect(screen.getByTestId('room-podium')).toBeTruthy();
+    expect(container.querySelector('.pl-desk-tile--available')).not.toBeNull();
+    expect(container.querySelector('.pl-desk-tile--in-use')).not.toBeNull();
+    expect(container.querySelector('.pl-desk-tile--no-outlet')).not.toBeNull();
+    expect(container.querySelector('.pl-desk-tile--maintenance')).not.toBeNull();
+    expect(container.querySelector('.pl-desk-tile--user-active')).not.toBeNull();
+    expect(container.querySelector('.pl-desk-tile--dimmed')).not.toBeNull();
+
+    // Check accessible 4-channel aria-label and desk selection
+    const availableDeskBtn = screen.getByRole('button', { name: /Bàn A1.*Còn ổ trống/ });
+    fireEvent.click(availableDeskBtn);
+    expect(onSelectDesk).toHaveBeenCalledWith(101);
+
+    // LIBRARY_STUDY omits podium and renders bookshelves
+    rerender(
+      <MotionShell>
+        <I18nProvider key="en-study" initialLanguage="en">
+          <SpatialFallback2D3D
+            mode="isometric"
+            level="room"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="TQB"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={3}
+            onSelectFloor={vi.fn()}
+            buildingRooms={[]}
+            buildingCounters={[]}
+            selectedRoom={makeRoomDetail({
+              code: 'TQB-301',
+              buildingCode: 'TQB',
+              roomProfile: 'LIBRARY_STUDY',
+            })}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={101}
+            activeUserDeskId={null}
+            onSelectRoom={vi.fn()}
+            onSelectDesk={onSelectDesk}
+            ariaLabel="Library Study"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+    expect(screen.queryByTestId('room-podium')).toBeNull();
+    expect(screen.getByTestId('room-bookshelves')).toBeTruthy();
+
+    // LIBRARY_GROUP shows group pod label
+    rerender(
+      <MotionShell>
+        <I18nProvider key="ja-group" initialLanguage="ja">
+          <SpatialFallback2D3D
+            mode="2d"
+            level="room"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="TQB"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={5}
+            onSelectFloor={vi.fn()}
+            buildingRooms={[]}
+            buildingCounters={[]}
+            selectedRoom={makeRoomDetail({
+              code: 'TQB-501',
+              buildingCode: 'TQB',
+              roomProfile: 'LIBRARY_GROUP',
+            })}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={null}
+            activeUserDeskId={null}
+            onSelectRoom={vi.fn()}
+            onSelectDesk={onSelectDesk}
+            ariaLabel="Library Group"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+    expect(screen.getByTestId('room-bookshelves').textContent).toContain('グループ学習卓');
+
+    // CLASSROOM_COMPACT restores podium
+    rerender(
+      <MotionShell>
+        <I18nProvider key="vi-compact" initialLanguage="vi">
+          <SpatialFallback2D3D
+            mode="2d"
+            level="room"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="D4"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={3}
+            onSelectFloor={vi.fn()}
+            buildingRooms={[]}
+            buildingCounters={[]}
+            selectedRoom={makeRoomDetail({
+              code: 'D4-302',
+              buildingCode: 'D4',
+              roomProfile: 'CLASSROOM_COMPACT',
+            })}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={null}
+            activeUserDeskId={null}
+            onSelectRoom={vi.fn()}
+            onSelectDesk={onSelectDesk}
+            ariaLabel="Classroom Compact"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+    expect(screen.getByTestId('room-podium')).toBeTruthy();
+  });
+
+  it('M5_P2B: renders dimmed non-matching desks in place with non-color cues and trilingual architectural room landmarks', () => {
+    const { container, rerender } = renderFallback(
+      {
+        mode: '2d',
+        level: 'room',
+        selectedRoom: makeRoomDetail({ roomProfile: 'LECTURE_TIERED', hasNearWindow: true }),
+      },
+      'vi',
+    );
+
+    // Item #3: spatial dimming preserves desk in DOM with non-color badge & accessible label
+    const dimmedDesk = container.querySelector('[data-filtered-match="false"]') as HTMLButtonElement | null;
+    expect(dimmedDesk).not.toBeNull();
+    expect(dimmedDesk?.classList.contains('pl-desk-tile--dimmed')).toBe(true);
+    expect(dimmedDesk?.textContent).toContain('Không khớp lọc');
+    expect(dimmedDesk?.getAttribute('aria-label')).toContain('Không khớp lọc');
+    expect(dimmedDesk?.querySelector('svg')).not.toBeNull();
+
+    // Item #4: architectural room landmarks for lecture hall
+    expect(screen.getByTestId('room-podium').textContent).toContain('BỤC GIẢNG / BẢNG');
+    expect(screen.getByTestId('room-door').textContent).toContain('CỬA RA VÀO');
+    expect(screen.getByTestId('room-wall-corridor').textContent).toContain(
+      'TƯỜNG HÀNH LANG (ĐƯỜNG ĐIỆN ÂM TƯỜNG)',
+    );
+    expect(screen.getByTestId('room-wall-window').textContent).toContain('TƯỜNG CỬA SỔ');
+    expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
+
+    // Library room in English
+    rerender(
+      <MotionShell>
+        <I18nProvider key="en-lib-landmarks" initialLanguage="en">
+          <SpatialFallback2D3D
+            mode="isometric"
+            level="room"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="TQB"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={3}
+            onSelectFloor={vi.fn()}
+            buildingRooms={[]}
+            buildingCounters={[]}
+            selectedRoom={makeRoomDetail({
+              code: 'TQB-301',
+              buildingCode: 'TQB',
+              roomProfile: 'LIBRARY_STUDY',
+              hasNearWindow: true,
+            })}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={null}
+            activeUserDeskId={null}
+            onSelectRoom={vi.fn()}
+            onSelectDesk={vi.fn()}
+            ariaLabel="Library Landmarks EN"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    expect(screen.getByTestId('room-bookshelves').textContent).toContain('LIBRARIAN DESK');
+    expect(screen.getByTestId('room-door').textContent).toContain('ENTRANCE DOOR');
+    expect(screen.getByTestId('room-wall-corridor').textContent).toContain(
+      'CORRIDOR WALL (CONCEALED POWER LINE)',
+    );
+    expect(screen.getByTestId('room-wall-window').textContent).toContain('WINDOW WALL');
+    expect(screen.getByText('Filtered out')).toBeTruthy();
+
+    // Library room in Japanese
+    rerender(
+      <MotionShell>
+        <I18nProvider key="ja-lib-landmarks" initialLanguage="ja">
+          <SpatialFallback2D3D
+            mode="2d"
+            level="room"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="TQB"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={5}
+            onSelectFloor={vi.fn()}
+            buildingRooms={[]}
+            buildingCounters={[]}
+            selectedRoom={makeRoomDetail({
+              code: 'TQB-501',
+              buildingCode: 'TQB',
+              roomProfile: 'LIBRARY_GROUP',
+              hasNearWindow: false,
+            })}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={null}
+            activeUserDeskId={null}
+            onSelectRoom={vi.fn()}
+            onSelectDesk={vi.fn()}
+            ariaLabel="Library Landmarks JA"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    expect(screen.getByTestId('room-bookshelves').textContent).toContain('司書カウンター');
+    expect(screen.getByTestId('room-door').textContent).toContain('出入口');
+    expect(screen.getByTestId('room-wall-corridor').textContent).toContain(
+      '廊下側壁（壁内配線）',
+    );
+    expect(screen.queryByTestId('room-wall-window')).toBeNull();
+    expect(screen.getByText('条件外')).toBeTruthy();
+  });
+
+  it('renders 2D Architectural Blueprint Level 2 cutaway & Level 3 plug-strip + inline 4-channel legend', () => {
+    const { container, rerender } = renderFallback({
+      mode: '2d',
+      level: 'building',
+      selectedBuildingCode: 'D9',
+      selectedFloorNumber: 1,
+    });
+
+    expect(container.querySelector('.pl-bp-cutaway-frame')).not.toBeNull();
+    expect(container.querySelector('.pl-spatial-floor-layer--counter')).not.toBeNull();
+    expect(screen.getByText('Quầy pin 100W')).toBeTruthy();
+    expect(screen.getByText(/Dây nối: 4\/5/)).toBeTruthy();
+
+    rerender(
+      <MotionShell>
+        <I18nProvider key="vi-bp-room" initialLanguage="vi">
+          <SpatialFallback2D3D
+            mode="2d"
+            level="room"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="D9"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={4}
+            onSelectFloor={vi.fn()}
+            buildingRooms={SAMPLE_ROOMS}
+            buildingCounters={SAMPLE_COUNTERS}
+            selectedRoom={makeRoomDetail({ layoutWidth: 6 })}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={101}
+            activeUserDeskId={103}
+            onSelectRoom={vi.fn()}
+            onSelectDesk={vi.fn()}
+            ariaLabel="Room Blueprint 2D"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    expect(container.querySelector('.pl-bp-shell')).not.toBeNull();
+    expect(container.querySelector('.pl-plug-strip')).not.toBeNull();
+    expect(container.querySelector('.pl-plug-sq.is-free')).not.toBeNull();
+    expect(container.querySelector('.pl-plug-sq.is-mine')).not.toBeNull();
+    expect(container.querySelector('.pl-plug-sq.is-fault')).not.toBeNull();
+    expect(container.querySelector('.pl-bp-legend')).not.toBeNull();
+    const deskGrid = container.querySelector('.pl-spatial-desk-grid') as HTMLElement;
+    expect(deskGrid.style.getPropertyValue('--pl-room-cols')).toBe('6');
+    expect(deskGrid.style.gridTemplateColumns).toBe('');
+  });
+
+  it('clamps free plug squares so ports=[] with freePorts===totalPorts and isUserActive=true renders exactly totalPorts squares', () => {
+    const { container } = renderFallback({
+      mode: '2d',
+      level: 'room',
+      activeUserDeskId: 201,
+      desks: [
+        {
+          id: 201,
+          deskCode: 'A1',
+          gridX: 1,
+          gridY: 1,
+          elevationLevel: 0,
+          zone: 'WALL_OUTLET',
+          hasOutlet: true,
+          status: 'AVAILABLE',
+          totalPorts: 4,
+          freePorts: 4,
+          outletTypes: ['TWO_PIN', 'USB_C'],
+          extensionCordRecommended: false,
+          activeHolderMasked: null,
+          lastVerifiedAt: null,
+          ports: [],
+        },
+      ],
+    });
+
+    const plugSquares = container.querySelectorAll('.pl-plug-strip .pl-plug-sq');
+    expect(plugSquares).toHaveLength(4);
+    expect(container.querySelectorAll('.pl-plug-strip .pl-plug-sq.is-mine')).toHaveLength(1);
+    expect(container.querySelectorAll('.pl-plug-strip .pl-plug-sq.is-free')).toHaveLength(3);
+    expect(container.querySelectorAll('.pl-plug-strip .pl-plug-sq.is-occupied')).toHaveLength(0);
+  });
+
+  it('M6 Finding #5: renders single concise port ratio in RoomBlueprint2D without duplicate ports text or repeated active badge', () => {
+    const { container } = renderFallback({
+      mode: '2d',
+      level: 'room',
+      selectedRoom: makeRoomDetail({ code: 'D9-401' }),
+      activeUserDeskId: 101,
+      desks: SAMPLE_DESKS,
+    });
+
+    expect(container.querySelectorAll('.pl-desk-ports')).toHaveLength(0);
+    const ratios = Array.from(container.querySelectorAll('.pl-bp-desk-ratio')).map(
+      (el) => el.textContent,
+    );
+    expect(ratios).toEqual(['2/2 trống', 'Không có ổ điện', '0/2 kín', 'Hỏng / Bảo trì']);
+    expect(screen.getAllByText('Vị trí của bạn')).toHaveLength(1);
+    expect(container.textContent).not.toContain('cổng trống ·');
+  });
+});
