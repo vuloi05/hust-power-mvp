@@ -239,6 +239,7 @@ flowchart TB
 - **Base Image**: `python:3.12.16-slim-bookworm` (`sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64`, PSF-2.0 License, non-root runtime user).
 - **Runtime Dependencies (Pinned PyPI Releases)**:
   - `fastapi==0.165.0` (`2026-11-18`, MIT)
+  - `opentelemetry-api==1.45.3` (Apache-2.0, transitive pin required for `fastapi==0.165.0` since `1.46.0` changed `_logs.get_logger` signature)
   - `uvicorn==0.55.0` (`2026-11-28`, BSD-3-Clause), `uvloop==0.23.0` (`2026-10-01`, MIT), `httptools==0.9.0` (`2026-10-09`, MIT)
   - `pydantic==2.14.4` (`2026-11-19`, MIT), `pydantic-settings==2.16.3` (`2026-11-13`, MIT)
   - `httpx==0.29.0` (`2026-11-26`, BSD-3-Clause)
