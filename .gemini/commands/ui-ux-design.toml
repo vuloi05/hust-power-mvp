@@ -1,0 +1,4 @@
+description = "Apply PowerLink 3D/Motion UI/UX standards, HUST campus grounding, 4-device responsive design, trilingual tokens, WCAG 2.2 AA, and 4-channel legends."
+prompt = """Read and follow @{.gemini/skills/ui-ux-design/SKILL.md} and @{.gemini/rules/06-ui-ux-and-design-system.md} before executing this task:
+
+{{args}}"""

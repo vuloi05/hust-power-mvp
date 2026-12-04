@@ -1,0 +1,37 @@
+{
+  "$schema": "https://raw.githubusercontent.com/google-gemini/gemini-cli/main/schemas/settings.schema.json",
+  "context": {
+    "fileName": [
+      "GEMINI.md",
+      "AGENTS.md"
+    ],
+    "fileFiltering": {
+      "respectGitIgnore": true
+    }
+  },
+  "security": {
+    "disableYoloMode": true,
+    "folderTrust": {
+      "enabled": true
+    }
+  },
+  "hooksConfig": {
+    "enabled": true
+  },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "powerlink-git-and-secrets-guard",
+            "type": "command",
+            "description": "Block state-changing git commands and secret file reads/edits (.env, *.pem, *.key) while allowing .env.example.",
+            "command": "python -c \"import sys,json,re; d=json.load(sys.stdin); ti=d.get('tool_input') or {}; tn=str(d.get('tool_name') or '').lower(); cmd=str(ti.get('command') or '').replace(chr(92),'/'); fp_keys={'file_path','path','target_file','absolute_path','paths','include_pattern','include','includes','glob','globs','directory','dir_path','files','file_paths','target_path','file','notebook_path','file_pattern'}; walk=lambda v,k='':[s for sk,sv in v.items() for s in walk(sv,sk)] if isinstance(v,dict) else ([s for i in v for s in walk(i,k)] if isinstance(v,(list,tuple)) else ([v.replace(chr(92),'/').strip().strip(chr(34)+chr(39))] if isinstance(v,str) and (k in fp_keys or (k=='pattern' and ('glob' in tn or 'find' in tn))) else [])); fps=walk(ti); g_exe=r'(?:^|[;&|(\\s\\x60{}]|(?i:/[ck]))(?:[\\x22\\x27](?:[^\\x22\\x27\\n]*?/)?(?i:git(?:\\.exe)?)[\\x22\\x27]|[\\x22\\x27]?/?(?:[^\\s\\x22\\x27/;&|(){}]+/)*(?i:git(?:\\.exe)?))'; g_flg=r'(?:\\s+(?:-(?:C|c)\\s+(?:[\\x22\\x27][^\\x22\\x27\\n]*[\\x22\\x27]|[^\\s\\x22\\x27;&|()])+|--(?:git-dir|work-tree|namespace|exec-path|config-env)\\s+(?:[\\x22\\x27][^\\x22\\x27\\n]*[\\x22\\x27]|[^\\s\\x22\\x27;&|()])+|-(?:[\\x22\\x27][^\\x22\\x27\\n]*[\\x22\\x27]|[^\\s\\x22\\x27;&|()])+))*\\s+'; ro_br=r'(?:-[arv]+|--(?:show-current|all|remotes|verbose)|--(?:list|contains|no-contains|merged|no-merged)(?:=[^\\s;&|)}\\n\\x60]+|\\s+(?:[\\x22\\x27][^\\x22\\x27\\n]*[\\x22\\x27]|(?!-)[^\\s;&|)}\\n\\x60\\x22\\x27]+))?)'; br_pat=r'branch\\b(?!(?:\\s+'+ro_br+r')*\\s*(?:$|[;&|)}\\n\\x60\\x22\\x27]))'; cfg_pat=r'config\\b(?!(?:\\s+(?:--(?:local|global|system|worktree|show-origin|show-scope|null|z|includes|no-includes)))*\\s+(?:(?:--list|-l)(?=\\s*(?:$|[;&|)}\\n\\x60\\x22\\x27]))|(?:--get|--get-all|--get-regexp)\\s+[^\\s;&|)}\\n\\x60]+\\s*(?:$|[;&|)}\\n\\x60\\x22\\x27])))'; rem_pat=r'remote\\b(?!\\s*(?:$|[;&|)}\\n\\x60\\x22\\x27]|\\s+(?:(?:-v|--verbose)(?=\\s*(?:$|[;&|)}\\n\\x60\\x22\\x27]))|(?:show|get-url)\\b)))'; g_sub=r'(?:(?:add|commit|push|stage|amend|rebase|reset|stash|tag|merge|switch|checkout|restore|cherry-pick|am|apply|clean|worktree|rm|mv|pull|revert|init|update-ref|submodule|notes|bisect)\\b|'+br_pat+r'|'+cfg_pat+r'|'+rem_pat+r')'; bad_git=bool(re.search(g_exe+g_flg+g_sub, cmd)) or bool(re.search(g_exe+r'(?:\\s+[^\\s;&|()]+)*\\s+-c\\s*[\\x22\\x27]?alias\\.', cmd)); bad_fp=any(re.search(r'(?:^|[/{,])(?:\\*?\\.env(?!\\.example(?:$|[},]))[^/},]*|[^/},]+\\.(?:pem|key))(?:$|[},])', f, re.I) for f in fps); is_ci=bool(re.match(r'^\\s*(?:[\\x22\\x27](?:[^\\x22\\x27\\n]*?/)?(?i:git(?:\\.exe)?)[\\x22\\x27]|/?(?:[^\\s\\x22\\x27/;&|()]+/)*(?i:git(?:\\.exe)?))(?:\\s+-C\\s*(?:[\\x22\\x27][^\\x22\\x27\\n]*[\\x22\\x27]|[^\\s\\x22\\x27;&|()]+))*\\s+check-ignore\\b', cmd)) and not re.search(r'[;&|<>\\n\\x60]|[$]\\(', cmd); bad_cmd=(not is_ci) and bool(re.search(r'(?:^|[\\s=\\x22\\x27/:(<;,&|{\\x60,])(?:\\.env(?!\\.example(?:$|[\\s\\x22\\x27;&|)><\\x60},]))[^\\s\\x22\\x27;&|)><\\x60},]*|[^\\s\\x22\\x27/:(<;,&|>{\\x60,]+?\\.(?:pem|key))(?:$|[\\s\\x22\\x27;&|)><\\x60},])', cmd, re.I)); blocked=bad_git or bad_fp or bad_cmd; sys.stderr.write('Blocked by PowerLink guardrail: state-changing git and secret file access are prohibited.\\n') if blocked else None; sys.exit(2 if blocked else 0)\"",
+            "timeout": 5000
+          }
+        ]
+      }
+    ]
+  }
+}

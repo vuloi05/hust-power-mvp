@@ -1,0 +1,82 @@
+# ==============================================================================
+# AI coding agent configuration
+# Track only rules, skills, commands and project-level settings.
+# ==============================================================================
+.claude/*
+!.claude/rules/
+!.claude/skills/
+!.claude/settings.json
+.claude/*.local.*
+.claude/**/*.local.*
+
+.gemini/*
+!.gemini/rules/
+!.gemini/skills/
+!.gemini/commands/
+!.gemini/settings.json
+.gemini/*.local.*
+.gemini/**/*.local.*
+
+# Team Lead prompt files - local only
+.agents/
+
+
+# ==============================================================================
+# Environment & secrets
+# ==============================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/Server/
+
+# ==============================================================================
+# Java / Maven (backend)
+# ==============================================================================
+target/
+backend/target/
+*.jar
+*.war
+*.class
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# ==============================================================================
+# Node / Vite / TypeScript (frontend)
+# ==============================================================================
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+.vite/
+frontend/.vite/
+*.tsbuildinfo
+
+# ==============================================================================
+# Python (ai-service)
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+
+# ==============================================================================
+# IDEs, logs & temporary artifacts
+# ==============================================================================
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+tmp/
+screenshots/
+backups/
+*.dump
+*.dump.sha256
