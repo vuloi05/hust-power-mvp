@@ -49,7 +49,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Creating PostgreSQL backup in ${OUT_FILE}..."
-PGPASSWORD="${DB_PASSWORD}" docker compose -p hust-power -f "${COMPOSE_FILE}" exec -T -e PGPASSWORD db pg_dump -w -U "${DB_USER}" -d "${DB_NAME}" -Fc --no-owner --no-privileges > "${TMP_FILE}"
+PGPASSWORD="${DB_PASSWORD}" docker compose -p hust-power -f "${COMPOSE_FILE}" exec -T -e PGPASSWORD db pg_dump -w -U "${DB_USER}" -d "${DB_NAME}" -Fc --no-owner --no-privileges </dev/null > "${TMP_FILE}"
 
 if [[ ! -s "${TMP_FILE}" ]]; then
   echo "Error: backup file is empty: ${OUT_FILE}" >&2

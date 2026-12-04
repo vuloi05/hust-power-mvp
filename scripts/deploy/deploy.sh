@@ -1,43 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"
-cd "${DEPLOY_DIR}"
-
-TARGET_SHA=""
-SIMULATE_FAILURE=false
-
 usage() {
   cat <<'EOF'
 Usage: deploy.sh [--sha <40-hex-sha>] [--simulate-failure]
 EOF
 }
-
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --sha)
-      if [[ $# -lt 2 || -z "$2" ]]; then
-        echo "Error: --sha requires a 40-character hexadecimal commit SHA." >&2
-        exit 2
-      fi
-      TARGET_SHA="$2"
-      shift 2
-      ;;
-    --simulate-failure)
-      SIMULATE_FAILURE=true
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "Error: unknown argument: $1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-done
 
 log() {
   printf '[deploy] %s\n' "$*"
@@ -55,109 +23,6 @@ read_env_var() {
   fi
   printf '%s' "${raw}"
 }
-
-LOCK_FILE="${LOCK_FILE:-/var/lock/hust-power-deploy.lock}"
-mkdir -p "$(dirname "${LOCK_FILE}")"
-exec 9>"${LOCK_FILE}"
-flock -w 60 9 || {
-  echo "Error: failed to acquire deploy lock (${LOCK_FILE}) within 60s." >&2
-  exit 1
-}
-
-if [[ ! -f ".env" || ! -f "compose.yaml" || ! -f "compose.prod.yaml" ]]; then
-  echo "Error: missing required .env, compose.yaml, or compose.prod.yaml in ${DEPLOY_DIR}." >&2
-  exit 1
-fi
-
-POSTGRES_PASSWORD_VAL="$(read_env_var "POSTGRES_PASSWORD" ".env")"
-AUTH_SECRET_VAL="$(read_env_var "HUST_POWER_AUTH_SECRET" ".env")"
-ADMIN_PASSWORD_VAL="$(read_env_var "HUST_POWER_ADMIN_PASSWORD" ".env")"
-ENV_DOMAIN_VAL="$(read_env_var "HUST_POWER_DOMAIN" ".env")"
-ENV_CERT_DIR_VAL="$(read_env_var "HUST_POWER_TLS_CERT_DIR" ".env")"
-ENV_ACME_WEBROOT_VAL="$(read_env_var "HUST_POWER_ACME_WEBROOT" ".env")"
-
-if [[ -z "${POSTGRES_PASSWORD_VAL}" ]]; then
-  echo "Error: POSTGRES_PASSWORD must be non-empty in .env." >&2
-  exit 1
-fi
-if [[ "${#AUTH_SECRET_VAL}" -lt 32 ]]; then
-  echo "Error: HUST_POWER_AUTH_SECRET must be at least 32 characters in .env." >&2
-  exit 1
-fi
-if [[ -z "${ADMIN_PASSWORD_VAL}" ]]; then
-  echo "Error: HUST_POWER_ADMIN_PASSWORD must be non-empty in .env." >&2
-  exit 1
-fi
-if [[ -z "${HUST_POWER_DOMAIN:-${ENV_DOMAIN_VAL}}" ]]; then
-  echo "Error: HUST_POWER_DOMAIN must be non-empty in .env or environment." >&2
-  exit 1
-fi
-
-DOMAIN="${HUST_POWER_DOMAIN:-${ENV_DOMAIN_VAL:-hustpower.id.vn}}"
-export HUST_POWER_TLS_CERT_DIR="${HUST_POWER_TLS_CERT_DIR:-${ENV_CERT_DIR_VAL:-/etc/hust-power/certs}}"
-export HUST_POWER_ACME_WEBROOT="${HUST_POWER_ACME_WEBROOT:-${ENV_ACME_WEBROOT_VAL:-/var/www/certbot}}"
-
-if [[ ! -s "${HUST_POWER_TLS_CERT_DIR}/fullchain.pem" || ! -e "${HUST_POWER_TLS_CERT_DIR}/privkey.pem" ]]; then
-  echo "Error: TLS certificate files missing in ${HUST_POWER_TLS_CERT_DIR}." >&2
-  exit 1
-fi
-
-log "Fetching origin/main..."
-git fetch --prune origin +refs/heads/main:refs/remotes/origin/main
-
-if [[ -z "${TARGET_SHA}" ]]; then
-  TARGET_SHA="$(git rev-parse origin/main)"
-fi
-
-if [[ ! "${TARGET_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "Error: invalid target SHA '${TARGET_SHA}' (expected 40 lowercase hex chars)." >&2
-  exit 1
-fi
-
-if ! git merge-base --is-ancestor "${TARGET_SHA}" origin/main; then
-  echo "Error: target SHA '${TARGET_SHA}' is not reachable from origin/main; refusing non-main deploy." >&2
-  exit 1
-fi
-
-COMPOSE_CMD=(docker compose -p hust-power -f compose.yaml -f compose.prod.yaml)
-BUILT_SERVICES=(backend frontend ai-service)
-ALL_SERVICES=(db backend ai-service frontend tls-proxy)
-
-PREV_SHA="$(git rev-parse HEAD)"
-log "Previous SHA: ${PREV_SHA}"
-log "Target SHA:   ${TARGET_SHA}"
-
-declare -A HAS_ROLLBACK
-for svc in "${BUILT_SERVICES[@]}"; do
-  cid="$("${COMPOSE_CMD[@]}" ps -q "${svc}" 2>/dev/null || true)"
-  img_id=""
-  if [[ -n "${cid}" ]]; then
-    img_id="$(docker inspect -f '{{.Image}}' "${cid}" 2>/dev/null || true)"
-  fi
-  if [[ -z "${img_id}" ]]; then
-    img_id="$(docker image inspect -f '{{.Id}}' "hust-power-${svc}:latest" 2>/dev/null || true)"
-  fi
-  if [[ -n "${img_id}" ]] && docker image inspect "${img_id}" >/dev/null 2>&1; then
-    docker tag "${img_id}" "hust-power-${svc}:rollback"
-    HAS_ROLLBACK["${svc}"]=true
-    log "Tagged ${svc} rollback image (${img_id:0:19})."
-  else
-    HAS_ROLLBACK["${svc}"]=false
-    log "No existing image found for ${svc}; initial deploy mode for this service."
-  fi
-done
-
-db_cid="$("${COMPOSE_CMD[@]}" ps -q db 2>/dev/null || true)"
-db_running="false"
-if [[ -n "${db_cid}" ]]; then
-  db_running="$(docker inspect -f '{{.State.Running}}' "${db_cid}" 2>/dev/null || printf 'false')"
-fi
-if [[ "${db_running}" == "true" ]]; then
-  log "Running pre-deploy PostgreSQL backup..."
-  ./scripts/backup-db.sh
-else
-  log "Database container not running yet; skipping pre-deploy backup."
-fi
 
 verify_stack_health() {
   local svc cid status
@@ -246,7 +111,7 @@ prune_superseded_images() {
   docker image prune -f >/dev/null
 
   local running_ids=""
-  local cid img repo tag id
+  local cid img repo tag id svc
   for svc in "${ALL_SERVICES[@]}"; do
     cid="$("${COMPOSE_CMD[@]}" ps -q "${svc}" 2>/dev/null || true)"
     if [[ -n "${cid}" ]]; then
@@ -309,19 +174,165 @@ rollback_deployment() {
   log "Rollback to ${PREV_SHA} completed and verified healthy."
 }
 
-set +e
-(
-  set -euo pipefail
-  deploy_and_verify
-)
-deploy_rc=$?
-set -e
+main() {
+  # Detach stdin so child commands (docker compose exec, git, etc.) cannot consume streamed script bytes.
+  exec </dev/null
 
-if [[ "${deploy_rc}" -eq 0 ]]; then
-  prune_superseded_images
-  log "Deployment of ${TARGET_SHA} succeeded."
-  exit 0
-fi
+  DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"
+  cd "${DEPLOY_DIR}"
 
-rollback_deployment
-exit 1
+  TARGET_SHA=""
+  SIMULATE_FAILURE=false
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --sha)
+        if [[ $# -lt 2 || -z "$2" ]]; then
+          echo "Error: --sha requires a 40-character hexadecimal commit SHA." >&2
+          exit 2
+        fi
+        TARGET_SHA="$2"
+        shift 2
+        ;;
+      --simulate-failure)
+        SIMULATE_FAILURE=true
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        echo "Error: unknown argument: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  LOCK_FILE="${LOCK_FILE:-/var/lock/hust-power-deploy.lock}"
+  mkdir -p "$(dirname "${LOCK_FILE}")"
+  exec 9>"${LOCK_FILE}"
+  flock -w 60 9 || {
+    echo "Error: failed to acquire deploy lock (${LOCK_FILE}) within 60s." >&2
+    exit 1
+  }
+
+  if [[ ! -f ".env" || ! -f "compose.yaml" || ! -f "compose.prod.yaml" ]]; then
+    echo "Error: missing required .env, compose.yaml, or compose.prod.yaml in ${DEPLOY_DIR}." >&2
+    exit 1
+  fi
+
+  local postgres_password_val auth_secret_val admin_password_val env_domain_val env_cert_dir_val env_acme_webroot_val
+  postgres_password_val="$(read_env_var "POSTGRES_PASSWORD" ".env")"
+  auth_secret_val="$(read_env_var "HUST_POWER_AUTH_SECRET" ".env")"
+  admin_password_val="$(read_env_var "HUST_POWER_ADMIN_PASSWORD" ".env")"
+  env_domain_val="$(read_env_var "HUST_POWER_DOMAIN" ".env")"
+  env_cert_dir_val="$(read_env_var "HUST_POWER_TLS_CERT_DIR" ".env")"
+  env_acme_webroot_val="$(read_env_var "HUST_POWER_ACME_WEBROOT" ".env")"
+
+  if [[ -z "${postgres_password_val}" ]]; then
+    echo "Error: POSTGRES_PASSWORD must be non-empty in .env." >&2
+    exit 1
+  fi
+  if [[ "${#auth_secret_val}" -lt 32 ]]; then
+    echo "Error: HUST_POWER_AUTH_SECRET must be at least 32 characters in .env." >&2
+    exit 1
+  fi
+  if [[ -z "${admin_password_val}" ]]; then
+    echo "Error: HUST_POWER_ADMIN_PASSWORD must be non-empty in .env." >&2
+    exit 1
+  fi
+  if [[ -z "${HUST_POWER_DOMAIN:-${env_domain_val}}" ]]; then
+    echo "Error: HUST_POWER_DOMAIN must be non-empty in .env or environment." >&2
+    exit 1
+  fi
+
+  DOMAIN="${HUST_POWER_DOMAIN:-${env_domain_val:-hustpower.id.vn}}"
+  export HUST_POWER_TLS_CERT_DIR="${HUST_POWER_TLS_CERT_DIR:-${env_cert_dir_val:-/etc/hust-power/certs}}"
+  export HUST_POWER_ACME_WEBROOT="${HUST_POWER_ACME_WEBROOT:-${env_acme_webroot_val:-/var/www/certbot}}"
+
+  if [[ ! -s "${HUST_POWER_TLS_CERT_DIR}/fullchain.pem" || ! -e "${HUST_POWER_TLS_CERT_DIR}/privkey.pem" ]]; then
+    echo "Error: TLS certificate files missing in ${HUST_POWER_TLS_CERT_DIR}." >&2
+    exit 1
+  fi
+
+  log "Fetching origin/main..."
+  git fetch --prune origin +refs/heads/main:refs/remotes/origin/main
+
+  if [[ -z "${TARGET_SHA}" ]]; then
+    TARGET_SHA="$(git rev-parse origin/main)"
+  fi
+
+  if [[ ! "${TARGET_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Error: invalid target SHA '${TARGET_SHA}' (expected 40 lowercase hex chars)." >&2
+    exit 1
+  fi
+
+  if ! git merge-base --is-ancestor "${TARGET_SHA}" origin/main; then
+    echo "Error: target SHA '${TARGET_SHA}' is not reachable from origin/main; refusing non-main deploy." >&2
+    exit 1
+  fi
+
+  COMPOSE_CMD=(docker compose -p hust-power -f compose.yaml -f compose.prod.yaml)
+  BUILT_SERVICES=(backend frontend ai-service)
+  ALL_SERVICES=(db backend ai-service frontend tls-proxy)
+
+  PREV_SHA="$(git rev-parse HEAD)"
+  log "Previous SHA: ${PREV_SHA}"
+  log "Target SHA:   ${TARGET_SHA}"
+
+  declare -A HAS_ROLLBACK
+  local svc cid img_id
+  for svc in "${BUILT_SERVICES[@]}"; do
+    cid="$("${COMPOSE_CMD[@]}" ps -q "${svc}" 2>/dev/null || true)"
+    img_id=""
+    if [[ -n "${cid}" ]]; then
+      img_id="$(docker inspect -f '{{.Image}}' "${cid}" 2>/dev/null || true)"
+    fi
+    if [[ -z "${img_id}" ]]; then
+      img_id="$(docker image inspect -f '{{.Id}}' "hust-power-${svc}:latest" 2>/dev/null || true)"
+    fi
+    if [[ -n "${img_id}" ]] && docker image inspect "${img_id}" >/dev/null 2>&1; then
+      docker tag "${img_id}" "hust-power-${svc}:rollback"
+      HAS_ROLLBACK["${svc}"]=true
+      log "Tagged ${svc} rollback image (${img_id:0:19})."
+    else
+      HAS_ROLLBACK["${svc}"]=false
+      log "No existing image found for ${svc}; initial deploy mode for this service."
+    fi
+  done
+
+  local db_cid db_running
+  db_cid="$("${COMPOSE_CMD[@]}" ps -q db 2>/dev/null || true)"
+  db_running="false"
+  if [[ -n "${db_cid}" ]]; then
+    db_running="$(docker inspect -f '{{.State.Running}}' "${db_cid}" 2>/dev/null || printf 'false')"
+  fi
+  if [[ "${db_running}" == "true" ]]; then
+    log "Running pre-deploy PostgreSQL backup..."
+    ./scripts/backup-db.sh </dev/null
+  else
+    log "Database container not running yet; skipping pre-deploy backup."
+  fi
+
+  local deploy_rc
+  set +e
+  (
+    set -euo pipefail
+    deploy_and_verify
+  )
+  deploy_rc=$?
+  set -e
+
+  if [[ "${deploy_rc}" -eq 0 ]]; then
+    prune_superseded_images
+    log "Deployment of ${TARGET_SHA} succeeded."
+    exit 0
+  fi
+
+  rollback_deployment
+  exit 1
+}
+
+main "$@"
