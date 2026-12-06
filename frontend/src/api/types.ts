@@ -43,6 +43,8 @@ export type ReportableDeskStatus = 'AVAILABLE' | 'IN_USE' | 'MAINTENANCE';
 export type DeskSessionStatus = 'ACTIVE' | 'LEFT' | 'AUTO_RESET';
 export type HoldStatus = 'HELD' | 'CONVERTED' | 'CANCELLED' | 'EXPIRED';
 export type LoanStatus = 'ACTIVE' | 'RETURNED' | 'OVERDUE';
+export type BatteryUnitStatus = 'AVAILABLE' | 'LOANED' | 'CHARGING' | 'MAINTENANCE' | 'DAMAGED';
+export type ReturnedUnitStatus = 'CHARGING' | 'AVAILABLE' | 'DAMAGED';
 
 export interface HealthResponse {
   readonly status: 'UP' | 'DOWN';
@@ -53,12 +55,6 @@ export interface HealthResponse {
     readonly version: string | null;
   };
   readonly timestamp: string;
-}
-
-export interface StudentSessionResponse {
-  readonly token: string;
-  readonly studentCode: string;
-  readonly expiresAt: string;
 }
 
 export interface StaffLoginResponse {
@@ -83,6 +79,9 @@ export interface ClassShiftItem {
 export interface CurrentShiftsResponse {
   readonly currentShift: ClassShiftItem;
   readonly allShifts: readonly ClassShiftItem[];
+  readonly checkInOpen?: boolean;
+  readonly activeCheckInShiftCode?: ShiftCode | null;
+  readonly nextBoundaryAt?: string | null;
 }
 
 export interface RawBuildingSummary {
@@ -390,6 +389,51 @@ export type LoginResponse = AuthResponse;
 
 export interface MeResponse {
   readonly user: AuthUser;
+}
+
+export interface StaffHoldView {
+  readonly holdId: number;
+  readonly counterId: number;
+  readonly counterCode: string;
+  readonly studentCode: string;
+  readonly pickupCode: string;
+  readonly qrPayload: string;
+  readonly needExtensionCord: boolean;
+  readonly laptopBatteryPercent: number | null;
+  readonly status: HoldStatus;
+  readonly heldAt: string;
+  readonly expiresAt: string;
+}
+
+export interface StaffLoanLookupView {
+  readonly loanId: number;
+  readonly studentCode: string;
+  readonly counterId: number;
+  readonly counterCode: string;
+  readonly batterySerial: string;
+  readonly status: LoanStatus;
+  readonly checkedOutAt: string;
+  readonly dueAt: string;
+  readonly hasExtensionCord: boolean;
+}
+
+export interface BatteryUnitDto {
+  readonly id: number;
+  readonly serialCode: string;
+  readonly chargePercent: number;
+  readonly status: BatteryUnitStatus;
+}
+
+export interface StaffLendingSettingsView {
+  readonly allowWalkInUnregisteredCheckout: boolean;
+  readonly maxRestockDelta: number;
+}
+
+export interface AdminLendingSettingsView {
+  readonly allowWalkInUnregisteredCheckout: boolean;
+  readonly maxRestockDelta: number;
+  readonly updatedBy: string | null;
+  readonly updatedAt: string | null;
 }
 
 export interface AdminOverviewResponse {

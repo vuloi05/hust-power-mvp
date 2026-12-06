@@ -18,6 +18,7 @@ import {
   confirmAiAction,
   getAiHistory,
   isAbortError,
+  resolveAiRequestError,
   streamAiChat,
 } from '../../api';
 import { ApiError } from '../../api/problemDetail';
@@ -27,12 +28,11 @@ import type {
   AiLink,
   AiPendingAction,
   AiRole,
-  AiUsageMetadata,
 } from '../../api/types';
 import { hasActiveBrandSplash } from '../../components/BrandSplash';
 import { Icon } from '../../components/Icon';
 import { focusModalInitialElement } from '../../components/Layout';
-import { formatLocaleTimestamp, translateProblemError, useI18n } from '../../i18n';
+import { formatLocaleTimestamp, useI18n } from '../../i18n';
 import { Link } from '../../router';
 import { useAuth } from '../auth';
 import type { WorkspaceController } from '../workspace';
@@ -48,7 +48,6 @@ export interface AiChatMessageItem {
   readonly toolsUsed?: readonly string[];
   readonly pendingAction?: AiPendingAction | null;
   readonly links?: readonly AiLink[];
-  readonly usage?: AiUsageMetadata | null;
   readonly isStreaming?: boolean;
 }
 
@@ -223,6 +222,7 @@ function AiAssistantDrawerInner({
     readonly message: string;
     readonly showSignIn: boolean;
   } | null>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [confirmingActionIds, setConfirmingActionIds] = useState<readonly string[]>([]);
 
   const isHistoryOpenRef = useRef<boolean>(isHistoryOpen);
@@ -267,18 +267,6 @@ function AiAssistantDrawerInner({
               toolsUsed: item.toolsUsed ?? [],
               pendingAction: item.pendingAction ?? null,
               links: item.links ?? [],
-              usage:
-                item.provider && item.model
-                  ? {
-                      provider: item.provider,
-                      model: item.model,
-                      promptTokens: item.promptTokens ?? 0,
-                      completionTokens: item.completionTokens ?? 0,
-                      totalTokens:
-                        (item.promptTokens ?? 0) + (item.completionTokens ?? 0),
-                      latencyMs: item.latencyMs ?? 0,
-                    }
-                  : null,
             })),
           );
         }
@@ -286,12 +274,19 @@ function AiAssistantDrawerInner({
         if (controller.signal.aborted || isAbortError(error)) {
           return;
         }
-        if (error instanceof ApiError && error.status === 401) {
+        const resolution = await resolveAiRequestError({
+          error,
+          apiClient: workspace.apiClient,
+          t,
+          signal: controller.signal,
+          onUnauthorized: auth.notifyUnauthorized,
+        });
+        if (controller.signal.aborted) {
           return;
         }
         setErrorBanner({
-          message: translateProblemError(t, error),
-          showSignIn: false,
+          message: resolution.message,
+          showSignIn: resolution.kind === 'unauthorized',
         });
       } finally {
         if (!controller.signal.aborted) {
@@ -299,7 +294,7 @@ function AiAssistantDrawerInner({
         }
       }
     },
-    [isAuthenticated, t, workspace.apiClient],
+    [auth, isAuthenticated, t, workspace.apiClient],
   );
 
   // Lazy-load history only when the user actually opens the drawer.
@@ -350,7 +345,7 @@ function AiAssistantDrawerInner({
         behavior: reducedMotion ? 'auto' : 'smooth',
       });
     }
-  }, [isOpen, messages.length, lastMessageContent, liveStatusLabel, reducedMotion]);
+  }, [isOpen, messages.length, lastMessageContent, liveStatusLabel, errorBanner, reducedMotion]);
 
   // Initial focus, Escape + outside pointerdown dismissal, and focus restoration.
   useLayoutEffect(() => {
@@ -457,6 +452,7 @@ function AiAssistantDrawerInner({
     setConversationId(null);
     setMessages([]);
     setErrorBanner(null);
+    setLastFailedPrompt(null);
     inputRef.current?.focus();
   };
 
@@ -470,7 +466,7 @@ function AiAssistantDrawerInner({
   };
 
   const submitPrompt = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, options?: { readonly skipAppendUser?: boolean }) => {
       const trimmed = rawText.trim();
       if (!trimmed || isSendingRef.current) {
         return;
@@ -480,6 +476,7 @@ function AiAssistantDrawerInner({
       setIsSending(true);
       setIsHistoryOpen(false);
       setErrorBanner(null);
+      setLastFailedPrompt(null);
       setLiveStatusLabel(t.ai.streamingLabel);
 
       const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -487,17 +484,21 @@ function AiAssistantDrawerInner({
 
       setMessages((prev) => [
         ...prev,
-        { id: userMsgId, role: 'user', content: trimmed },
+        ...(options?.skipAppendUser
+          ? []
+          : [{ id: userMsgId, role: 'user' as const, content: trimmed }]),
         {
           id: assistantMsgId,
-          role: 'assistant',
+          role: 'assistant' as const,
           content: '',
           toolsUsed: [],
           links: [],
           isStreaming: true,
         },
       ]);
-      setDraft('');
+      if (!options?.skipAppendUser) {
+        setDraft('');
+      }
 
       streamAbortRef.current?.abort();
       const controller = new AbortController();
@@ -519,11 +520,6 @@ function AiAssistantDrawerInner({
           getLanguage: () => language,
           getAuthToken: workspace.getAiAuthToken,
           refreshAuth: workspace.refreshAiAuthToken,
-          onUnauthorized: () => {
-            if (auth.isProvided) {
-              auth.notifyUnauthorized();
-            }
-          },
           signal: controller.signal,
           onMeta: (meta) => {
             if (meta.conversationId) {
@@ -569,7 +565,6 @@ function AiAssistantDrawerInner({
                       pendingAction: resolvedAction,
                       stateChanged: done.stateChanged,
                       links: done.links,
-                      usage: done.usage,
                       isStreaming: false,
                     }
                   : msg,
@@ -586,10 +581,21 @@ function AiAssistantDrawerInner({
             status: 502,
             code: 'UNEXPECTED_RESPONSE',
           });
+          const resolution = await resolveAiRequestError({
+            error: unexpectedErr,
+            apiClient: workspace.apiClient,
+            t,
+            signal: controller.signal,
+            onUnauthorized: auth.notifyUnauthorized,
+          });
+          if (controller.signal.aborted) {
+            return;
+          }
           setErrorBanner({
-            message: translateProblemError(t, unexpectedErr),
+            message: resolution.message,
             showSignIn: false,
           });
+          setLastFailedPrompt(trimmed);
           if (streamedText.trim().length > 0) {
             setMessages((prev) =>
               prev.map((msg) =>
@@ -622,13 +628,24 @@ function AiAssistantDrawerInner({
           );
           return;
         }
-        const isAuthExpired =
-          error instanceof ApiError &&
-          (error.code === 'FORBIDDEN_GUEST_CHAT' || error.status === 401);
-        setErrorBanner({
-          message: translateProblemError(t, error),
-          showSignIn: isAuthExpired,
+        const resolution = await resolveAiRequestError({
+          error,
+          apiClient: workspace.apiClient,
+          t,
+          signal: controller.signal,
+          onUnauthorized: auth.notifyUnauthorized,
         });
+        if (controller.signal.aborted) {
+          return;
+        }
+        const showSignIn =
+          resolution.kind === 'unauthorized' ||
+          (error instanceof ApiError && error.code === 'FORBIDDEN_GUEST_CHAT');
+        setErrorBanner({
+          message: resolution.message,
+          showSignIn,
+        });
+        setLastFailedPrompt(showSignIn ? null : trimmed);
         setMessages((prev) =>
           prev.filter(
             (msg) => msg.id !== assistantMsgId || msg.content.trim().length > 0,
@@ -721,16 +738,24 @@ function AiAssistantDrawerInner({
               : msg,
           ),
         );
+        const resolution = await resolveAiRequestError({
+          error,
+          apiClient: workspace.apiClient,
+          t,
+          onUnauthorized: auth.notifyUnauthorized,
+        });
         setErrorBanner({
-          message: translateProblemError(t, error),
-          showSignIn: error instanceof ApiError && error.status === 401,
+          message: resolution.message,
+          showSignIn:
+            resolution.kind === 'unauthorized' ||
+            (error instanceof ApiError && error.code === 'FORBIDDEN_GUEST_CHAT'),
         });
       } finally {
         confirmingActionsRef.current.delete(action.actionId);
         setConfirmingActionIds((prev) => prev.filter((id) => id !== action.actionId));
       }
     },
-    [conversationId, t, workspace],
+    [auth, conversationId, t, workspace],
   );
 
   const handleCancelAction = useCallback((actionId: string) => {
@@ -881,24 +906,6 @@ function AiAssistantDrawerInner({
               </p>
             )}
 
-            {errorBanner && (
-              <div className="pl-ws-action-banner is-error" role="alert">
-                <div className="pl-ws-action-banner-copy">
-                  <Icon name="pl-alert" size={16} />
-                  <span>{errorBanner.message}</span>
-                </div>
-                {errorBanner.showSignIn && (
-                  <Link
-                    to="/login"
-                    className="pl-btn pl-btn-primary pl-ws-compact-btn"
-                    onClick={handleCloseDrawer}
-                  >
-                    {t.ai.signInCta}
-                  </Link>
-                )}
-              </div>
-            )}
-
             {messages.length === 0 && !isLoadingHistory && (
               <div className="pl-ai-empty-state">
                 <div className="pl-ai-welcome-row">
@@ -1001,17 +1008,6 @@ function AiAssistantDrawerInner({
                       ))}
                     </div>
                   )}
-
-                  {msg.usage && (
-                    <span className="pl-ws-meta-line pl-mono pl-tabular">
-                      {t.ai.usageSummary(
-                        msg.usage.provider,
-                        msg.usage.model,
-                        msg.usage.totalTokens,
-                        msg.usage.latencyMs,
-                      )}
-                    </span>
-                  )}
                 </article>
               );
             })}
@@ -1020,6 +1016,36 @@ function AiAssistantDrawerInner({
               <div className="pl-ai-status-pill" role="status">
                 <Icon name="pl-spark" size={16} />
                 <span>{liveStatusLabel}</span>
+              </div>
+            )}
+
+            {errorBanner && (
+              <div className="pl-ws-action-banner is-error" role="alert">
+                <div className="pl-ws-action-banner-copy">
+                  <Icon name="pl-alert" size={16} />
+                  <span>{errorBanner.message}</span>
+                </div>
+                <div className="pl-ai-error-actions">
+                  {lastFailedPrompt && (
+                    <button
+                      type="button"
+                      className="pl-btn pl-ws-compact-btn"
+                      disabled={isSending}
+                      onClick={() => void submitPrompt(lastFailedPrompt, { skipAppendUser: true })}
+                    >
+                      {t.common.retry}
+                    </button>
+                  )}
+                  {errorBanner.showSignIn && (
+                    <Link
+                      to="/login"
+                      className="pl-btn pl-btn-primary pl-ws-compact-btn"
+                      onClick={handleCloseDrawer}
+                    >
+                      {t.ai.signInCta}
+                    </Link>
+                  )}
+                </div>
               </div>
             )}
 

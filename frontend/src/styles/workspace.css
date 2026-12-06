@@ -1188,6 +1188,7 @@
     width: min(400px, 92vw);
     z-index: 45;
     overflow-y: auto;
+    padding-bottom: 92px;
     border-radius: 0;
     box-shadow: var(--pl-shadow-md);
   }
@@ -1833,6 +1834,39 @@
   gap: var(--pl-space-2);
 }
 
+.pl-ws-staff-loans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--pl-space-2);
+}
+
+.pl-ws-staff-loan-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-3);
+  border-radius: var(--pl-radius-md);
+  border: 1px solid var(--pl-border-subtle);
+  background-color: var(--pl-bg-muted);
+}
+
+.pl-ws-staff-loan-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.pl-ws-staff-loan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pl-space-1);
+}
+
 .pl-ws-staff-scan-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2285,7 +2319,7 @@
   .pl-ws-outlet-grid.has-desk-selected .pl-ws-inspector-card {
     position: sticky;
     top: calc(var(--pl-header-height, 56px) + var(--pl-space-3));
-    max-height: calc(100dvh - var(--pl-header-height, 56px) - var(--pl-space-6));
+    max-height: calc(100dvh - var(--pl-header-height, 56px) - var(--pl-space-6) - 92px);
     overflow-y: auto;
     border-radius: var(--pl-radius-lg);
   }
@@ -2418,6 +2452,19 @@
 }
 
 @media (min-width: 1024px) {
+  .pl-ws-report-form {
+    padding-inline-end: 0;
+  }
+
+  /* Keep desktop DeskInspectorDrawer action buttons clear of the bottom-right AI robot corridor at any scroll position. */
+  .pl-ws-report-form button[type="submit"],
+  .pl-ws-report-toggle,
+  .pl-ws-action-box .pl-ws-full-btn {
+    width: auto;
+    max-width: calc(100% - 88px);
+    align-self: flex-start;
+  }
+
   .pl-ws-pinned-bar {
     flex-direction: row;
     align-items: center;
@@ -2553,6 +2600,15 @@
 
 /* External Desktop (>= 1440px up to 1920px+): 3-pane command workspace + persistent legend */
 @media (min-width: 1440px) {
+  /* Keep desktop inspector drawer bounded above the bottom-right AI trigger across scroll positions. */
+  .pl-ws-outlet-grid.has-desk-selected .pl-ws-inspector-card {
+    position: sticky;
+    top: calc(var(--pl-header-height, 56px) + var(--pl-space-3));
+    max-height: calc(100dvh - var(--pl-header-height, 56px) - var(--pl-space-6) - 96px);
+    overflow-y: auto;
+    margin-bottom: 92px;
+  }
+
   .pl-ws-header-inner {
     flex-wrap: nowrap;
     min-height: 52px;

@@ -35,6 +35,22 @@ body[data-pl-guide-modal-state='closed'] .pl-ws-modal-backdrop[aria-labelledby='
   }
 }
 
+@media (max-width: 1023px) {
+  /* Hide the fixed trigger while mobile/tablet fixed inspector sheet is open to prevent control overlap. */
+  .pl-app-route-frame:has(.pl-ws-outlet-grid.has-desk-selected) .pl-ai-robot-trigger {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+.pl-ai-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pl-space-2);
+  flex-shrink: 0;
+}
+
 @media (max-width: 767px) and (prefers-reduced-motion: reduce) {
   .pl-app-route-frame:has(.pl-ws-pinned-bar.is-expanded-mobile) .pl-ai-robot-trigger {
     transform: none;

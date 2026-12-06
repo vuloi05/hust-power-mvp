@@ -484,4 +484,188 @@ describe('AdminAiPage (/admin/ai)', () => {
     expect(configFetchCount).toBe(1);
     expect(tempInput.value).toBe('0.75');
   });
+
+  it('R13 fail-first (C3, C4): hides guestChatEnabled and rateLimitRpmAnonymous UI controls and uses RTK Enabled badge instead of Live Telemetry', async () => {
+    const client = createApiClient({
+      getStaffToken: () => 'admin-jwt',
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/api/v1/ai/admin/config')) {
+          return new Response(JSON.stringify(SAMPLE_CONFIG), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/api/v1/ai/admin/router-status')) {
+          return new Response(JSON.stringify(SAMPLE_ROUTER_STATUS), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify(makeUsagePayload('24h')), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AdminAiPage apiClient={client} />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    await screen.findByLabelText('Temperature (0.0 - 1.5)');
+    expect(screen.queryByLabelText(/Anonymous RPM/i)).toBeNull();
+    expect(screen.queryByLabelText(/guest chat/i)).toBeNull();
+    expect(screen.getByText(/RTK Status:\s*Enabled/)).toBeTruthy();
+    expect(screen.queryByText('Live Telemetry')).toBeNull();
+  });
+
+  it('Item 1: refreshes once across 3 parallel /v1/ai/admin/* 401 responses, retries with fresh token, and handles secret mismatch vs failed refresh', async () => {
+    const onUnauthorized = vi.fn();
+    let currentToken = 'expired-admin-jwt';
+    const refreshAuth = vi.fn(async () => {
+      await Promise.resolve();
+      currentToken = 'fresh-admin-jwt';
+      return currentToken;
+    });
+
+    const client = createApiClient({
+      getStaffToken: () => currentToken,
+      refreshAuth,
+      onUnauthorized,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        const authHeader = new Headers(init?.headers).get('Authorization');
+        if (authHeader !== 'Bearer fresh-admin-jwt') {
+          return new Response(
+            JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'JWT expired' }),
+            { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/ai/admin/config')) {
+          return new Response(JSON.stringify(SAMPLE_CONFIG), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/api/v1/ai/admin/router-status')) {
+          return new Response(JSON.stringify(SAMPLE_ROUTER_STATUS), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/v1/ai/admin/usage')) {
+          return new Response(JSON.stringify(makeUsagePayload('24h')), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      },
+    });
+
+    const firstRender = render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AdminAiPage apiClient={client} onUnauthorized={onUnauthorized} />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByDisplayValue('openai/gpt-oss-120b')).toBeTruthy();
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    firstRender.unmount();
+
+    // Case 2: refresh succeeds, retry STILL returns 401 -> shows HUST_POWER_AUTH_SECRET without logout or second refresh
+    const onUnauthorizedMismatch = vi.fn();
+    const refreshMismatch = vi.fn(async () => 'fresh-admin-jwt-2');
+    const mismatchClient = createApiClient({
+      getStaffToken: () => 'admin-jwt',
+      refreshAuth: refreshMismatch,
+      onUnauthorized: onUnauthorizedMismatch,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'Invalid signature' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+    });
+
+    const mismatchRender = render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AdminAiPage apiClient={mismatchClient} onUnauthorized={onUnauthorizedMismatch} />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const mismatchAlert = await screen.findByRole('alert');
+    await waitFor(() => {
+      expect(mismatchAlert.textContent).toContain('HUST_POWER_AUTH_SECRET');
+    });
+    expect(refreshMismatch).toHaveBeenCalledTimes(1);
+    expect(onUnauthorizedMismatch).not.toHaveBeenCalled();
+    mismatchRender.unmount();
+
+    // Case 3: refresh fails -> logs out ONCE via onUnauthorized, NEVER shows HUST_POWER_AUTH_SECRET
+    const onUnauthorizedExpired = vi.fn();
+    const refreshFailed = vi.fn(async () => null);
+    const expiredClient = createApiClient({
+      getStaffToken: () => 'expired-jwt',
+      refreshAuth: refreshFailed,
+      onUnauthorized: onUnauthorizedExpired,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'Session expired' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+    });
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AdminAiPage apiClient={expiredClient} onUnauthorized={onUnauthorizedExpired} />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const expiredAlert = await screen.findByRole('alert');
+    expect(expiredAlert.textContent).not.toContain('HUST_POWER_AUTH_SECRET');
+    expect(refreshFailed).toHaveBeenCalledTimes(1);
+    expect(onUnauthorizedExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it('R14 Gate 2 (C1): surfaces HUST_POWER_AUTH_SECRET diagnostic instead of DB error when AI returns 503 SERVICE_UNAVAILABLE', async () => {
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({
+      getStaffToken: () => 'admin-jwt',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: 503,
+            code: 'SERVICE_UNAVAILABLE',
+            detail: 'HUST_POWER_AUTH_SECRET environment variable is empty',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+    });
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AdminAiPage apiClient={client} onUnauthorized={onUnauthorized} />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('HUST_POWER_AUTH_SECRET');
+    expect(alert.textContent).not.toMatch(/database probe/i);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
 });

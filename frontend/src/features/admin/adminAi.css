@@ -21,6 +21,19 @@
   gap: var(--pl-space-2);
 }
 
+/* Keep the Save button left of the fixed 64px AI robot trigger across tablet/desktop viewports. */
+@media (min-width: 768px) {
+  .pl-admin-ai-actions {
+    padding-inline-end: 96px;
+  }
+}
+
+@media (max-width: 767px) {
+  .pl-admin-ai-actions {
+    padding-bottom: 64px;
+  }
+}
+
 .pl-admin-ai-textarea {
   width: 100%;
   min-width: 0;

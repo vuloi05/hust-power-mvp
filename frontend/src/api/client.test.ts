@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApiClient } from './client';
+import * as endpointsMod from './endpoints';
 import {
   checkInDesk,
   forgotPassword,
@@ -776,5 +777,186 @@ describe('API client & defensive guards D1-D10', () => {
 
     const calledUrl = String(fetchMock.mock.calls[0]?.[0]);
     expect(calledUrl).toBe('/api/v1/staff/loans?status=ACTIVE%2COVERDUE&studentCode=20235776');
+  });
+
+  it('R13 fail-first (A2): does not export passwordless createStudentSession endpoint', () => {
+    expect('createStudentSession' in endpointsMod).toBe(false);
+  });
+
+  it('Item 1: refreshes once via single-flight lock on /v1/ai/* 401, suppresses logout on post-refresh 401, logs out once on failed refresh, and preserves 503 detail', async () => {
+    let activeToken: string | null = 'expired-admin-jwt';
+    const onUnauthorized = vi.fn();
+    const refreshAuth = vi.fn<() => Promise<string | null>>(async () => {
+      await Promise.resolve();
+      activeToken = 'fresh-admin-jwt';
+      return activeToken;
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. 3 parallel /v1/ai/admin/* calls return 401 -> 1 single-flight refresh -> all 3 retry & succeed 200
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ primaryProvider: 'groq' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'online' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ range: '24h' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      // 2. Retry still returns 401 after refresh succeeds (secret mismatch) -> NO logout, authRefreshStatus: 'succeeded'
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'AI HMAC mismatch' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'AI HMAC mismatch' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      // 3. Refresh fails -> logout once, authRefreshStatus: 'failed', authUnauthorizedDispatched: true
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      // 4. 503 HUST_POWER_AUTH_SECRET preserved without refresh or logout
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 503,
+            code: 'SERVICE_UNAVAILABLE',
+            detail: 'HUST_POWER_AUTH_SECRET is missing',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      );
+
+    const client = createApiClient({
+      fetchImpl: fetchMock,
+      getStaffToken: () => activeToken,
+      refreshAuth,
+      onUnauthorized,
+    });
+
+    const parallelResults = await Promise.all([
+      client.request<{ primaryProvider: string }>('/v1/ai/admin/config', { staffAuth: true }),
+      client.request<{ status: string }>('/v1/ai/admin/router-status', { staffAuth: true }),
+      client.request<{ range: string }>('/v1/ai/admin/usage', { staffAuth: true }),
+    ]);
+    expect(parallelResults).toEqual([
+      { primaryProvider: 'groq' },
+      { status: 'online' },
+      { range: '24h' },
+    ]);
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    await expect(client.request('/v1/ai/admin/config', { staffAuth: true })).rejects.toMatchObject({
+      status: 401,
+      authRefreshStatus: 'succeeded',
+      authUnauthorizedDispatched: false,
+    });
+    expect(refreshAuth).toHaveBeenCalledTimes(2);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    refreshAuth.mockResolvedValueOnce(null);
+    await expect(client.request('/v1/ai/admin/config', { staffAuth: true })).rejects.toMatchObject({
+      status: 401,
+      authRefreshStatus: 'failed',
+      authUnauthorizedDispatched: true,
+    });
+    expect(refreshAuth).toHaveBeenCalledTimes(3);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).toHaveBeenCalledWith('/v1/ai/admin/config');
+
+    await expect(client.request('/v1/ai/admin/config', { staffAuth: true })).rejects.toMatchObject({
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      detail: 'HUST_POWER_AUTH_SECRET is missing',
+    });
+    expect(refreshAuth).toHaveBeenCalledTimes(3);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('Item 1: refreshes /v1/auth/me on 401 unless skipAuthRefresh is true', async () => {
+    let token: string | null = 'expired-jwt';
+    const onUnauthorized = vi.fn();
+    const refreshAuth = vi.fn(async () => {
+      token = 'fresh-jwt';
+      return token;
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. With skipAuthRefresh: true -> no refresh, no onUnauthorized
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      // 2. Without skipAuthRefresh -> refreshes once and retries to 200
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ user: { id: 1, username: 'admin_hust', role: 'ADMIN' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+    const client = createApiClient({
+      fetchImpl: fetchMock,
+      getAuthToken: () => token,
+      refreshAuth,
+      onUnauthorized,
+    });
+
+    await expect(
+      client.request('/v1/auth/me', { skipAuthRefresh: true }),
+    ).rejects.toMatchObject({ status: 401, authRefreshStatus: 'skipped' });
+    expect(refreshAuth).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    const meRes = await client.request<{ user: { username: string } }>('/v1/auth/me');
+    expect(meRes.user.username).toBe('admin_hust');
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
   });
 });

@@ -2,6 +2,7 @@ import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { memo, useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import type {
+  CurrentShiftsResponse,
   DeskSessionResponse,
   DeskStatus,
   OutletPort,
@@ -19,6 +20,7 @@ export interface DeskInspectorDrawerProps {
   readonly activeUserDeskId: number | null;
   readonly activeDesk?: DeskSessionResponse | null;
   readonly activeDeskPortCount?: number;
+  readonly shiftsData?: CurrentShiftsResponse | null;
   readonly onClose: () => void;
   readonly onCheckIn: (deskId: number, portCount: number) => Promise<void>;
   readonly onSwitchDesk?: (newDeskId: number, portCount: number) => Promise<void>;
@@ -100,6 +102,7 @@ interface DeskInspectorBodyProps {
   readonly activeUserDeskId: number | null;
   readonly activeDesk: DeskSessionResponse | null;
   readonly activeDeskPortCount: number;
+  readonly shiftsData: CurrentShiftsResponse | null;
   readonly onClose: () => void;
   readonly onCheckIn: (deskId: number, portCount: number) => Promise<void>;
   readonly onSwitchDesk?: (newDeskId: number, portCount: number) => Promise<void>;
@@ -124,6 +127,7 @@ function DeskInspectorBody({
   activeUserDeskId,
   activeDesk,
   activeDeskPortCount,
+  shiftsData,
   onClose,
   onCheckIn,
   onSwitchDesk,
@@ -183,6 +187,10 @@ function DeskInspectorBody({
     desk.status === 'AVAILABLE' &&
     desk.freePorts > 0 &&
     !isUserHoldingThisDesk;
+  const isCheckInWindowOpen = shiftsData
+    ? (shiftsData.checkInOpen ??
+      (shiftsData.currentShift !== null && shiftsData.currentShift.code !== 'BETWEEN_SHIFTS'))
+    : true;
   const rateLimited = rateLimitRemainingSeconds > 0;
 
   const hardwareSummary = useMemo(
@@ -395,7 +403,13 @@ function DeskInspectorBody({
                   type="button"
                   className="pl-btn pl-btn-primary pl-ws-full-btn"
                   onClick={() => void onSwitchDesk(desk.id, effectivePortCount)}
-                  disabled={isCheckingIn || isLeaving || isSwitchingDesk || rateLimited}
+                  disabled={
+                    isCheckingIn ||
+                    isLeaving ||
+                    isSwitchingDesk ||
+                    rateLimited ||
+                    !isCheckInWindowOpen
+                  }
                 >
                   <Icon name="pl-swap" size={16} />
                   <span>
@@ -409,7 +423,13 @@ function DeskInspectorBody({
                   type="button"
                   className="pl-btn pl-btn-primary pl-ws-full-btn"
                   onClick={() => void onCheckIn(desk.id, effectivePortCount)}
-                  disabled={isCheckingIn || isLeaving || isSwitchingDesk || rateLimited}
+                  disabled={
+                    isCheckingIn ||
+                    isLeaving ||
+                    isSwitchingDesk ||
+                    rateLimited ||
+                    !isCheckInWindowOpen
+                  }
                 >
                   <Icon name="pl-checkin" size={16} />
                   <span>
@@ -418,6 +438,11 @@ function DeskInspectorBody({
                       : t.outletMap.checkInButton}
                   </span>
                 </button>
+              )}
+              {!isCheckInWindowOpen && (
+                <p className="pl-ws-inline-error" role="status">
+                  {t.outletMap.checkInClosedOutsideWindows}
+                </p>
               )}
             </div>
           )}
@@ -505,6 +530,7 @@ export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
   activeUserDeskId,
   activeDesk = null,
   activeDeskPortCount = 1,
+  shiftsData = null,
   onClose,
   onCheckIn,
   onSwitchDesk,
@@ -539,6 +565,7 @@ export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
             activeUserDeskId={activeUserDeskId}
             activeDesk={activeDesk}
             activeDeskPortCount={activeDeskPortCount}
+            shiftsData={shiftsData}
             onClose={onClose}
             onCheckIn={onCheckIn}
             onSwitchDesk={onSwitchDesk}

@@ -1,6 +1,7 @@
 import type { ProblemCode } from '../api/problemDetail';
 import type {
   AiRole,
+  BatteryUnitStatus,
   BuildingZone,
   DeskStatus,
   DeskStatusAction,
@@ -274,6 +275,7 @@ export interface TranslationDictionary {
     readonly checkInPortCountLabel: string;
     readonly checkInButton: string;
     readonly checkingInButton: string;
+    readonly checkInClosedOutsideWindows: string;
     readonly leaveDeskButton: string;
     readonly leavingDeskButton: string;
     readonly pinnedBarTitle: (deskCode: string, roomCode: string) => string;
@@ -315,6 +317,7 @@ export interface TranslationDictionary {
     readonly stockBatteries: (avail: number, total: number) => string;
     readonly stockCords: (avail: number, total: number) => string;
     readonly counterOutOfStockBadge: string;
+    readonly counterAvailableBadge: string;
     readonly hardwareSpecTitle: string;
     readonly wattageLabel: (watts: number) => string;
     readonly portsLabel: string;
@@ -391,6 +394,27 @@ export interface TranslationDictionary {
     readonly scanQrCheckoutButton: string;
     readonly uploadQrImageButton: string;
     readonly scanQrReturnButton: string;
+    readonly assignedCounterLocked: (code: string) => string;
+    readonly pendingHoldsHeading: string;
+    readonly pendingHoldsEmpty: string;
+    readonly pendingHoldMeta: (studentCode: string, expiresAt: string) => string;
+    readonly checkoutHoldAction: string;
+    readonly returnUnitStatusLabel: string;
+    readonly swapUnitStatusLabel: string;
+    readonly returnedChargeLabel: string;
+    readonly unitStatusCharging: string;
+    readonly unitStatusDamaged: string;
+    readonly unitStatusAvailable: string;
+    readonly unitsInventoryHeading: string;
+    readonly unitsInventoryEmpty: string;
+    readonly unitMarkAvailable: string;
+    readonly unitMarkCharging: string;
+    readonly unitMarkDamaged: string;
+    readonly unitStatuses: Record<BatteryUnitStatus, string>;
+    readonly unitUpdatedSuccess: (serial: string, status: string) => string;
+    readonly restockCapHint: (maxDelta: number) => string;
+    readonly walkInPolicyEnabled: string;
+    readonly walkInPolicyDisabled: string;
     readonly qrModalCheckoutTitle: string;
     readonly qrModalReturnTitle: string;
     readonly qrModalSubtitle: string;
@@ -405,6 +429,7 @@ export interface TranslationDictionary {
     readonly qrScanPreviewRaw: (raw: string) => string;
     readonly returnLookupLabel: string;
     readonly returnLookupPlaceholder: string;
+    readonly returnLookupRequiresStudentBoundQr: string;
     readonly returnLookupButton: string;
     readonly returnLookupSearching: string;
     readonly matchedLoanBannerTitle: string;
@@ -539,6 +564,11 @@ export interface TranslationDictionary {
       readonly batteriesCol: string;
       readonly cordsCol: string;
       readonly reviewReportsCta: string;
+      readonly desksWithOutletsMeta: (withOutlets: number, total: number) => string;
+      readonly lendingPolicyHeading: string;
+      readonly walkInToggleLabel: string;
+      readonly walkInSaveSuccess: string;
+      readonly maxRestockCapNote: (maxDelta: number) => string;
     };
     readonly buildings: {
       readonly heading: string;
@@ -578,6 +608,7 @@ export interface TranslationDictionary {
       readonly enableAction: string;
       readonly disableAction: string;
       readonly disabledBadge: string;
+      readonly enabledBadge: string;
       readonly selfProtectHint: string;
       readonly createdAtCol: string;
       readonly emptyMessage: string;
@@ -648,6 +679,8 @@ export interface TranslationDictionary {
       readonly rtkCompressionsLabel: string;
       readonly rtkCharsSavedLabel: string;
       readonly rtkTokensSavedLabel: string;
+      readonly rtkEnabledBadge: string;
+      readonly rtkDisabledBadge: string;
       readonly providerVendorCol: string;
       readonly providerModelCol: string;
       readonly providerKeysCol: string;
@@ -742,12 +775,6 @@ export interface TranslationDictionary {
     readonly streamingLabel: string;
     readonly toolStatusPrefix: string;
     readonly toolsUsedLabel: string;
-    readonly usageSummary: (
-      provider: string,
-      model: string,
-      totalTokens: number,
-      latencyMs: number,
-    ) => string;
     readonly actionCardTitle: string;
     readonly actionConfirmButton: string;
     readonly actionConfirmingButton: string;
@@ -763,6 +790,7 @@ export interface TranslationDictionary {
     readonly actionExpiresAt: (timeText: string) => string;
     readonly signInCta: string;
     readonly guestPromptHint: string;
+    readonly authSecretMismatchDiagnostic: string;
     readonly roleUserLabel: string;
     readonly roleAssistantLabel: string;
     readonly roleToolLabel: string;

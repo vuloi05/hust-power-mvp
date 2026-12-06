@@ -113,7 +113,7 @@ export const CountersGrid = memo(function CountersGrid({
                       <span>
                         {outOfStock
                           ? t.lending.counterOutOfStockBadge
-                          : t.common.activeBadge}
+                          : t.lending.counterAvailableBadge}
                       </span>
                     </span>
                   </div>

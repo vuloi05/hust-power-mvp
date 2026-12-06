@@ -12,16 +12,30 @@ import {
   type KeyboardEvent,
 } from 'react';
 import {
+  getStaffCounterUnits,
+  getStaffHolds,
+  getStaffLendingSettings,
   getStaffLoans,
   isAbortError,
+  lookupStaffLoans,
+  patchStaffCounterUnit,
   staffCheckoutLoan,
   staffRestockCounter,
   staffReturnLoan,
   staffSwapLoan,
 } from '../../api';
-import type { CounterSummary, LoanResponse } from '../../api/types';
+import type {
+  BatteryUnitDto,
+  BatteryUnitStatus,
+  CounterSummary,
+  LoanResponse,
+  ReturnedUnitStatus,
+  StaffHoldView,
+  StaffLendingSettingsView,
+  StaffLoanLookupView,
+} from '../../api/types';
 import { Icon } from '../../components/Icon';
-import { useI18n } from '../../i18n';
+import { translateProblemError, useI18n, type LanguageCode } from '../../i18n';
 import { useAuth } from '../auth';
 import type { StaffSession, WorkspaceController } from '../workspace';
 import type { QrScannerMode } from './QrScannerModal';
@@ -149,11 +163,26 @@ function StaffLoginCard({ workspace }: StaffTerminalPanelProps) {
   );
 }
 
+function formatHoChiMinhTime(isoTimestamp: string, language: LanguageCode): string {
+  const parsedMs = Date.parse(isoTimestamp);
+  if (Number.isNaN(parsedMs)) {
+    return isoTimestamp.slice(11, 19);
+  }
+  const locale = language === 'vi' ? 'vi-VN' : language === 'ja' ? 'ja-JP' : 'en-GB';
+  return new Intl.DateTimeFormat(locale, {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(parsedMs));
+}
+
 function StaffTerminalSessionBody({
   workspace,
   staffSession,
 }: StaffTerminalSessionBodyProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const auth = useAuth();
   const {
     apiClient,
@@ -176,6 +205,8 @@ function StaffTerminalSessionBody({
   const returnLookupInputId = useId();
   const loanIdInputId = useId();
   const conditionNoteId = useId();
+  const returnUnitStatusId = useId();
+  const returnedChargeId = useId();
   const addBatteriesId = useId();
   const addCordsId = useId();
 
@@ -185,17 +216,28 @@ function StaffTerminalSessionBody({
   const [checkoutNeedCord, setCheckoutNeedCord] = useState<boolean>(false);
 
   const [returnLookupQuery, setReturnLookupQuery] = useState<string>('');
-  const [matchedReturnLoan, setMatchedReturnLoan] = useState<LoanResponse | null>(null);
+  const [matchedReturnLoan, setMatchedReturnLoan] = useState<
+    StaffLoanLookupView | LoanResponse | null
+  >(null);
   const [lookupEmptyNotice, setLookupEmptyNotice] = useState<string | null>(null);
   const [isLookingUpLoan, setIsLookingUpLoan] = useState<boolean>(false);
+  const [holdsInlineError, setHoldsInlineError] = useState<string | null>(null);
+  const [checkoutInlineError, setCheckoutInlineError] = useState<string | null>(null);
+  const [returnInlineError, setReturnInlineError] = useState<string | null>(null);
 
   const [loanIdDraft, setLoanIdDraft] = useState<string>('');
   const [conditionNote, setConditionNote] = useState<string>('');
+  const [returnedUnitStatus, setReturnedUnitStatus] = useState<ReturnedUnitStatus>('CHARGING');
+  const [returnedChargeDraft, setReturnedChargeDraft] = useState<string>('');
 
   const [addedBatteries, setAddedBatteries] = useState<string>('2');
   const [addedCords, setAddedCords] = useState<string>('1');
 
   const [serverLoans, setServerLoans] = useState<readonly LoanResponse[] | null>([]);
+  const [pendingHolds, setPendingHolds] = useState<readonly StaffHoldView[] | null>([]);
+  const [counterUnits, setCounterUnits] = useState<readonly BatteryUnitDto[] | null>([]);
+  const [staffLendingSettings, setStaffLendingSettings] =
+    useState<StaffLendingSettingsView | null>(null);
   const [sessionTrackedLoans, setSessionTrackedLoans] = useState<readonly LoanResponse[]>([]);
   const [isLoadingLoans, setIsLoadingLoans] = useState<boolean>(true);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -214,13 +256,50 @@ function StaffTerminalSessionBody({
   const lookupSeqRef = useRef<number>(0);
   const lastHandledLendingSeqRef = useRef<number>(0);
 
-  const defaultCounter =
-    counters.find((c) => c.code === staffSession.counterCode) ?? counters[0] ?? null;
-  const activeCounterId = selectedCounterId ?? defaultCounter?.id ?? 1;
+  const isAdmin =
+    staffSession.role === 'ROLE_ADMIN' || (auth.isProvided && auth.user?.role === 'ADMIN');
+  const staffCounterCode =
+    staffSession.counterCode ?? (auth.isProvided ? auth.user?.counterCode ?? null : null);
+  const staffCounterIdHint =
+    auth.isProvided && typeof auth.user?.counterId === 'number' ? auth.user.counterId : null;
+  const staffAssignedCounter =
+    (staffCounterCode ? counters.find((c) => c.code === staffCounterCode) : undefined) ??
+    (staffCounterIdHint !== null ? counters.find((c) => c.id === staffCounterIdHint) : undefined) ??
+    null;
+  const defaultCounter = isAdmin
+    ? (staffAssignedCounter ?? counters[0] ?? null)
+    : staffAssignedCounter;
+  const activeCounterId: number | null = isAdmin
+    ? (selectedCounterId ?? defaultCounter?.id ?? null)
+    : (staffAssignedCounter?.id ?? staffCounterIdHint ?? null);
   const activeCounter =
-    counters.find((c) => c.id === activeCounterId) ?? defaultCounter ?? null;
-  const activeCounterCode = activeCounter?.code ?? null;
-  const activeCounterIdRef = useRef<number>(activeCounterId);
+    activeCounterId !== null
+      ? (counters.find((c) => c.id === activeCounterId) ?? defaultCounter ?? null)
+      : defaultCounter;
+  const activeCounterCode = activeCounter?.code ?? staffCounterCode ?? null;
+  const activeCounterIdRef = useRef<number | null>(activeCounterId);
+
+  const refreshCounterOperationalData = useCallback(
+    async (counterId: number | null, signal?: AbortSignal) => {
+      if (counterId === null) {
+        return;
+      }
+      const [holdsData, unitsData, settingsData] = await Promise.all([
+        getStaffHolds({ counterId }, apiClient, signal).catch(() => null),
+        getStaffCounterUnits(counterId, apiClient, signal).catch(() => null),
+        getStaffLendingSettings(apiClient, signal).catch(() => null),
+      ]);
+      if (signal?.aborted || counterId !== activeCounterIdRef.current) {
+        return;
+      }
+      setPendingHolds(holdsData);
+      setCounterUnits(unitsData);
+      if (settingsData !== null) {
+        setStaffLendingSettings(settingsData);
+      }
+    },
+    [apiClient],
+  );
 
   const fetchActiveAndOverdueLoans = useCallback(
     async (counterId: number | undefined, signal: AbortSignal): Promise<readonly LoanResponse[] | null> => {
@@ -246,12 +325,15 @@ function StaffTerminalSessionBody({
   );
 
   const loadStaffLoans = useCallback(
-    async (counterId?: number) => {
+    async (counterId?: number | null) => {
+      const requestedCounterId = counterId !== undefined ? counterId : activeCounterIdRef.current;
+      if (requestedCounterId === null) {
+        return;
+      }
       loansAbortRef.current?.abort();
       const controller = new AbortController();
       loansAbortRef.current = controller;
       const seq = ++loansRequestSeqRef.current;
-      const requestedCounterId = counterId ?? activeCounterIdRef.current;
 
       setIsLoadingLoans(true);
       try {
@@ -289,16 +371,26 @@ function StaffTerminalSessionBody({
     const seq = ++loansRequestSeqRef.current;
     const requestedCounterId = activeCounterId;
 
-    async function fetchLoans() {
+    if (requestedCounterId === null) {
+      return () => {
+        controller.abort();
+        lookupAbortRef.current?.abort();
+      };
+    }
+
+    async function fetchLoans(resolvedCounterId: number) {
       // Reset stale loans and show loading state synchronously before the async boundary.
       setServerLoans([]);
+      setPendingHolds([]);
+      setCounterUnits([]);
       setIsLoadingLoans(true);
+      void refreshCounterOperationalData(resolvedCounterId, controller.signal);
       try {
-        const list = await fetchActiveAndOverdueLoans(requestedCounterId, controller.signal);
+        const list = await fetchActiveAndOverdueLoans(resolvedCounterId, controller.signal);
         if (
           !controller.signal.aborted &&
           seq === loansRequestSeqRef.current &&
-          requestedCounterId === activeCounterIdRef.current
+          resolvedCounterId === activeCounterIdRef.current
         ) {
           setServerLoans(list);
         }
@@ -307,7 +399,7 @@ function StaffTerminalSessionBody({
           !isAbortError(error) &&
           !controller.signal.aborted &&
           seq === loansRequestSeqRef.current &&
-          requestedCounterId === activeCounterIdRef.current
+          resolvedCounterId === activeCounterIdRef.current
         ) {
           handleApiError(error, 'staff');
         }
@@ -318,12 +410,12 @@ function StaffTerminalSessionBody({
       }
     }
 
-    void fetchLoans();
+    void fetchLoans(requestedCounterId);
     return () => {
       controller.abort();
       lookupAbortRef.current?.abort();
     };
-  }, [activeCounterId, fetchActiveAndOverdueLoans, handleApiError]);
+  }, [activeCounterId, fetchActiveAndOverdueLoans, handleApiError, refreshCounterOperationalData]);
 
   useEffect(() => {
     if (
@@ -333,8 +425,11 @@ function StaffTerminalSessionBody({
       return;
     }
     lastHandledLendingSeqRef.current = lendingMutationSeq;
-    void loadStaffLoans(activeCounterIdRef.current);
-  }, [lendingMutationSeq, loadStaffLoans]);
+    void Promise.all([
+      loadStaffLoans(activeCounterIdRef.current),
+      refreshCounterOperationalData(activeCounterIdRef.current),
+    ]);
+  }, [lendingMutationSeq, loadStaffLoans, refreshCounterOperationalData]);
 
   const upsertTrackedLoan = (loan: LoanResponse) => {
     setSessionTrackedLoans((prev) => {
@@ -368,6 +463,7 @@ function StaffTerminalSessionBody({
     const parsed = parsePowerLinkQrPayload(rawText);
     const normalized = normalizeParsedQrValue(parsed);
     setStudentOrQr(normalized);
+    setCheckoutInlineError(null);
     if (parsed.kind === 'legacy-hold' && parsed.holdId !== undefined) {
       setHoldIdDraft((prev) => (prev.trim() === '' ? String(parsed.holdId) : prev));
     }
@@ -382,9 +478,20 @@ function StaffTerminalSessionBody({
       const normalized = normalizeParsedQrValue(parsed);
       setReturnLookupQuery(normalized);
       setLookupEmptyNotice(null);
+      setReturnInlineError(null);
 
       if (!normalized) {
         setMatchedReturnLoan(null);
+        return;
+      }
+
+      if (parsed.kind === 'pickup-code' || parsed.kind === 'legacy-hold') {
+        lookupAbortRef.current?.abort();
+        lookupSeqRef.current += 1;
+        setIsLookingUpLoan(false);
+        setMatchedReturnLoan(null);
+        setLookupEmptyNotice(null);
+        setReturnInlineError(t.staff.returnLookupRequiresStudentBoundQr);
         return;
       }
 
@@ -396,12 +503,11 @@ function StaffTerminalSessionBody({
 
         setIsLookingUpLoan(true);
         try {
-          // Cross-counter lookup omits counterId so a student can return/swap at any counter.
-          const remoteLoans = await getStaffLoans(
-            {
-              studentCode: parsed.studentCode,
-              status: ['ACTIVE', 'OVERDUE'],
-            },
+          // Cross-counter lookup uses dedicated /v1/staff/loans/lookup so ROLE_STAFF can return/swap loans from any counter.
+          const remoteLoans = await lookupStaffLoans(
+            parsed.kind === 'student'
+              ? { studentCode: parsed.studentCode }
+              : { loanQr: normalized },
             apiClient,
             controller.signal,
           );
@@ -409,19 +515,10 @@ function StaffTerminalSessionBody({
             return;
           }
 
-          const candidates =
-            remoteLoans !== null
-              ? remoteLoans
-              : [...displayedLoans, ...sessionTrackedLoans].filter(
-                  (loan) =>
-                    (loan.status === 'ACTIVE' || loan.status === 'OVERDUE') &&
-                    loan.studentCode.toLowerCase() === parsed.studentCode.toLowerCase(),
-                );
-
           const matched =
-            candidates.find((loan) => loan.status === 'OVERDUE') ??
-            candidates.find((loan) => loan.status === 'ACTIVE') ??
-            candidates[0] ??
+            remoteLoans.find((loan) => loan.status === 'OVERDUE') ??
+            remoteLoans.find((loan) => loan.status === 'ACTIVE') ??
+            remoteLoans[0] ??
             null;
 
           if (matched) {
@@ -429,11 +526,44 @@ function StaffTerminalSessionBody({
             setLoanIdDraft(String(matched.loanId));
             setLookupEmptyNotice(null);
           } else {
+            const targetLabel =
+              parsed.kind === 'student' ? parsed.studentCode : parsed.pickupCode;
             setMatchedReturnLoan(null);
-            setLookupEmptyNotice(t.staff.noActiveLoanForStudent(parsed.studentCode));
+            setLookupEmptyNotice(t.staff.noActiveLoanForStudent(targetLabel));
           }
         } catch (error) {
-          if (!isAbortError(error) && !controller.signal.aborted && seq === lookupSeqRef.current) {
+          if (isAbortError(error) || controller.signal.aborted || seq !== lookupSeqRef.current) {
+            return;
+          }
+          // Fall back to local counter loans only when the narrow lookup endpoint is unavailable (404/405).
+          const status =
+            typeof error === 'object' && error !== null && 'status' in error
+              ? Number((error as { status: unknown }).status)
+              : null;
+          if (status === 404 || status === 405) {
+            const targetStudentCode = parsed.studentCode.toLowerCase();
+            const localCandidates = [...displayedLoans, ...sessionTrackedLoans].filter(
+              (loan) =>
+                (loan.status === 'ACTIVE' || loan.status === 'OVERDUE') &&
+                loan.studentCode.toLowerCase() === targetStudentCode,
+            );
+            const localMatched =
+              localCandidates.find((loan) => loan.status === 'OVERDUE') ??
+              localCandidates.find((loan) => loan.status === 'ACTIVE') ??
+              localCandidates[0] ??
+              null;
+            if (localMatched) {
+              setMatchedReturnLoan(localMatched);
+              setLoanIdDraft(String(localMatched.loanId));
+              setLookupEmptyNotice(null);
+            } else {
+              const targetLabel =
+                parsed.kind === 'student' ? parsed.studentCode : parsed.pickupCode;
+              setMatchedReturnLoan(null);
+              setLookupEmptyNotice(t.staff.noActiveLoanForStudent(targetLabel));
+            }
+          } else {
+            setReturnInlineError(translateProblemError(t, error));
             handleApiError(error, 'staff');
           }
         } finally {
@@ -460,14 +590,10 @@ function StaffTerminalSessionBody({
         setLookupEmptyNotice(null);
       } else {
         setMatchedReturnLoan(null);
-        const targetLabel =
-          parsed.kind === 'pickup-code' || parsed.kind === 'legacy-hold'
-            ? parsed.pickupCode
-            : normalized;
-        setLookupEmptyNotice(t.staff.noActiveLoanForStudent(targetLabel));
+        setLookupEmptyNotice(t.staff.noActiveLoanForStudent(normalized));
       }
     },
-    [apiClient, displayedLoans, handleApiError, sessionTrackedLoans, t.staff],
+    [apiClient, displayedLoans, handleApiError, sessionTrackedLoans, t],
   );
 
   const openScanner = useCallback((mode: QrScannerMode, initialError: string | null = null) => {
@@ -511,7 +637,7 @@ function StaffTerminalSessionBody({
 
   const handleCheckoutSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isBusyRef.current || isBusy || !studentOrQr.trim()) {
+    if (isBusyRef.current || isBusy || !studentOrQr.trim() || activeCounterId === null) {
       return;
     }
     const parsed = parsePowerLinkQrPayload(studentOrQr);
@@ -523,6 +649,7 @@ function StaffTerminalSessionBody({
     isBusyRef.current = true;
     setIsBusy(true);
     setSuccessMessage(null);
+    setCheckoutInlineError(null);
     try {
       const parsedHoldId =
         holdIdDraft.trim() !== '' && Number.isFinite(Number(holdIdDraft))
@@ -545,11 +672,16 @@ function StaffTerminalSessionBody({
       setActionBanner(null);
       setStudentOrQr('');
       setHoldIdDraft('');
-      await Promise.all([refreshCounters(), loadStaffLoans(activeCounterId)]);
+      await Promise.all([
+        refreshCounters(),
+        loadStaffLoans(activeCounterId),
+        refreshCounterOperationalData(activeCounterId),
+      ]);
       if (studentCode) {
         void refreshStudentState(studentCode);
       }
     } catch (error) {
+      setCheckoutInlineError(translateProblemError(t, error));
       handleApiError(error, 'staff');
     } finally {
       isBusyRef.current = false;
@@ -557,20 +689,74 @@ function StaffTerminalSessionBody({
     }
   };
 
-  const handleReturnLoan = async (targetLoanId?: number) => {
-    const id = targetLoanId ?? Number(loanIdDraft);
-    if (isBusyRef.current || isBusy || !Number.isFinite(id) || id <= 0) {
+  const handleCheckoutHold = async (hold: StaffHoldView) => {
+    if (isBusyRef.current || isBusy || activeCounterId === null) {
       return;
     }
     isBusyRef.current = true;
     setIsBusy(true);
     setSuccessMessage(null);
+    setHoldsInlineError(null);
     try {
+      const created = await staffCheckoutLoan(
+        {
+          studentCodeOrQr: hold.qrPayload || hold.studentCode,
+          counterId: activeCounterId,
+          holdId: hold.holdId,
+          needExtensionCord: hold.needExtensionCord,
+        },
+        apiClient,
+      );
+      upsertTrackedLoan(created);
+      setSuccessMessage(
+        t.staff.actionSuccessCheckout(created.loanId, created.batterySerial),
+      );
+      setActionBanner(null);
+      await Promise.all([
+        refreshCounters(),
+        loadStaffLoans(activeCounterId),
+        refreshCounterOperationalData(activeCounterId),
+      ]);
+      void refreshStudentState(hold.studentCode);
+    } catch (error) {
+      setHoldsInlineError(translateProblemError(t, error));
+      handleApiError(error, 'staff');
+    } finally {
+      isBusyRef.current = false;
+      setIsBusy(false);
+    }
+  };
+
+  const parseReturnedChargePercent = (): number | undefined => {
+    const trimmed = returnedChargeDraft.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 100) {
+      return undefined;
+    }
+    return parsed;
+  };
+
+  const handleReturnLoan = async (targetLoanId?: number) => {
+    const id = targetLoanId ?? Number(loanIdDraft);
+    if (isBusyRef.current || isBusy || !Number.isFinite(id) || id <= 0 || activeCounterId === null) {
+      return;
+    }
+    isBusyRef.current = true;
+    setIsBusy(true);
+    setSuccessMessage(null);
+    setReturnInlineError(null);
+    try {
+      const parsedCharge = parseReturnedChargePercent();
       const updated = await staffReturnLoan(
         id,
         {
           counterId: activeCounterId,
           conditionNote: conditionNote.trim() || undefined,
+          returnedUnitStatus,
+          ...(parsedCharge !== undefined ? { returnedChargePercent: parsedCharge } : {}),
         },
         apiClient,
       );
@@ -581,16 +767,23 @@ function StaffTerminalSessionBody({
         setLoanIdDraft('');
         setConditionNote('');
       }
+      setReturnedUnitStatus('CHARGING');
+      setReturnedChargeDraft('');
       if (matchedReturnLoan?.loanId === updated.loanId) {
         setMatchedReturnLoan(null);
         setReturnLookupQuery('');
         setLookupEmptyNotice(null);
       }
-      await Promise.all([refreshCounters(), loadStaffLoans(activeCounterId)]);
+      await Promise.all([
+        refreshCounters(),
+        loadStaffLoans(activeCounterId),
+        refreshCounterOperationalData(activeCounterId),
+      ]);
       if (studentCode) {
         void refreshStudentState(studentCode);
       }
     } catch (error) {
+      setReturnInlineError(translateProblemError(t, error));
       handleApiError(error, 'staff');
     } finally {
       isBusyRef.current = false;
@@ -600,16 +793,22 @@ function StaffTerminalSessionBody({
 
   const handleSwapLoan = async (targetLoanId?: number) => {
     const id = targetLoanId ?? Number(loanIdDraft);
-    if (isBusyRef.current || isBusy || !Number.isFinite(id) || id <= 0) {
+    if (isBusyRef.current || isBusy || !Number.isFinite(id) || id <= 0 || activeCounterId === null) {
       return;
     }
     isBusyRef.current = true;
     setIsBusy(true);
     setSuccessMessage(null);
+    setReturnInlineError(null);
     try {
+      const parsedCharge = parseReturnedChargePercent();
       const updated = await staffSwapLoan(
         id,
-        { counterId: activeCounterId },
+        {
+          counterId: activeCounterId,
+          returnedUnitStatus,
+          ...(parsedCharge !== undefined ? { returnedChargePercent: parsedCharge } : {}),
+        },
         apiClient,
       );
       upsertTrackedLoan(updated);
@@ -620,10 +819,53 @@ function StaffTerminalSessionBody({
         t.staff.actionSuccessSwap(updated.loanId, updated.batterySerial),
       );
       setActionBanner(null);
-      await Promise.all([refreshCounters(), loadStaffLoans(activeCounterId)]);
+      setReturnedUnitStatus('CHARGING');
+      setReturnedChargeDraft('');
+      await Promise.all([
+        refreshCounters(),
+        loadStaffLoans(activeCounterId),
+        refreshCounterOperationalData(activeCounterId),
+      ]);
       if (studentCode) {
         void refreshStudentState(studentCode);
       }
+    } catch (error) {
+      setReturnInlineError(translateProblemError(t, error));
+      handleApiError(error, 'staff');
+    } finally {
+      isBusyRef.current = false;
+      setIsBusy(false);
+    }
+  };
+
+  const handleUpdateUnitStatus = async (unit: BatteryUnitDto, nextStatus: BatteryUnitStatus) => {
+    if (isBusyRef.current || isBusy || unit.status === 'LOANED' || activeCounterId === null) {
+      return;
+    }
+    isBusyRef.current = true;
+    setIsBusy(true);
+    setSuccessMessage(null);
+    try {
+      const updated = await patchStaffCounterUnit(
+        activeCounterId,
+        unit.id,
+        {
+          status: nextStatus,
+          ...(nextStatus === 'AVAILABLE' ? { chargePercent: 100 } : {}),
+        },
+        apiClient,
+      );
+      setCounterUnits((prev) =>
+        (prev ?? []).map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setSuccessMessage(
+        t.staff.unitUpdatedSuccess(
+          updated.serialCode,
+          t.staff.unitStatuses[updated.status],
+        ),
+      );
+      setActionBanner(null);
+      await refreshCounters();
     } catch (error) {
       handleApiError(error, 'staff');
     } finally {
@@ -638,7 +880,7 @@ function StaffTerminalSessionBody({
 
   const handleRestockSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isBusyRef.current || isBusy || isZeroRestock) {
+    if (isBusyRef.current || isBusy || isZeroRestock || activeCounterId === null) {
       return;
     }
     isBusyRef.current = true;
@@ -686,34 +928,48 @@ function StaffTerminalSessionBody({
           </div>
 
           <div className="pl-ws-staff-session-actions">
-            <div className="pl-ws-staff-counter-control">
-              <label htmlFor={activeCounterSelectId} className="pl-ws-label">
-                {t.staff.counterSelectLabel}
-              </label>
-              <select
-                id={activeCounterSelectId}
-                aria-label={t.staff.counterSelectLabel}
-                className="pl-ws-select pl-tabular"
-                value={activeCounterId}
-                onChange={(event) => {
-                  const nextId = Number(event.target.value);
-                  activeCounterIdRef.current = nextId;
-                  loansAbortRef.current?.abort();
-                  loansRequestSeqRef.current += 1;
-                  setServerLoans([]);
-                  setIsLoadingLoans(true);
-                  setSelectedCounterId(nextId);
-                }}
-              >
-                {counters.map((counter) => (
-                  <option key={counter.id} value={counter.id}>
-                    {counter.code} ({counter.availableBatteries}/{counter.totalBatteries})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isAdmin ? (
+              <div className="pl-ws-staff-counter-control">
+                <label htmlFor={activeCounterSelectId} className="pl-ws-label">
+                  {t.staff.counterSelectLabel}
+                </label>
+                <select
+                  id={activeCounterSelectId}
+                  data-testid="staff-active-counter-select"
+                  aria-label={t.staff.counterSelectLabel}
+                  className="pl-ws-select pl-tabular"
+                  value={activeCounterId ?? ''}
+                  onChange={(event) => {
+                    const nextId = Number(event.target.value);
+                    activeCounterIdRef.current = nextId;
+                    loansAbortRef.current?.abort();
+                    loansRequestSeqRef.current += 1;
+                    setServerLoans([]);
+                    setPendingHolds([]);
+                    setCounterUnits([]);
+                    setHoldsInlineError(null);
+                    setCheckoutInlineError(null);
+                    setReturnInlineError(null);
+                    setMatchedReturnLoan(null);
+                    setLookupEmptyNotice(null);
+                    setIsLoadingLoans(true);
+                    setSelectedCounterId(nextId);
+                  }}
+                >
+                  {counters.map((counter) => (
+                    <option key={counter.id} value={counter.id}>
+                      {counter.code} ({counter.availableBatteries}/{counter.totalBatteries})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <span className="pl-chip pl-tabular" data-testid="staff-assigned-counter-lock">
+                {t.staff.assignedCounterLocked(activeCounterCode ?? 'D9-T1')}
+              </span>
+            )}
             <span className="pl-chip pl-chip-up pl-tabular">
-              {t.staff.sessionBadge(staffSession.counterCode ?? defaultCounter?.code ?? 'D9-T1')}
+              {t.staff.sessionBadge(activeCounterCode ?? 'D9-T1')}
             </span>
             {!auth.isProvided && (
               <button
@@ -731,6 +987,58 @@ function StaffTerminalSessionBody({
           <p className="pl-chip pl-chip-up" role="status">
             <Icon name="pl-check" size={16} />
             <span>{successMessage}</span>
+          </p>
+        )}
+      </section>
+
+      <section className="pl-panel" aria-labelledby="pl-staff-holds-heading" data-testid="staff-pending-holds-panel">
+        <div className="pl-panel-header">
+          <h3 id="pl-staff-holds-heading" className="pl-panel-title">
+            <Icon name="pl-clock" size={20} />
+            <span>{t.staff.pendingHoldsHeading}</span>
+          </h3>
+          {staffLendingSettings && (
+            <span className="pl-chip">
+              {staffLendingSettings.allowWalkInUnregisteredCheckout
+                ? t.staff.walkInPolicyEnabled
+                : t.staff.walkInPolicyDisabled}
+            </span>
+          )}
+        </div>
+        {!Array.isArray(pendingHolds) || pendingHolds.length === 0 ? (
+          <p className="pl-note pl-ws-compact-note" role="status">
+            {t.staff.pendingHoldsEmpty}
+          </p>
+        ) : (
+          <div className="pl-ws-staff-loans-grid">
+            {pendingHolds.map((hold) => (
+              <article key={hold.holdId} className="pl-ws-staff-loan-card">
+                <div className="pl-ws-staff-loan-main">
+                  <strong className="pl-tabular">{hold.pickupCode}</strong>
+                  <span className="pl-note pl-tabular">
+                    {t.staff.pendingHoldMeta(
+                      hold.studentCode,
+                      formatHoChiMinhTime(hold.expiresAt, language),
+                    )}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="pl-btn pl-btn-primary pl-ws-compact-btn"
+                  disabled={isBusy || rateLimited}
+                  data-testid={`staff-hold-checkout-${hold.holdId}`}
+                  onClick={() => void handleCheckoutHold(hold)}
+                >
+                  <Icon name="pl-check" size={16} />
+                  <span>{t.staff.checkoutHoldAction}</span>
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+        {holdsInlineError && (
+          <p className="pl-ws-inline-error" role="alert">
+            {holdsInlineError}
           </p>
         )}
       </section>
@@ -786,7 +1094,10 @@ function StaffTerminalSessionBody({
                 type="text"
                 className="pl-ws-input pl-tabular"
                 value={studentOrQr}
-                onChange={(event) => setStudentOrQr(event.target.value)}
+                onChange={(event) => {
+                  setStudentOrQr(event.target.value);
+                  setCheckoutInlineError(null);
+                }}
                 placeholder={t.staff.studentOrQrPlaceholder}
                 data-testid="staff-checkout-input"
                 required
@@ -814,7 +1125,10 @@ function StaffTerminalSessionBody({
                 min={1}
                 className="pl-ws-input pl-tabular"
                 value={holdIdDraft}
-                onChange={(event) => setHoldIdDraft(event.target.value)}
+                onChange={(event) => {
+                  setHoldIdDraft(event.target.value);
+                  setCheckoutInlineError(null);
+                }}
               />
             </div>
 
@@ -823,7 +1137,10 @@ function StaffTerminalSessionBody({
                 id={checkoutCordId}
                 type="checkbox"
                 checked={checkoutNeedCord}
-                onChange={(event) => setCheckoutNeedCord(event.target.checked)}
+                onChange={(event) => {
+                  setCheckoutNeedCord(event.target.checked);
+                  setCheckoutInlineError(null);
+                }}
               />
               <span>{t.lending.needExtensionCordLabel}</span>
             </label>
@@ -838,6 +1155,11 @@ function StaffTerminalSessionBody({
               <Icon name="pl-power-bank" size={16} />
               <span>{t.staff.checkoutButton}</span>
             </button>
+            {checkoutInlineError && (
+              <p className="pl-ws-inline-error" role="alert">
+                {checkoutInlineError}
+              </p>
+            )}
           </form>
         </section>
 
@@ -860,7 +1182,10 @@ function StaffTerminalSessionBody({
                   type="text"
                   className="pl-ws-input pl-tabular"
                   value={returnLookupQuery}
-                  onChange={(event) => setReturnLookupQuery(event.target.value)}
+                  onChange={(event) => {
+                    setReturnLookupQuery(event.target.value);
+                    setReturnInlineError(null);
+                  }}
                   onKeyDown={handleLookupInputKeyDown}
                   placeholder={t.staff.returnLookupPlaceholder}
                   data-testid="staff-return-lookup-input"
@@ -931,7 +1256,10 @@ function StaffTerminalSessionBody({
                 min={1}
                 className="pl-ws-input pl-tabular"
                 value={loanIdDraft}
-                onChange={(event) => setLoanIdDraft(event.target.value)}
+                onChange={(event) => {
+                  setLoanIdDraft(event.target.value);
+                  setReturnInlineError(null);
+                }}
               />
             </div>
 
@@ -944,8 +1272,50 @@ function StaffTerminalSessionBody({
                 type="text"
                 className="pl-ws-input"
                 value={conditionNote}
-                onChange={(event) => setConditionNote(event.target.value)}
+                onChange={(event) => {
+                  setConditionNote(event.target.value);
+                  setReturnInlineError(null);
+                }}
                 maxLength={250}
+              />
+            </div>
+
+            <div className="pl-ws-form-row">
+              <label htmlFor={returnUnitStatusId} className="pl-ws-label">
+                {t.staff.returnUnitStatusLabel}
+              </label>
+              <select
+                id={returnUnitStatusId}
+                data-testid="staff-return-unit-status"
+                className="pl-ws-select"
+                value={returnedUnitStatus}
+                onChange={(event) => {
+                  setReturnedUnitStatus(event.target.value as ReturnedUnitStatus);
+                  setReturnInlineError(null);
+                }}
+              >
+                <option value="CHARGING">{t.staff.unitStatusCharging}</option>
+                <option value="DAMAGED">{t.staff.unitStatusDamaged}</option>
+                <option value="AVAILABLE">{t.staff.unitStatusAvailable}</option>
+              </select>
+              <span className="pl-note pl-ws-compact-note">{t.staff.swapUnitStatusLabel}</span>
+            </div>
+
+            <div className="pl-ws-form-row">
+              <label htmlFor={returnedChargeId} className="pl-ws-label">
+                {t.staff.returnedChargeLabel}
+              </label>
+              <input
+                id={returnedChargeId}
+                type="number"
+                min={0}
+                max={100}
+                className="pl-ws-input pl-tabular"
+                value={returnedChargeDraft}
+                onChange={(event) => {
+                  setReturnedChargeDraft(event.target.value);
+                  setReturnInlineError(null);
+                }}
               />
             </div>
 
@@ -969,6 +1339,11 @@ function StaffTerminalSessionBody({
                 <span>{t.staff.swapButton}</span>
               </button>
             </div>
+            {returnInlineError && (
+              <p className="pl-ws-inline-error" role="alert">
+                {returnInlineError}
+              </p>
+            )}
           </div>
         </section>
 
@@ -1012,6 +1387,12 @@ function StaffTerminalSessionBody({
             {isZeroRestock && (
               <p className="pl-ws-inline-error" role="status" data-testid="staff-restock-zero-notice">
                 {t.staff.restockZeroDeltaNotice}
+              </p>
+            )}
+
+            {staffLendingSettings && (
+              <p className="pl-note pl-ws-compact-note">
+                {t.staff.restockCapHint(staffLendingSettings.maxRestockDelta)}
               </p>
             )}
 
@@ -1091,6 +1472,61 @@ function StaffTerminalSessionBody({
             </ul>
           )}
         </div>
+      </section>
+
+      <section className="pl-panel" aria-labelledby="pl-staff-units-heading" data-testid="staff-units-panel">
+        <div className="pl-panel-header">
+          <h4 id="pl-staff-units-heading" className="pl-ws-subheading">
+            {t.staff.unitsInventoryHeading}
+          </h4>
+        </div>
+        {!Array.isArray(counterUnits) || counterUnits.length === 0 ? (
+          <p className="pl-note pl-ws-compact-note" role="status">
+            {t.staff.unitsInventoryEmpty}
+          </p>
+        ) : (
+          <div className="pl-ws-staff-loans-grid">
+            {counterUnits.map((unit: BatteryUnitDto) => (
+              <article key={unit.id} className="pl-ws-staff-loan-card">
+                <div className="pl-ws-staff-loan-main">
+                  <strong className="pl-mono pl-tabular">{unit.serialCode}</strong>
+                  <span className="pl-note pl-tabular">
+                    {t.staff.unitStatuses[unit.status]} · {unit.chargePercent}%
+                  </span>
+                </div>
+                <div className="pl-ws-staff-loan-actions">
+                  <button
+                    type="button"
+                    className="pl-btn pl-ws-compact-btn"
+                    disabled={isBusy || rateLimited || unit.status === 'LOANED' || unit.status === 'AVAILABLE'}
+                    data-testid={`staff-unit-available-${unit.id}`}
+                    onClick={() => void handleUpdateUnitStatus(unit, 'AVAILABLE')}
+                  >
+                    {t.staff.unitMarkAvailable}
+                  </button>
+                  <button
+                    type="button"
+                    className="pl-btn pl-ws-compact-btn"
+                    disabled={isBusy || rateLimited || unit.status === 'LOANED' || unit.status === 'CHARGING'}
+                    data-testid={`staff-unit-charging-${unit.id}`}
+                    onClick={() => void handleUpdateUnitStatus(unit, 'CHARGING')}
+                  >
+                    {t.staff.unitMarkCharging}
+                  </button>
+                  <button
+                    type="button"
+                    className="pl-btn pl-ws-compact-btn"
+                    disabled={isBusy || rateLimited || unit.status === 'LOANED' || unit.status === 'DAMAGED'}
+                    data-testid={`staff-unit-damaged-${unit.id}`}
+                    onClick={() => void handleUpdateUnitStatus(unit, 'DAMAGED')}
+                  >
+                    {t.staff.unitMarkDamaged}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
       </section>
 
       {scannerOpen && (

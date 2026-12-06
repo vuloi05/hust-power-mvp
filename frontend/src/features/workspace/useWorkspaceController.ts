@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createApiClient,
-  createStudentSession,
   getActiveDesk,
   getCounters,
   getHealth,
@@ -61,7 +60,6 @@ interface WorkspaceApiBridge {
   readonly setLanguage: (language: string) => void;
   readonly setAuthToken: (token: string | null) => void;
   readonly setStaffToken: (token: string | null) => void;
-  readonly setStudentToken: (token: string | null) => void;
   readonly setRefreshAuth: (handler: () => Promise<string | null>) => void;
   readonly setOnUnauthorized: (handler: (path: string) => void) => void;
 }
@@ -70,7 +68,6 @@ function createWorkspaceApiBridge(nowMs: NowMsProvider): WorkspaceApiBridge {
   let currentLanguage = 'vi';
   let currentAuthToken: string | null = null;
   let currentStaffToken: string | null = null;
-  let currentStudentToken: string | null = null;
   let refreshAuthHandler: (() => Promise<string | null>) | undefined;
   let unauthorizedHandler: ((path: string) => void) | undefined;
 
@@ -78,7 +75,6 @@ function createWorkspaceApiBridge(nowMs: NowMsProvider): WorkspaceApiBridge {
     getLanguage: () => currentLanguage,
     getAuthToken: () => currentAuthToken,
     getStaffToken: () => currentStaffToken,
-    getStudentToken: () => currentStudentToken,
     refreshAuth: () => (refreshAuthHandler ? refreshAuthHandler() : Promise.resolve(null)),
     onUnauthorized: (path) => unauthorizedHandler?.(path),
     nowMs,
@@ -94,9 +90,6 @@ function createWorkspaceApiBridge(nowMs: NowMsProvider): WorkspaceApiBridge {
     },
     setStaffToken(token: string | null) {
       currentStaffToken = token;
-    },
-    setStudentToken(token: string | null) {
-      currentStudentToken = token;
     },
     setRefreshAuth(handler: () => Promise<string | null>) {
       refreshAuthHandler = handler;
@@ -157,10 +150,8 @@ export function useWorkspaceController() {
   const [fallbackTab, setFallbackTab] = useState<WorkspaceTab>('outlet-map');
   const [health, setHealth] = useState<HealthState>({ kind: 'checking' });
 
-  // Security rule: studentToken and staffSession live strictly in React state memory.
+  // Security rule: auth tokens and staffSession live strictly in React state memory.
   const [studentCode, setStudentCode] = useState<string>('');
-  const [studentToken, setStudentToken] = useState<string | null>(null);
-  const [studentSessionActive, setStudentSessionActive] = useState<boolean>(false);
   const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
 
   const [counters, setCounters] = useState<readonly CounterSummary[]>([]);
@@ -173,12 +164,10 @@ export function useWorkspaceController() {
   const [actionBanner, setActionBanner] = useState<ActionBanner | null>(null);
   const [rateLimitUntilMs, setRateLimitUntilMs] = useState<number | null>(null);
   const [isLeavingDesk, setIsLeavingDesk] = useState<boolean>(false);
-  const [studentFocusTick, setStudentFocusTick] = useState<number>(0);
   const [deskMutationSeq, setDeskMutationSeq] = useState<number>(0);
   const [lendingMutationSeq, setLendingMutationSeq] = useState<number>(0);
 
   const tRef = useRef(t);
-  const studentAbortRef = useRef<AbortController | null>(null);
   const studentRefreshAbortRef = useRef<AbortController | null>(null);
   const leaveDeskAbortRef = useRef<AbortController | null>(null);
   const isLeavingDeskRef = useRef<boolean>(false);
@@ -213,33 +202,45 @@ export function useWorkspaceController() {
     apiBridge.setAuthToken(auth.token);
   }, [apiBridge, auth.token]);
 
+  const syncRefreshedToken = useCallback(
+    (nextToken: string | null) => {
+      if (!nextToken) {
+        return;
+      }
+      apiBridge.setAuthToken(nextToken);
+      apiBridge.setStaffToken(nextToken);
+      // Keep AuthContext-mirrored staffSession (expiresAt === '') synced with refreshed token.
+      setStaffSession((prev) =>
+        prev && prev.expiresAt === '' ? { ...prev, token: nextToken } : prev,
+      );
+    },
+    [apiBridge],
+  );
+
+  const refreshAiAuthToken = useCallback(async (): Promise<string | null> => {
+    if (!auth.isProvided) {
+      return null;
+    }
+    const nextToken = await auth.refreshSession();
+    syncRefreshedToken(nextToken);
+    return nextToken;
+  }, [auth, syncRefreshedToken]);
+
   useEffect(() => {
-    apiBridge.setRefreshAuth(async () => {
-      if (!auth.isProvided) {
-        return null;
-      }
-      const nextToken = await auth.refreshSession();
-      if (nextToken) {
-        apiBridge.setAuthToken(nextToken);
-        apiBridge.setStaffToken(nextToken);
-        apiBridge.setStudentToken(nextToken);
-      }
-      return nextToken;
-    });
+    apiBridge.setRefreshAuth(refreshAiAuthToken);
     apiBridge.setOnUnauthorized(() => {
       if (auth.isProvided) {
         auth.notifyUnauthorized();
       }
     });
-  }, [apiBridge, auth]);
+  }, [apiBridge, auth, refreshAiAuthToken]);
 
   useEffect(() => {
-    apiBridge.setStaffToken(staffSession?.token ?? auth.token ?? null);
+    const effectiveToken = staffSession?.expiresAt
+      ? staffSession.token
+      : (auth.token ?? staffSession?.token ?? null);
+    apiBridge.setStaffToken(effectiveToken);
   }, [apiBridge, auth.token, staffSession]);
-
-  useEffect(() => {
-    apiBridge.setStudentToken(studentToken);
-  }, [apiBridge, studentToken]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -289,7 +290,6 @@ export function useWorkspaceController() {
 
   useEffect(() => {
     return () => {
-      studentAbortRef.current?.abort();
       studentRefreshAbortRef.current?.abort();
       leaveDeskAbortRef.current?.abort();
     };
@@ -310,10 +310,6 @@ export function useWorkspaceController() {
           if (scope === 'staff') {
             apiBridge.setStaffToken(null);
             setStaffSession(null);
-          } else if (scope === 'student' && !auth.isProvided) {
-            apiBridge.setStudentToken(null);
-            setStudentToken(null);
-            setStudentSessionActive(false);
           }
         }
 
@@ -336,7 +332,7 @@ export function useWorkspaceController() {
       setActionBanner(fallbackBanner);
       return fallbackBanner;
     },
-    [apiBridge, auth.isProvided, nowMs],
+    [apiBridge, nowMs],
   );
 
   const refreshHealth = useCallback(
@@ -417,23 +413,6 @@ export function useWorkspaceController() {
         if (!isStale()) {
           setActiveDesk(deskResult.value);
         }
-      } else if (
-        !useCookiePrincipal &&
-        !isAbortError(deskResult.reason) &&
-        deskResult.reason instanceof ApiError &&
-        deskResult.reason.status === 401
-      ) {
-        apiBridge.setStudentToken(null);
-        setStudentToken(null);
-        setStudentSessionActive(false);
-        try {
-          const retryDesk = await getActiveDesk(effectiveCode, apiClient, effectiveSignal);
-          if (!isStale()) {
-            setActiveDesk(retryDesk);
-          }
-        } catch {
-          // Preserve current state if retry also fails.
-        }
       }
 
       if (isStale()) {
@@ -444,26 +423,9 @@ export function useWorkspaceController() {
         if (!isStale()) {
           setLendingStatus(lendingResult.value);
         }
-      } else if (
-        !useCookiePrincipal &&
-        !isAbortError(lendingResult.reason) &&
-        lendingResult.reason instanceof ApiError &&
-        lendingResult.reason.status === 401
-      ) {
-        apiBridge.setStudentToken(null);
-        setStudentToken(null);
-        setStudentSessionActive(false);
-        try {
-          const retryLending = await getLendingStatus(effectiveCode, apiClient, effectiveSignal);
-          if (!isStale()) {
-            setLendingStatus(retryLending);
-          }
-        } catch {
-          // Preserve current state if retry also fails.
-        }
       }
     },
-    [apiBridge, apiClient, auth.isProvided, auth.status],
+    [apiClient, auth.isProvided, auth.status],
   );
 
   // Sync workspace state with AuthContext when mounted inside AuthProvider.
@@ -472,7 +434,9 @@ export function useWorkspaceController() {
       return undefined;
     }
 
+    studentRefreshAbortRef.current?.abort();
     const controller = new AbortController();
+    studentRefreshAbortRef.current = controller;
 
     async function syncAuthState() {
       await Promise.resolve();
@@ -484,8 +448,6 @@ export function useWorkspaceController() {
         studentGenRef.current += 1;
         activeStudentCodeRef.current = '';
         setStudentCode('');
-        setStudentToken(null);
-        setStudentSessionActive(false);
         setStaffSession(null);
         setActiveDesk(null);
         setLendingStatus(EMPTY_LENDING_STATUS);
@@ -498,8 +460,6 @@ export function useWorkspaceController() {
         const gen = ++studentGenRef.current;
         activeStudentCodeRef.current = code;
         setStudentCode(code);
-        setStudentToken(auth.token);
-        setStudentSessionActive(true);
         setStaffSession(
           user.role === 'ADMIN'
             ? {
@@ -518,8 +478,6 @@ export function useWorkspaceController() {
       studentGenRef.current += 1;
       activeStudentCodeRef.current = '';
       setStudentCode('');
-      setStudentToken(null);
-      setStudentSessionActive(false);
       setActiveDesk(null);
       setLendingStatus(EMPTY_LENDING_STATUS);
       setStaffSession({
@@ -581,89 +539,6 @@ export function useWorkspaceController() {
     });
   }, []);
 
-  const connectStudent = useCallback(
-    async (rawCode: string): Promise<boolean> => {
-      const trimmed = rawCode.trim();
-      if (!isValidStudentCode(trimmed)) {
-        setActionBanner({
-          kind: 'error',
-          message: tRef.current.student.invalidCodeError,
-          code: 'VALIDATION_ERROR',
-        });
-        return false;
-      }
-
-      studentAbortRef.current?.abort();
-      const controller = new AbortController();
-      studentAbortRef.current = controller;
-      const gen = ++studentGenRef.current;
-
-      let issuedToken: string | null = null;
-      let sessionActive = false;
-      try {
-        const session = await createStudentSession(trimmed, apiClient, controller.signal);
-        if (controller.signal.aborted || gen !== studentGenRef.current) {
-          return false;
-        }
-        issuedToken = session.token;
-        sessionActive = true;
-      } catch (error) {
-        if (isAbortError(error) || controller.signal.aborted || gen !== studentGenRef.current) {
-          return false;
-        }
-        if (
-          error instanceof ApiError &&
-          (error.code === 'RATE_LIMIT_EXCEEDED' ||
-            error.status === 429 ||
-            error.status === 400 ||
-            error.status === 401 ||
-            error.status === 403)
-        ) {
-          handleApiError(error, 'student');
-          return false;
-        }
-        issuedToken = null;
-        sessionActive = false;
-      }
-
-      if (controller.signal.aborted || gen !== studentGenRef.current) {
-        return false;
-      }
-      studentRefreshAbortRef.current?.abort();
-      const isSwitchingStudent = activeStudentCodeRef.current !== trimmed;
-      activeStudentCodeRef.current = trimmed;
-      setStudentCode(trimmed);
-      apiBridge.setStudentToken(issuedToken);
-      setStudentToken(issuedToken);
-      setStudentSessionActive(sessionActive);
-      if (isSwitchingStudent) {
-        setActiveDesk(null);
-        setLendingStatus(EMPTY_LENDING_STATUS);
-      }
-      setActionBanner(null);
-
-      await refreshStudentState(trimmed, controller.signal, gen);
-      return !controller.signal.aborted && gen === studentGenRef.current;
-    },
-    [apiBridge, apiClient, handleApiError, refreshStudentState],
-  );
-
-  const disconnectStudent = useCallback(() => {
-    studentGenRef.current += 1;
-    activeStudentCodeRef.current = '';
-    studentAbortRef.current?.abort();
-    studentAbortRef.current = null;
-    studentRefreshAbortRef.current?.abort();
-    studentRefreshAbortRef.current = null;
-    apiBridge.setStudentToken(null);
-    setStudentCode('');
-    setStudentToken(null);
-    setStudentSessionActive(false);
-    setActiveDesk(null);
-    setLendingStatus(EMPTY_LENDING_STATUS);
-    setActionBanner(null);
-  }, [apiBridge]);
-
   const requireStudentIdentity = useCallback((): StudentActionIdentity => {
     if (auth.isProvided) {
       if (auth.status === 'authenticated' && auth.user) {
@@ -690,7 +565,6 @@ export function useWorkspaceController() {
     if (isValidStudentCode(studentCode)) {
       return { authorized: true, studentCode: studentCode.trim() };
     }
-    setStudentFocusTick((prev) => prev + 1);
     setActionBanner({
       kind: 'info',
       message: tRef.current.student.requiredNotice,
@@ -702,7 +576,6 @@ export function useWorkspaceController() {
     if (isValidStudentCode(studentCode)) {
       return studentCode.trim();
     }
-    setStudentFocusTick((prev) => prev + 1);
     setActionBanner({
       kind: 'info',
       message: tRef.current.student.requiredNotice,
@@ -848,21 +721,10 @@ export function useWorkspaceController() {
   );
 
   const getAiAuthToken = useCallback((): string | null => {
-    return staffSession?.token ?? auth.token ?? studentToken ?? null;
-  }, [auth.token, staffSession?.token, studentToken]);
-
-  const refreshAiAuthToken = useCallback(async (): Promise<string | null> => {
-    if (!auth.isProvided) {
-      return null;
-    }
-    const nextToken = await auth.refreshSession();
-    if (nextToken) {
-      apiBridge.setAuthToken(nextToken);
-      apiBridge.setStaffToken(nextToken);
-      apiBridge.setStudentToken(nextToken);
-    }
-    return nextToken;
-  }, [apiBridge, auth]);
+    return staffSession?.expiresAt
+      ? staffSession.token
+      : (auth.token ?? staffSession?.token ?? null);
+  }, [auth.token, staffSession]);
 
   return {
     theme,
@@ -874,10 +736,6 @@ export function useWorkspaceController() {
     apiClient,
     tickNowMs,
     studentCode,
-    studentSessionActive,
-    studentFocusTick,
-    connectStudent,
-    disconnectStudent,
     requireStudentCode,
     requireStudentIdentity,
     staffSession,

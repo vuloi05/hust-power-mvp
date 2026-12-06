@@ -1,19 +1,28 @@
 import { StrictMode } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../../api';
 import { ApiError } from '../../api/problemDetail';
+import type { CurrentShiftsResponse } from '../../api/types';
 import { MotionShell } from '../../components/Layout/MotionShell';
+import { ClockProvider } from '../../config/clock';
 import { I18nProvider, useI18n } from '../../i18n';
 import { RouterProvider, Routes } from '../../router';
 import { HUST_DEFAULT_BUILDINGS } from '../spatial';
 import * as webglSupport from '../spatial/webglSupport';
 import type { WorkspaceController } from '../workspace';
-import { OutletMapWorkspace } from './OutletMapWorkspace';
+import {
+  OutletMapWorkspace,
+  SHIFT_RETRY_BACKOFF_MS,
+  computeNextShiftBoundaryDelayMs,
+  getShiftRefreshRetryDelayMs,
+} from './OutletMapWorkspace';
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
+  Reflect.deleteProperty(document, 'visibilityState');
   window.localStorage.clear();
   window.history.replaceState(null, '', '/map');
 });
@@ -48,15 +57,10 @@ function makeWorkspaceStub(): WorkspaceController {
     apiClient: createApiClient(),
     tickNowMs: Date.now(),
     studentCode: '20235768',
-    studentSessionActive: true,
-    studentFocusTick: 0,
-    connectStudent: vi.fn().mockResolvedValue(true),
-    disconnectStudent: vi.fn(),
     requireStudentCode: vi.fn().mockReturnValue('20235768'),
     requireStudentIdentity: vi.fn().mockReturnValue({
       authorized: true,
       studentCode: '20235768',
-      studentToken: null,
     }),
     staffSession: null,
     loginStaff: vi.fn().mockResolvedValue(true),
@@ -741,5 +745,1145 @@ describe('OutletMapWorkspace M3 behaviors', () => {
       expect(workspace.handleApiError).toHaveBeenCalledWith(apiErr, 'student');
       expect(workspace.refreshStudentState).toHaveBeenCalled();
     });
+  });
+
+  it('R14 fail-first (B3): omits preview selectedShiftCode when checking in or switching desks', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    const sentCheckInPayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 2,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [
+              {
+                id: 2,
+                code: 'CA_2',
+                nameVi: 'Ca 2',
+                nameEn: 'Shift 2',
+                nameJa: '2限',
+                startTime: '09:20',
+                endTime: '11:50',
+                active: true,
+              },
+              {
+                id: 3,
+                code: 'CA_3',
+                nameVi: 'Ca 3',
+                nameEn: 'Shift 3',
+                nameJa: '3限',
+                startTime: '12:30',
+                endTime: '15:00',
+                active: false,
+              },
+            ],
+            checkInOpen: true,
+            activeCheckInShiftCode: 'CA_2',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/D9-306/map')) {
+        return new Response(
+          JSON.stringify({
+            room: MOCK_D9_ROOMS[0],
+            desks: [
+              {
+                id: 501,
+                deskCode: 'A1',
+                gridX: 1,
+                gridY: 1,
+                elevationLevel: 0,
+                zone: 'WALL_OUTLET',
+                hasOutlet: true,
+                status: 'AVAILABLE',
+                totalPorts: 2,
+                freePorts: 2,
+                outletTypes: ['TWO_PIN'],
+                extensionCordRecommended: false,
+                activeHolderMasked: null,
+                lastVerifiedAt: null,
+                ports: [],
+              },
+            ],
+            nearbyAvailableRooms: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(
+          JSON.stringify({ rooms: MOCK_D9_ROOMS, resolvedShiftCode: 'CA_3', previewNextShift: true }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/check-in')) {
+        const parsed = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>;
+        sentCheckInPayloads.push(parsed);
+        return new Response(
+          JSON.stringify({
+            sessionId: 901,
+            deskId: 501,
+            deskCode: 'A1',
+            roomCode: 'D9-306',
+            status: 'ACTIVE',
+            checkedInAt: '2026-12-01T09:25:00Z',
+            autoResetAt: '2026-12-01T11:50:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const workspace = makeWorkspaceStub();
+    window.history.replaceState(null, '', '/map/D9/D9-306');
+    render(
+      <MotionShell>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <Routes
+              routes={[
+                { path: '/map/:buildingCode/:roomCode', element: <OutletMapWorkspace workspace={workspace} /> },
+              ]}
+            />
+          </RouterProvider>
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    const shiftSelect = (await screen.findByLabelText(
+      'Select academic shift to inspect outlet availability',
+    )) as HTMLSelectElement;
+    fireEvent.change(shiftSelect, { target: { value: 'CA_3' } });
+
+    const deskBtn = await screen.findByRole('button', { name: /\bA1\b/ });
+    fireEvent.click(deskBtn);
+    const checkInBtn = await screen.findByRole('button', { name: /Check in to this desk/ });
+    fireEvent.click(checkInBtn);
+
+    await waitFor(() => {
+      expect(sentCheckInPayloads.length).toBe(1);
+    });
+    expect(sentCheckInPayloads[0]?.shiftCode).toBeUndefined();
+  });
+
+  it('overlays OSM campus spatial fields from HUST_DEFAULT_BUILDINGS onto legacy API buildings while keeping live telemetry', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const d9Canonical = HUST_DEFAULT_BUILDINGS.find((b) => b.code === 'D9')!;
+    const legacyApiBuildings = HUST_DEFAULT_BUILDINGS.map((building) =>
+      building.code === 'D9'
+        ? {
+            ...building,
+            mapX: 99,
+            mapZ: -99,
+            footprintW: 2,
+            footprintD: 2,
+            height: 1,
+            floors: 99,
+            silhouetteType: 'CONTEXTUAL_SLAB' as const,
+            rotationY: 1.5,
+            availablePortsCount: 88,
+            totalDesks: 120,
+          }
+        : building,
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 1,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(legacyApiBuildings), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    window.history.replaceState(null, '', '/map');
+    const { container } = renderOutletMap();
+
+    const d9Button = await waitFor(() => {
+      const btn = container.querySelector(
+        '.pl-bp-building-btn[data-building-code="D9"]',
+      ) as HTMLButtonElement | null;
+      expect(btn).not.toBeNull();
+      expect(btn?.textContent).toContain('88');
+      return btn!;
+    });
+
+    const expectedLeft = Number((((d9Canonical.mapX - -68) / 136) * 100).toFixed(2));
+    const expectedWidth = Number(((d9Canonical.footprintW / 136) * 100).toFixed(2));
+    expect(Number.parseFloat(d9Button.style.left)).toBeCloseTo(expectedLeft, 2);
+    expect(Number.parseFloat(d9Button.style.width)).toBeCloseTo(expectedWidth, 2);
+  });
+});
+
+function makeShiftResponse(overrides: {
+  readonly code: CurrentShiftsResponse['currentShift']['code'];
+  readonly startTime: string;
+  readonly endTime: string;
+  readonly active: boolean;
+  readonly checkInOpen: boolean;
+  readonly activeCheckInShiftCode: CurrentShiftsResponse['activeCheckInShiftCode'];
+  readonly nextBoundaryAt?: string | null;
+}): CurrentShiftsResponse {
+  return {
+    currentShift: {
+      id: overrides.active ? 5 : 0,
+      code: overrides.code,
+      nameVi: overrides.code === 'BETWEEN_SHIFTS' ? 'Chuyển tiếp giữa ca' : 'Giờ tự học',
+      nameEn: overrides.code === 'BETWEEN_SHIFTS' ? 'Transition Between Shifts' : 'Self-Study',
+      nameJa: overrides.code === 'BETWEEN_SHIFTS' ? 'シフト切替中' : '自習',
+      startTime: overrides.startTime,
+      endTime: overrides.endTime,
+      active: overrides.active,
+      nextShiftCode: 'CA_1',
+    },
+    allShifts: [
+      {
+        id: 1,
+        code: 'CA_1',
+        nameVi: 'Ca 1',
+        nameEn: 'Shift 1',
+        nameJa: '1限',
+        startTime: '06:45',
+        endTime: '09:15',
+        active: false,
+      },
+      {
+        id: 5,
+        code: 'SELF_STUDY',
+        nameVi: 'Giờ tự học',
+        nameEn: 'Self-Study',
+        nameJa: '自習',
+        startTime: '17:45',
+        endTime: '21:30',
+        active: overrides.active,
+      },
+    ],
+    checkInOpen: overrides.checkInOpen,
+    activeCheckInShiftCode: overrides.activeCheckInShiftCode,
+    ...(overrides.nextBoundaryAt !== undefined
+      ? { nextBoundaryAt: overrides.nextBoundaryAt }
+      : {}),
+  };
+}
+
+describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh', () => {
+  it('computeNextShiftBoundaryDelayMs handles future nextBoundaryAt, ICT fallback, clock skew, and clamp bounds', () => {
+    const now091455 = Date.parse('2026-12-02T09:14:55+07:00');
+    const futureShifts = makeShiftResponse({
+      code: 'SELF_STUDY',
+      startTime: '06:45',
+      endTime: '09:15',
+      active: true,
+      checkInOpen: true,
+      activeCheckInShiftCode: 'CA_1',
+      nextBoundaryAt: '2026-12-02T09:15:00+07:00',
+    });
+    expect(computeNextShiftBoundaryDelayMs(futureShifts, now091455)).toBe(5250);
+
+    // Genuine future boundary 1ms ahead clamps to >= 250ms.
+    const almostBoundary = Date.parse('2026-12-02T09:14:59.999+07:00');
+    expect(computeNextShiftBoundaryDelayMs(futureShifts, almostBoundary)).toBe(251);
+
+    // >6h future boundary caps at 21_600_000ms.
+    const farShifts = makeShiftResponse({
+      code: 'BETWEEN_SHIFTS',
+      startTime: '21:30',
+      endTime: '06:45',
+      active: false,
+      checkInOpen: false,
+      activeCheckInShiftCode: null,
+      nextBoundaryAt: '2026-12-03T06:30:00+07:00',
+    });
+    const now220000 = Date.parse('2026-12-02T22:00:00+07:00');
+    expect(computeNextShiftBoundaryDelayMs(farShifts, now220000)).toBe(21_600_000);
+
+    // Missing nextBoundaryAt falls back to Asia/Ho_Chi_Minh shift/grace schedule (06:30 grace open).
+    const omittedShifts = makeShiftResponse({
+      code: 'BETWEEN_SHIFTS',
+      startTime: '21:30',
+      endTime: '06:45',
+      active: false,
+      checkInOpen: false,
+      activeCheckInShiftCode: null,
+    });
+    const now062955 = Date.parse('2026-12-03T06:29:55+07:00');
+    expect(computeNextShiftBoundaryDelayMs(omittedShifts, now062955)).toBe(5250);
+
+    // Client-ahead clock skew (nextBoundaryAt <= nowMs) MUST never return 250ms; falls back safely.
+    const clientAhead091502 = Date.parse('2026-12-02T09:15:02+07:00');
+    const skewDelay = computeNextShiftBoundaryDelayMs(futureShifts, clientAhead091502);
+    expect(skewDelay).toBe(Date.parse('2026-12-02T09:20:00+07:00') - clientAhead091502 + 250);
+
+    // Even 100ms before the next ICT boundary, stale nextBoundaryAt enforces >= 10_000ms backoff.
+    const clientNearNextEdge = Date.parse('2026-12-02T09:19:59.900+07:00');
+    expect(computeNextShiftBoundaryDelayMs(futureShifts, clientNearNextEdge)).toBeGreaterThanOrEqual(
+      10_000,
+    );
+  });
+
+  it('refreshes /shifts/current and workspace views across a scheduled shift boundary and updates check-in button live', async () => {
+    vi.useFakeTimers();
+    const startMs = Date.parse('2026-12-02T21:29:55+07:00');
+    vi.setSystemTime(startMs);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    let shiftPhase: 'open' | 'closed' = 'open';
+    const fetchUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      fetchUrls.push(url);
+      if (url.includes('/api/v1/shifts/current')) {
+        const payload =
+          shiftPhase === 'open'
+            ? makeShiftResponse({
+                code: 'SELF_STUDY',
+                startTime: '17:45',
+                endTime: '21:30',
+                active: true,
+                checkInOpen: true,
+                activeCheckInShiftCode: 'SELF_STUDY',
+                nextBoundaryAt: '2026-12-02T21:30:00+07:00',
+              })
+            : makeShiftResponse({
+                code: 'BETWEEN_SHIFTS',
+                startTime: '21:30',
+                endTime: '06:45',
+                active: false,
+                checkInOpen: false,
+                activeCheckInShiftCode: null,
+                nextBoundaryAt: '2026-12-03T06:30:00+07:00',
+              });
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/D9-306/map')) {
+        return new Response(
+          JSON.stringify({
+            room: MOCK_D9_ROOMS[0],
+            desks: [
+              {
+                id: 501,
+                deskCode: 'A1',
+                gridX: 1,
+                gridY: 1,
+                elevationLevel: 0,
+                zone: 'WALL_OUTLET',
+                hasOutlet: true,
+                status: 'AVAILABLE',
+                totalPorts: 2,
+                freePorts: 2,
+                outletTypes: ['TWO_PIN'],
+                extensionCordRecommended: false,
+                activeHolderMasked: null,
+                lastVerifiedAt: null,
+                ports: [],
+              },
+            ],
+            nearbyAvailableRooms: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const workspace = makeWorkspaceStub();
+    window.history.replaceState(null, '', '/map/D9/D9-306');
+    render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <MotionShell>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <Routes
+                routes={[
+                  {
+                    path: '/map/:buildingCode/:roomCode',
+                    element: <OutletMapWorkspace workspace={workspace} />,
+                  },
+                ]}
+              />
+            </RouterProvider>
+          </I18nProvider>
+        </MotionShell>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const deskBtn = screen.getByRole('button', { name: /\bA1\b/ });
+    fireEvent.click(deskBtn);
+    const checkInBtn = screen.getByRole('button', { name: /Check in to this desk/ }) as HTMLButtonElement;
+    expect(checkInBtn.disabled).toBe(false);
+
+    const callsBeforeBoundary = fetchUrls.length;
+    shiftPhase = 'closed';
+
+    // Advance past 21:30:00.250 ICT boundary.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5300);
+    });
+
+    const postBoundaryCalls = fetchUrls.slice(callsBeforeBoundary);
+    expect(postBoundaryCalls.some((u) => u.includes('/api/v1/shifts/current'))).toBe(true);
+    expect(postBoundaryCalls.some((u) => u.includes('/api/v1/topology/buildings'))).toBe(true);
+    expect(postBoundaryCalls.some((u) => u.includes('/api/v1/rooms?'))).toBe(true);
+    expect(postBoundaryCalls.some((u) => u.includes('/api/v1/rooms/D9-306/map'))).toBe(true);
+
+    const updatedCheckInBtn = screen.getByRole('button', {
+      name: /Check in to this desk/,
+    }) as HTMLButtonElement;
+    expect(updatedCheckInBtn.disabled).toBe(true);
+    expect(screen.getByText(/Desk check-in is only available during active/)).toBeTruthy();
+  });
+
+  it('refreshes /shifts/current on document visibilitychange (visible) and ignores hidden or rapid bursts', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2026-12-02T06:29:00+07:00'));
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    let shiftCallCount = 0;
+    let checkInOpen = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        shiftCallCount += 1;
+        return new Response(
+          JSON.stringify(
+            makeShiftResponse({
+              code: checkInOpen ? 'CA_1' : 'BETWEEN_SHIFTS',
+              startTime: checkInOpen ? '06:45' : '21:30',
+              endTime: checkInOpen ? '09:15' : '06:45',
+              active: checkInOpen,
+              checkInOpen,
+              activeCheckInShiftCode: checkInOpen ? 'CA_1' : null,
+              nextBoundaryAt: checkInOpen
+                ? '2026-12-02T09:15:00+07:00'
+                : '2026-12-02T06:30:00+07:00',
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/D9-306/map')) {
+        return new Response(
+          JSON.stringify({
+            room: MOCK_D9_ROOMS[0],
+            desks: [
+              {
+                id: 501,
+                deskCode: 'A1',
+                gridX: 1,
+                gridY: 1,
+                elevationLevel: 0,
+                zone: 'WALL_OUTLET',
+                hasOutlet: true,
+                status: 'AVAILABLE',
+                totalPorts: 2,
+                freePorts: 2,
+                outletTypes: ['TWO_PIN'],
+                extensionCordRecommended: false,
+                activeHolderMasked: null,
+                lastVerifiedAt: null,
+                ports: [],
+              },
+            ],
+            nearbyAvailableRooms: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub();
+    window.history.replaceState(null, '', '/map/D9/D9-306');
+    render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <MotionShell>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <Routes
+                routes={[
+                  {
+                    path: '/map/:buildingCode/:roomCode',
+                    element: <OutletMapWorkspace workspace={workspace} />,
+                  },
+                ]}
+              />
+            </RouterProvider>
+          </I18nProvider>
+        </MotionShell>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftCallCount).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /\bA1\b/ }));
+    expect(
+      (screen.getByRole('button', { name: /Check in to this desk/ }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Hidden visibilitychange must NOT refresh.
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(shiftCallCount).toBe(1);
+
+    // Visible visibilitychange refreshes shifts and enables check-in.
+    checkInOpen = true;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftCallCount).toBe(2);
+    expect(
+      (screen.getByRole('button', { name: /Check in to this desk/ }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    // Immediate burst (< 1000ms) is throttled.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(shiftCallCount).toBe(2);
+  });
+
+  it('prevents 250ms polling loops under client-ahead clock skew and cleans up timers, listeners, and AbortControllers on unmount', async () => {
+    vi.useFakeTimers();
+    // Client clock is 5s ahead of server boundary 09:15:00 ICT.
+    vi.setSystemTime(Date.parse('2026-12-02T09:15:05+07:00'));
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    let shiftFetchCount = 0;
+    let holdNextShiftFetch = false;
+    let lastShiftSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        shiftFetchCount += 1;
+        lastShiftSignal = init?.signal ?? undefined;
+        if (holdNextShiftFetch) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
+        return new Response(
+          JSON.stringify(
+            makeShiftResponse({
+              code: 'SELF_STUDY',
+              startTime: '06:45',
+              endTime: '09:15',
+              active: true,
+              checkInOpen: true,
+              activeCheckInShiftCode: 'CA_1',
+              nextBoundaryAt: '2026-12-02T09:15:00+07:00',
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const removeListenerSpy = vi.spyOn(document, 'removeEventListener');
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+
+    const workspace = makeWorkspaceStub();
+    window.history.replaceState(null, '', '/map');
+    const { unmount } = render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <MotionShell>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <Routes
+                routes={[{ path: '/map', element: <OutletMapWorkspace workspace={workspace} /> }]}
+              />
+            </RouterProvider>
+          </I18nProvider>
+        </MotionShell>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftFetchCount).toBe(1);
+
+    // Advance 5 seconds: zero 250ms polling loop occurs under clock skew!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(shiftFetchCount).toBe(1);
+
+    // Start an in-flight visibility refresh, then unmount before it settles.
+    holdNextShiftFetch = true;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(shiftFetchCount).toBe(2);
+    expect(lastShiftSignal?.aborted).toBe(false);
+
+    unmount();
+
+    expect(lastShiftSignal?.aborted).toBe(true);
+    expect(
+      removeListenerSpy.mock.calls.some(([eventName]) => eventName === 'visibilitychange'),
+    ).toBe(true);
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+
+    // Advancing past remaining boundary time after unmount must trigger zero fetches.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600_000);
+    });
+    expect(shiftFetchCount).toBe(2);
+  });
+
+  it('retries /shifts/current with bounded backoff (2s, 5s) when boundary refresh fails, recovers on 200, and resets retry state', async () => {
+    expect(SHIFT_RETRY_BACKOFF_MS).toEqual([2000, 5000, 15_000, 30_000]);
+    expect(getShiftRefreshRetryDelayMs(0)).toBe(2000);
+    expect(getShiftRefreshRetryDelayMs(3)).toBe(30_000);
+    expect(getShiftRefreshRetryDelayMs(4)).toBeNull();
+
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2026-12-02T09:14:55+07:00'));
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    let shiftCallCount = 0;
+    let remainingFailures = 0;
+    let shiftPhase: 'ca1' | 'between' | 'ca2' = 'ca1';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        shiftCallCount += 1;
+        if (remainingFailures > 0) {
+          remainingFailures -= 1;
+          return new Response(JSON.stringify({ code: 'SERVICE_UNAVAILABLE' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const payload =
+          shiftPhase === 'ca1'
+            ? makeShiftResponse({
+                code: 'CA_1',
+                startTime: '06:45',
+                endTime: '09:15',
+                active: true,
+                checkInOpen: true,
+                activeCheckInShiftCode: 'CA_1',
+                nextBoundaryAt: '2026-12-02T09:15:00+07:00',
+              })
+            : shiftPhase === 'between'
+              ? makeShiftResponse({
+                  code: 'BETWEEN_SHIFTS',
+                  startTime: '09:15',
+                  endTime: '09:20',
+                  active: false,
+                  checkInOpen: false,
+                  activeCheckInShiftCode: null,
+                  nextBoundaryAt: '2026-12-02T09:20:00+07:00',
+                })
+              : makeShiftResponse({
+                  code: 'CA_2',
+                  startTime: '09:20',
+                  endTime: '11:50',
+                  active: true,
+                  checkInOpen: true,
+                  activeCheckInShiftCode: 'CA_2',
+                  nextBoundaryAt: '2026-12-02T11:35:00+07:00',
+                });
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/D9-306/map')) {
+        return new Response(
+          JSON.stringify({
+            room: MOCK_D9_ROOMS[0],
+            desks: [
+              {
+                id: 501,
+                deskCode: 'A1',
+                gridX: 1,
+                gridY: 1,
+                elevationLevel: 0,
+                zone: 'WALL_OUTLET',
+                hasOutlet: true,
+                status: 'AVAILABLE',
+                totalPorts: 2,
+                freePorts: 2,
+                outletTypes: ['TWO_PIN'],
+                extensionCordRecommended: false,
+                activeHolderMasked: null,
+                lastVerifiedAt: null,
+                ports: [],
+              },
+            ],
+            nearbyAvailableRooms: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub();
+    window.history.replaceState(null, '', '/map/D9/D9-306');
+    render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <MotionShell>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <Routes
+                routes={[
+                  {
+                    path: '/map/:buildingCode/:roomCode',
+                    element: <OutletMapWorkspace workspace={workspace} />,
+                  },
+                ]}
+              />
+            </RouterProvider>
+          </I18nProvider>
+        </MotionShell>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftCallCount).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /\bA1\b/ }));
+    expect(
+      (screen.getByRole('button', { name: /Check in to this desk/ }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    // Boundary triggers at 09:15:00.250 ICT; fail boundary + retry 1, recover on retry 2.
+    shiftPhase = 'between';
+    remainingFailures = 2;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5300);
+    });
+    expect(shiftCallCount).toBe(2);
+    expect(
+      (screen.getByRole('button', { name: /Check in to this desk/ }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    // Retry 1 after 2_000ms (still 503).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(shiftCallCount).toBe(3);
+
+    // Retry 2 after 5_000ms -> returns 200 and updates check-in button immediately.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(shiftCallCount).toBe(4);
+    expect(
+      (screen.getByRole('button', { name: /Check in to this desk/ }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Retry attempt counter was reset: next boundary failure at 09:20:00 ICT (< 6h cap) starts again at 2_000ms.
+    shiftPhase = 'ca2';
+    remainingFailures = 1;
+    const msUntil0920 = Date.parse('2026-12-02T09:20:00.300+07:00') - Date.now();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(msUntil0920);
+    });
+    expect(shiftCallCount).toBe(5);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(shiftCallCount).toBe(6);
+    expect(
+      (screen.getByRole('button', { name: /Check in to this desk/ }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it('stops rapid backoff retries after 4 attempts (2s, 5s, 15s, 30s) and falls back to next shift boundary', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2026-12-02T09:14:55+07:00'));
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    let shiftCallCount = 0;
+    let shouldFailShift = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        shiftCallCount += 1;
+        if (shouldFailShift) {
+          return new Response(JSON.stringify({ code: 'SERVICE_UNAVAILABLE' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify(
+            makeShiftResponse({
+              code: 'CA_1',
+              startTime: '06:45',
+              endTime: '09:15',
+              active: true,
+              checkInOpen: true,
+              activeCheckInShiftCode: 'CA_1',
+              nextBoundaryAt: '2026-12-02T09:15:00+07:00',
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub();
+    window.history.replaceState(null, '', '/map');
+    render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <MotionShell>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <Routes
+                routes={[{ path: '/map', element: <OutletMapWorkspace workspace={workspace} /> }]}
+              />
+            </RouterProvider>
+          </I18nProvider>
+        </MotionShell>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftCallCount).toBe(1);
+
+    shouldFailShift = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5300);
+    });
+    expect(shiftCallCount).toBe(2);
+
+    for (const delayMs of [2000, 5000, 15_000, 30_000]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delayMs);
+      });
+    }
+    expect(shiftCallCount).toBe(6);
+
+    // Exhausted retries must not keep polling rapidly before 09:20:00 ICT boundary.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(shiftCallCount).toBe(6);
+
+    // Next HUST shift boundary (09:20:00 ICT, < 6h cap) still fires fallback refresh and recovers.
+    shouldFailShift = false;
+    const msUntil0920 = Date.parse('2026-12-02T09:20:00.300+07:00') - Date.now();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(msUntil0920);
+    });
+    expect(shiftCallCount).toBe(7);
+  });
+
+  it('clears pending shift retry timer on unmount and cancels pending retry when visibilitychange succeeds', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2026-12-02T21:29:55+07:00'));
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    let shiftCallCount = 0;
+    let shouldFailShift = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        shiftCallCount += 1;
+        if (shouldFailShift) {
+          return new Response(JSON.stringify({ code: 'SERVICE_UNAVAILABLE' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify(
+            makeShiftResponse({
+              code: 'SELF_STUDY',
+              startTime: '17:45',
+              endTime: '21:30',
+              active: true,
+              checkInOpen: true,
+              activeCheckInShiftCode: 'SELF_STUDY',
+              nextBoundaryAt: '2026-12-02T21:30:00+07:00',
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    window.history.replaceState(null, '', '/map');
+    const firstRender = render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <MotionShell>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <Routes
+                routes={[{ path: '/map', element: <OutletMapWorkspace workspace={workspace} /> }]}
+              />
+            </RouterProvider>
+          </I18nProvider>
+        </MotionShell>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftCallCount).toBe(1);
+
+    // Fail at boundary so retry timer (2_000ms) is armed, then recover via visibilitychange before 2_000ms.
+    shouldFailShift = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5300);
+    });
+    expect(shiftCallCount).toBe(2);
+    expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === 2000)).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    shouldFailShift = false;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftCallCount).toBe(3);
+
+    // Old 2_000ms retry timer must have been cancelled (no duplicate call at +1_000ms..+60_000ms).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(shiftCallCount).toBe(3);
+
+    firstRender.unmount();
+
+    // Part B: fail at boundary on fresh mount, then unmount while retry timer is pending.
+    shiftCallCount = 0;
+    vi.setSystemTime(Date.parse('2026-12-02T21:29:55+07:00'));
+    const secondRender = render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <MotionShell>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <Routes
+                routes={[{ path: '/map', element: <OutletMapWorkspace workspace={workspace} /> }]}
+              />
+            </RouterProvider>
+          </I18nProvider>
+        </MotionShell>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(shiftCallCount).toBe(1);
+
+    shouldFailShift = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5300);
+    });
+    expect(shiftCallCount).toBe(2);
+
+    secondRender.unmount();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(shiftCallCount).toBe(2);
   });
 });

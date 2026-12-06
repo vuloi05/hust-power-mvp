@@ -30,10 +30,6 @@ function makeWorkspaceStub(overrides: Partial<WorkspaceController> = {}): Worksp
     apiClient: createApiClient(),
     tickNowMs: Date.parse('2026-12-03T08:00:00Z'),
     studentCode: '20235768',
-    studentSessionActive: true,
-    studentFocusTick: 0,
-    connectStudent: vi.fn().mockResolvedValue(true),
-    disconnectStudent: vi.fn(),
     requireStudentCode: vi.fn().mockReturnValue('20235768'),
     requireStudentIdentity: vi.fn().mockReturnValue({ authorized: true, studentCode: '20235768' }),
     staffSession: null,
@@ -279,6 +275,10 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
     );
     expect(screen.queryByRole('link', { name: 'Unsafe' })).toBeNull();
 
+    const drawerEl = screen.getByRole('dialog');
+    expect(drawerEl.querySelector('.pl-ws-meta-line')).toBeNull();
+    expect(drawerEl.textContent).not.toMatch(/groq|openai\/gpt-oss-120b|120\s*token|180\s*ms/i);
+
     const confirmBtn = screen.getByRole('button', { name: 'Confirm & Execute' });
     fireEvent.click(confirmBtn);
     fireEvent.click(confirmBtn);
@@ -289,6 +289,8 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
     expect(screen.getByRole('link', { name: 'View Lending' }).getAttribute('href')).toBe(
       '/lending',
     );
+    expect(drawerEl.querySelector('.pl-ws-meta-line')).toBeNull();
+    expect(drawerEl.textContent).not.toMatch(/groq|openai\/gpt-oss-120b|120\s*token|180\s*ms/i);
   });
 
   it('shows localized FORBIDDEN_GUEST_CHAT banner and sign-in CTA without raw HTML injection', async () => {
@@ -1235,4 +1237,610 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
       expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     });
   });
+
+  it('R13 fail-first (C7): renders error banner after failed message turn with Retry button that does not duplicate user bubble', async () => {
+    const onClose = vi.fn();
+    let chatAttempts = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return authenticatedStudentMeResponse();
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return emptyHistoryResponse();
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        chatAttempts += 1;
+        if (chatAttempts === 1) {
+          return new Response(
+            JSON.stringify({ code: 'AI_UPSTREAM_UNAVAILABLE', detail: 'Temporary upstream outage' }),
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        return new Response(
+          sseStream([
+            'event: meta\ndata: {"conversationId":"conv-retry","role":"ROLE_STUDENT"}\n\n',
+            'event: done\ndata: {"conversationId":"conv-retry","role":"ROLE_STUDENT","reply":"Retry succeeded cleanly.","toolsUsed":[],"pendingAction":null,"stateChanged":[],"links":[],"usage":null}\n\n',
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub();
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={onClose}
+                  workspace={workspace}
+                  uiContext={{ currentRoute: '/map' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    await screen.findByText('Student');
+    const textarea = screen.getByLabelText('Ask HustPower AI Assistant') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Where is D9-T1?' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    const errorAlert = await screen.findByRole('alert');
+    const userBubbles = document.querySelectorAll('.pl-ai-msg.is-user');
+    expect(userBubbles).toHaveLength(1);
+    const lastUserBubble = userBubbles[userBubbles.length - 1]!;
+    // Error alert must follow the failed user bubble in DOM order.
+    expect(
+      Boolean(lastUserBubble.compareDocumentPosition(errorAlert) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    const retryBtn = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retryBtn);
+
+    expect(await screen.findByText('Retry succeeded cleanly.')).toBeTruthy();
+    expect(document.querySelectorAll('.pl-ai-msg.is-user')).toHaveLength(1);
+    expect(chatAttempts).toBe(2);
+  });
+
+  it('Item 1: refreshes once on streamAiChat 401, retries stream cleanly, keeps user signed in on post-refresh 401, and logs out once when refresh fails', async () => {
+    const onClose = vi.fn();
+    let currentToken = 'expired-student-jwt';
+    let refreshCallCount = 0;
+    let refreshShouldFail = false;
+    let chatShouldAlways401 = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return authenticatedStudentMeResponse();
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        refreshCallCount += 1;
+        if (refreshShouldFail) {
+          return new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        currentToken = 'fresh-student-jwt';
+        return new Response(
+          JSON.stringify({
+            token: currentToken,
+            expiresAt: '2026-12-06T00:00:00Z',
+            user: {
+              id: 10,
+              username: '20235768',
+              role: 'STUDENT',
+              displayName: 'Nguyen Minh Anh',
+              studentCode: '20235768',
+              counterCode: null,
+              mustSetPassword: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return emptyHistoryResponse();
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        const authHeader = new Headers(init?.headers).get('Authorization');
+        if (chatShouldAlways401 || authHeader !== 'Bearer fresh-student-jwt') {
+          return new Response(
+            JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'AI HMAC mismatch' }),
+            { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        return new Response(
+          sseStream([
+            'event: meta\ndata: {"conversationId":"conv-ok","role":"ROLE_STUDENT"}\n\n',
+            'event: done\ndata: {"conversationId":"conv-ok","role":"ROLE_STUDENT","reply":"D9-T1 has 6 batteries.","toolsUsed":[],"pendingAction":null,"stateChanged":[],"links":[],"usage":null}\n\n',
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const refreshAiAuthToken = vi.fn(async () => {
+      refreshCallCount += 1;
+      if (refreshShouldFail) {
+        return null;
+      }
+      currentToken = 'fresh-student-jwt';
+      return currentToken;
+    });
+    const workspace = makeWorkspaceStub({
+      getAiAuthToken: () => currentToken,
+      refreshAiAuthToken,
+    });
+
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={onClose}
+                  workspace={workspace}
+                  uiContext={{ currentRoute: '/map' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    await screen.findByText('Student');
+    const textarea = screen.getByLabelText('Ask HustPower AI Assistant') as HTMLTextAreaElement;
+
+    // 1. Expired token -> streamAiChat refreshes once and retries cleanly
+    fireEvent.change(textarea, { target: { value: 'Where is D9-T1?' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(await screen.findByText('D9-T1 has 6 batteries.')).toBeTruthy();
+    expect(refreshCallCount).toBe(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // 2. Retry still returns 401 after refresh succeeds -> shows HUST_POWER_AUTH_SECRET, keeps student signed in
+    chatShouldAlways401 = true;
+    fireEvent.change(textarea, { target: { value: 'Secret mismatch test' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    const mismatchAlert = await screen.findByRole('alert');
+    expect(mismatchAlert.textContent).toContain('HUST_POWER_AUTH_SECRET');
+    expect(screen.getByText('Student')).toBeTruthy();
+    expect(refreshCallCount).toBe(2);
+
+    // 3. Refresh fails -> logs out cleanly via AuthProvider (Student -> Guest), NEVER shows HUST_POWER_AUTH_SECRET
+    refreshShouldFail = true;
+    fireEvent.change(textarea, { target: { value: 'Expired session test' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.queryByText('Student')).toBeNull();
+      expect(screen.getByText('Guest')).toBeTruthy();
+    });
+    expect(screen.queryByText(/HUST_POWER_AUTH_SECRET/)).toBeNull();
+  });
+
+  it('Item 1: getAiHistory and confirmAiAction route 401/503 through resolveAiRequestError with single-flight refresh', async () => {
+    let staffToken = 'expired-staff-jwt';
+    let refreshCalls = 0;
+    const onUnauthorized = vi.fn();
+
+    const apiClient = createApiClient({
+      getAuthToken: () => staffToken,
+      getStaffToken: () => staffToken,
+      refreshAuth: async () => {
+        refreshCalls += 1;
+        staffToken = 'fresh-staff-jwt';
+        return staffToken;
+      },
+      onUnauthorized,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        const authHeader = new Headers(init?.headers).get('Authorization');
+
+        if (url.endsWith('/api/v1/auth/me')) {
+          return new Response(
+            JSON.stringify({
+              user: {
+                id: 3,
+                username: 'staff_d9',
+                role: 'STAFF',
+                displayName: 'Staff D9',
+                studentCode: null,
+                counterCode: 'D9-T1',
+                mustSetPassword: false,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/ai/history')) {
+          if (authHeader !== 'Bearer fresh-staff-jwt') {
+            return new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/problem+json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              conversationId: '',
+              conversations: [{ conversationId: 'conv-staff-1', title: 'Counter D9-T1' }],
+              messages: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/ai/chat')) {
+          return new Response(
+            sseStream([
+              'event: meta\ndata: {"conversationId":"conv-staff-1","role":"ROLE_STAFF"}\n\n',
+              'event: action\ndata: {"actionId":"act-staff-1","conversationId":"conv-staff-1","tool":"restock_counter","summary":"Restock D9-T1","params":{"counterId":1},"requiresConfirm":true,"status":"PENDING"}\n\n',
+              'event: done\ndata: {"conversationId":"conv-staff-1","role":"ROLE_STAFF","reply":"Confirm restock?","toolsUsed":[],"pendingAction":{"actionId":"act-staff-1","conversationId":"conv-staff-1","tool":"restock_counter","summary":"Restock D9-T1","params":{"counterId":1},"requiresConfirm":true,"status":"PENDING"},"stateChanged":[],"links":[],"usage":null}\n\n',
+            ]),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+        if (url.endsWith('/api/v1/ai/actions/confirm')) {
+          return new Response(
+            JSON.stringify({
+              status: 503,
+              code: 'SERVICE_UNAVAILABLE',
+              detail: 'HUST_POWER_AUTH_SECRET is missing',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      },
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: 3,
+              username: 'staff_d9',
+              role: 'STAFF',
+              displayName: 'Staff D9',
+              studentCode: null,
+              counterCode: 'D9-T1',
+              mustSetPassword: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        return new Response(
+          sseStream([
+            'event: meta\ndata: {"conversationId":"conv-staff-1","role":"ROLE_STAFF"}\n\n',
+            'event: action\ndata: {"actionId":"act-staff-1","conversationId":"conv-staff-1","tool":"restock_counter","summary":"Restock D9-T1","params":{"counterId":1},"requiresConfirm":true,"status":"PENDING"}\n\n',
+            'event: done\ndata: {"conversationId":"conv-staff-1","role":"ROLE_STAFF","reply":"Confirm restock?","toolsUsed":[],"pendingAction":{"actionId":"act-staff-1","conversationId":"conv-staff-1","tool":"restock_counter","summary":"Restock D9-T1","params":{"counterId":1},"requiresConfirm":true,"status":"PENDING"},"stateChanged":[],"links":[],"usage":null}\n\n',
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub({
+      apiClient,
+      getAiAuthToken: () => staffToken,
+      refreshAiAuthToken: async () => {
+        refreshCalls += 1;
+        staffToken = 'fresh-staff-jwt';
+        return staffToken;
+      },
+    });
+
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={vi.fn()}
+                  workspace={workspace}
+                  uiContext={{ currentRoute: '/staff' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    expect(await screen.findByText('Staff')).toBeTruthy();
+    expect(refreshCalls).toBe(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    const textarea = screen.getByLabelText('Ask HustPower AI Assistant') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Restock D9-T1' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    const confirmBtn = await screen.findByRole('button', { name: 'Confirm & Execute' });
+    fireEvent.click(confirmBtn);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('HUST_POWER_AUTH_SECRET');
+    expect(screen.getByText('Staff')).toBeTruthy();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('R14 Gate 2 (C1): surfaces HUST_POWER_AUTH_SECRET diagnostic and keeps user signed in on 503 SERVICE_UNAVAILABLE', async () => {
+    const onClose = vi.fn();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return authenticatedStudentMeResponse();
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return emptyHistoryResponse();
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        return new Response(
+          JSON.stringify({
+            status: 503,
+            code: 'SERVICE_UNAVAILABLE',
+            detail: 'HUST_POWER_AUTH_SECRET environment variable is empty',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub();
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={onClose}
+                  workspace={workspace}
+                  uiContext={{ currentRoute: '/map' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    await screen.findByText('Student');
+    const textarea = screen.getByLabelText('Ask HustPower AI Assistant') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Where is D9-T1?' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    const errorAlert = await screen.findByRole('alert');
+    expect(errorAlert.textContent).toContain('HUST_POWER_AUTH_SECRET');
+    expect(errorAlert.textContent).not.toMatch(/database probe/i);
+    expect(screen.getByText('Student')).toBeTruthy();
+  });
+
+  it.each([
+    {
+      role: 'STUDENT' as const,
+      aiRole: 'ROLE_STUDENT' as const,
+      badge: 'Student',
+      username: '20235768',
+      studentCode: '20235768',
+      counterCode: null,
+      route: '/map',
+    },
+    {
+      role: 'STAFF' as const,
+      aiRole: 'ROLE_STAFF' as const,
+      badge: 'Staff',
+      username: 'staff_d9',
+      studentCode: null,
+      counterCode: 'D9-T1',
+      route: '/staff',
+    },
+    {
+      role: 'ADMIN' as const,
+      aiRole: 'ROLE_ADMIN' as const,
+      badge: 'Admin',
+      username: 'admin_hust',
+      studentCode: null,
+      counterCode: null,
+      route: '/admin',
+    },
+  ])(
+    'never renders technical usage meta lines in restored history, new replies, retried replies, or tool confirmation bubbles for $role',
+    async ({ role, aiRole, badge, username, studentCode, counterCode, route }) => {
+      let chatCalls = 0;
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof Request
+              ? input.url
+              : String(input);
+
+        if (url.endsWith('/api/v1/auth/me')) {
+          return new Response(
+            JSON.stringify({
+              user: {
+                id: 42,
+                username,
+                role,
+                displayName: `Test ${badge}`,
+                studentCode,
+                counterCode,
+                mustSetPassword: false,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+
+        if (url.includes('/api/v1/ai/history') && url.includes('conversationId=conv-hist-1')) {
+          return new Response(
+            JSON.stringify({
+              conversationId: 'conv-hist-1',
+              conversations: [{ conversationId: 'conv-hist-1', title: 'Restored D9 check' }],
+              messages: [
+                {
+                  id: 1,
+                  role: 'user',
+                  content: 'Check D9-306 history',
+                  createdAt: '2026-12-06T03:00:00Z',
+                },
+                {
+                  id: 2,
+                  role: 'assistant',
+                  content: 'History reply: D9-306 has 4 free ports.',
+                  createdAt: '2026-12-06T03:00:02Z',
+                  toolsUsed: ['lookup_rooms'],
+                  links: [{ label: 'Open D9-306', to: '/map/D9/D9-306' }],
+                  provider: 'groq',
+                  model: 'openai/gpt-oss-120b',
+                  promptTokens: 90,
+                  completionTokens: 30,
+                  latencyMs: 180,
+                },
+                {
+                  id: 3,
+                  role: 'tool',
+                  content: 'History tool: D9-T1 confirmed.',
+                  createdAt: '2026-12-06T03:00:05Z',
+                  toolsUsed: ['create_quick_hold'],
+                  provider: 'groq',
+                  model: 'openai/gpt-oss-120b',
+                  promptTokens: 40,
+                  completionTokens: 20,
+                  latencyMs: 95,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+
+        if (url.includes('/api/v1/ai/history')) {
+          return new Response(
+            JSON.stringify({
+              conversationId: '',
+              conversations: [{ conversationId: 'conv-hist-1', title: 'Restored D9 check' }],
+              messages: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+
+        if (url.endsWith('/api/v1/ai/chat')) {
+          chatCalls += 1;
+          if (chatCalls === 1) {
+            return new Response(
+              JSON.stringify({ code: 'AI_UPSTREAM_UNAVAILABLE', detail: 'Temporary outage' }),
+              { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+            );
+          }
+          return new Response(
+            sseStream([
+              `event: meta\ndata: {"conversationId":"conv-live-1","role":"${aiRole}"}\n\n`,
+              'event: delta\ndata: {"text":"Retried live reply ready."}\n\n',
+              `event: action\ndata: {"actionId":"act-role-${role}","conversationId":"conv-live-1","tool":"create_quick_hold","summary":"Execute action for ${role}","params":{"counterId":1},"requiresConfirm":true,"status":"PENDING"}\n\n`,
+              `event: done\ndata: {"conversationId":"conv-live-1","role":"${aiRole}","reply":"Retried live reply ready.","toolsUsed":["prepare_quick_hold"],"pendingAction":{"actionId":"act-role-${role}","conversationId":"conv-live-1","tool":"create_quick_hold","summary":"Execute action for ${role}","params":{"counterId":1},"requiresConfirm":true,"status":"PENDING"},"stateChanged":[],"links":[],"usage":{"provider":"groq","model":"openai/gpt-oss-120b","promptTokens":90,"completionTokens":30,"totalTokens":120,"latencyMs":180}}\n\n`,
+            ]),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+
+        if (url.endsWith('/api/v1/ai/actions/confirm')) {
+          return new Response(
+            JSON.stringify({
+              executed: true,
+              tool: 'create_quick_hold',
+              result: { holdId: 101 },
+              message: `Tool bubble confirmed for ${role}.`,
+              stateChanged: ['lending'],
+              links: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+
+      const workspace = makeWorkspaceStub({ studentCode: studentCode ?? undefined });
+
+      render(
+        <ClockProvider>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <AuthProvider>
+                <MotionShell>
+                  <AiAssistantDrawer
+                    isOpen
+                    onClose={vi.fn()}
+                    workspace={workspace}
+                    uiContext={{ currentRoute: route }}
+                  />
+                </MotionShell>
+              </AuthProvider>
+            </RouterProvider>
+          </I18nProvider>
+        </ClockProvider>,
+      );
+
+      expect(await screen.findByText(badge)).toBeTruthy();
+
+      const assertNoUsageMetaInDrawer = () => {
+        const dialog = screen.getByRole('dialog');
+        expect(dialog.querySelector('.pl-ws-meta-line')).toBeNull();
+        expect(dialog.textContent).not.toMatch(
+          /groq|openai\/gpt-oss-120b|120\s*token|180\s*ms|60\s*token|95\s*ms/i,
+        );
+      };
+
+      // 1. Restored conversation history carrying provider/model/tokens/latency
+      const historyBtn = screen.getByRole('button', { name: 'Conversation history' });
+      fireEvent.click(historyBtn);
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Restored D9 check' }));
+
+      expect(await screen.findByText('History reply: D9-306 has 4 free ports.')).toBeTruthy();
+      expect(await screen.findByText('History tool: D9-T1 confirmed.')).toBeTruthy();
+      assertNoUsageMetaInDrawer();
+
+      // 2. Prompt fails once -> Retry succeeds with usage payload -> Tool confirmation bubble
+      const textarea = screen.getByLabelText('Ask HustPower AI Assistant');
+      fireEvent.change(textarea, { target: { value: `Check status for ${role}` } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+      const retryBtn = await screen.findByRole('button', { name: 'Retry' });
+      fireEvent.click(retryBtn);
+
+      expect(await screen.findByText('Retried live reply ready.')).toBeTruthy();
+      assertNoUsageMetaInDrawer();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Execute' }));
+      expect(await screen.findByText(`Tool bubble confirmed for ${role}.`)).toBeTruthy();
+      assertNoUsageMetaInDrawer();
+    },
+  );
 });

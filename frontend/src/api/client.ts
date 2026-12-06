@@ -1,5 +1,10 @@
 import { loadAppConfig } from '../config/env';
-import { ApiError, isJsonContentType, parseApiError } from './problemDetail';
+import {
+  ApiError,
+  isJsonContentType,
+  parseApiError,
+  type AuthRefreshStatus,
+} from './problemDetail';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -18,6 +23,7 @@ export interface ApiRequestOptions {
   readonly studentToken?: string;
   readonly staffAuth?: boolean;
   readonly keepalive?: boolean;
+  readonly skipAuthRefresh?: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -39,13 +45,29 @@ const NON_REFRESHABLE_AUTH_PATHS = new Set<string>([
   '/v1/auth/google',
   '/v1/auth/refresh',
   '/v1/auth/logout',
-  '/v1/auth/me',
   '/v1/auth/providers',
   '/v1/auth/staff-login',
-  '/v1/auth/student-session',
   '/v1/auth/forgot-password',
   '/v1/auth/reset-password',
 ]);
+
+function cloneApiErrorWithAuth(
+  error: ApiError,
+  authRefreshStatus: AuthRefreshStatus,
+  authUnauthorizedDispatched: boolean,
+): ApiError {
+  return new ApiError({
+    status: error.status,
+    code: error.code,
+    detail: error.detail,
+    violations: error.violations,
+    suggestedAlternatives: error.suggestedAlternatives,
+    retryAfterSeconds: error.retryAfterSeconds,
+    rateLimitRemaining: error.rateLimitRemaining,
+    authRefreshStatus,
+    authUnauthorizedDispatched,
+  });
+}
 
 export interface ApiClient {
   request<T>(path: string, options?: ApiRequestOptions): Promise<T>;
@@ -97,12 +119,57 @@ export function createApiClient(config: ApiClientConfig = {}): ApiClient {
   const basePath = config.basePath ?? loadAppConfig().apiBasePath;
   const fetchFn = config.fetchImpl ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
   const nowFn = config.nowMs ?? (() => Date.now());
+  interface SingleFlightRefreshResult {
+    readonly token: string | null;
+    readonly dispatchUnauthorizedOnce: (failedPath: string) => boolean;
+  }
+  let inFlightRefresh: Promise<SingleFlightRefreshResult> | null = null;
+
+  // Per-client single-flight lock prevents parallel 401s from colliding on rotating refresh tokens
+  // and ensures a failed refresh batch notifies onUnauthorized at most once.
+  async function refreshAuthSingleFlight(): Promise<SingleFlightRefreshResult> {
+    const refreshFn = config.refreshAuth;
+    if (!refreshFn) {
+      return {
+        token: null,
+        dispatchUnauthorizedOnce: () => false,
+      };
+    }
+    if (inFlightRefresh) {
+      return inFlightRefresh;
+    }
+    const task = (async (): Promise<SingleFlightRefreshResult> => {
+      let unauthorizedDispatched = false;
+      const dispatchUnauthorizedOnce = (failedPath: string): boolean => {
+        if (!config.onUnauthorized) {
+          return false;
+        }
+        if (!unauthorizedDispatched) {
+          unauthorizedDispatched = true;
+          config.onUnauthorized(failedPath);
+        }
+        return true;
+      };
+      try {
+        const nextToken = await refreshFn();
+        const normalized = nextToken && nextToken.trim().length > 0 ? nextToken : null;
+        return { token: normalized, dispatchUnauthorizedOnce };
+      } catch {
+        return { token: null, dispatchUnauthorizedOnce };
+      } finally {
+        inFlightRefresh = null;
+      }
+    })();
+    inFlightRefresh = task;
+    return task;
+  }
 
   async function executeRequest<T>(
     path: string,
     options: ApiRequestOptions,
     isRetry: boolean,
     overrideToken?: string,
+    refreshSucceeded = false,
   ): Promise<T> {
     const method = options.method ?? 'GET';
     const url = buildUrl(basePath, path, options.query);
@@ -160,29 +227,49 @@ export function createApiClient(config: ApiClientConfig = {}): ApiClient {
 
     if (!response.ok) {
       const apiError = await parseApiError(response, nowFn());
-      if (
-        apiError.status === 401 &&
-        !isRetry &&
-        !NON_REFRESHABLE_AUTH_PATHS.has(path) &&
-        !options.signal?.aborted &&
-        config.refreshAuth
-      ) {
-        const nextToken = await config.refreshAuth();
-        if (options.signal?.aborted) {
-          throw new DOMException('Aborted', 'AbortError');
+      if (apiError.status === 401) {
+        const normalizedPath = path.split('?')[0] ?? path;
+        const isAiPath = normalizedPath.startsWith('/v1/ai/');
+        const canTriggerUnauthorized =
+          !normalizedPath.startsWith('/v1/auth/') ||
+          normalizedPath === '/v1/auth/setup-password';
+        const canRefreshAuth =
+          !isRetry &&
+          !options.skipAuthRefresh &&
+          !NON_REFRESHABLE_AUTH_PATHS.has(normalizedPath) &&
+          !options.signal?.aborted &&
+          Boolean(config.refreshAuth);
+
+        if (canRefreshAuth) {
+          const refreshResult = await refreshAuthSingleFlight();
+          if (options.signal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          if (refreshResult.token) {
+            return executeRequest<T>(path, options, true, refreshResult.token, true);
+          }
+          const shouldDispatchUnauthorized =
+            !options.signal?.aborted &&
+            canTriggerUnauthorized &&
+            refreshResult.dispatchUnauthorizedOnce(path);
+          throw cloneApiErrorWithAuth(apiError, 'failed', shouldDispatchUnauthorized);
         }
-        if (nextToken) {
-          return executeRequest<T>(path, options, true, nextToken);
+
+        if (isAiPath) {
+          // On /v1/ai/*, post-refresh 401 means ai-service rejected a freshly minted JWT (secret mismatch); do not log out.
+          const status: AuthRefreshStatus = refreshSucceeded ? 'succeeded' : 'skipped';
+          throw cloneApiErrorWithAuth(apiError, status, false);
         }
+
+        const shouldDispatchUnauthorized =
+          !options.signal?.aborted && canTriggerUnauthorized && Boolean(config.onUnauthorized);
+        if (shouldDispatchUnauthorized) {
+          config.onUnauthorized?.(path);
+        }
+        const status: AuthRefreshStatus = refreshSucceeded ? 'succeeded' : 'skipped';
+        throw cloneApiErrorWithAuth(apiError, status, shouldDispatchUnauthorized);
       }
 
-      if (
-        !options.signal?.aborted &&
-        apiError.status === 401 &&
-        (!path.startsWith('/v1/auth/') || path === '/v1/auth/setup-password')
-      ) {
-        config.onUnauthorized?.(path);
-      }
       throw apiError;
     }
 

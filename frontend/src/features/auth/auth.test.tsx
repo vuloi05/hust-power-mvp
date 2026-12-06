@@ -1719,4 +1719,50 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Change account' }));
     expect(screen.getByRole('button', { name: 'Send Reset Code' })).toBeTruthy();
   });
+
+  it('Item 1: hydrateSession sends skipAuthRefresh on /v1/auth/me so unauthenticated mount calls /v1/auth/refresh at most once', async () => {
+    window.history.replaceState(null, '', '/map');
+    let meCalls = 0;
+    let refreshCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        meCalls += 1;
+        return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        refreshCalls += 1;
+        return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    function AuthStatusProbe() {
+      const auth = useAuth();
+      return <span data-testid="hydrate-status">{auth.status}</span>;
+    }
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AuthProvider>
+            <AuthStatusProbe />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('hydrate-status').textContent).toBe('unauthenticated');
+    });
+    expect(meCalls).toBe(1);
+    expect(refreshCalls).toBe(1);
+  });
 });

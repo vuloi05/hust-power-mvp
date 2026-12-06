@@ -12,7 +12,6 @@ import {
 } from './activeIndicators';
 import { HealthBadge } from './HealthBadge';
 import { LanguageSwitcher } from './LanguageSwitcher';
-import { StudentSessionChip } from './StudentSessionChip';
 import { TabStatusIndicator } from './TabStatusIndicator';
 import { ThemeToggle } from './ThemeToggle';
 import type { HealthState, WorkspaceTab } from './types';
@@ -28,11 +27,6 @@ export interface HeaderBarProps {
   readonly currentUser?: AuthUser | null;
   readonly onSignOut?: () => void;
   readonly isSigningOut?: boolean;
-  readonly studentCode: string;
-  readonly studentSessionActive: boolean;
-  readonly studentFocusTick: number;
-  readonly onConnectStudent: (code: string) => Promise<boolean>;
-  readonly onDisconnectStudent: () => void;
   readonly onOpenGuide: () => void;
   readonly onOpenLegend: () => void;
   readonly onOpenAiAssistant?: (opener?: HTMLButtonElement | null) => void;
@@ -70,11 +64,6 @@ export function HeaderBar({
   currentUser = null,
   onSignOut,
   isSigningOut = false,
-  studentCode,
-  studentSessionActive,
-  studentFocusTick,
-  onConnectStudent,
-  onDisconnectStudent,
   onOpenGuide,
   onOpenLegend,
   onOpenAiAssistant,
@@ -297,13 +286,14 @@ export function HeaderBar({
                       )}
                     </>
                   ) : (
-                    <StudentSessionChip
-                      studentCode={studentCode}
-                      sessionTokenActive={studentSessionActive}
-                      focusTriggerTick={studentFocusTick}
-                      onConnect={onConnectStudent}
-                      onDisconnect={onDisconnectStudent}
-                    />
+                    <Link
+                      to="/login"
+                      className="pl-btn pl-btn-primary pl-ws-compact-btn"
+                      onClick={() => setIsAccountMenuOpen(false)}
+                    >
+                      <Icon name="pl-user" size={16} />
+                      <span>{t.ai.signInCta}</span>
+                    </Link>
                   )}
                 </div>
 

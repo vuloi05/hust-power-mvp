@@ -285,7 +285,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
         return new Response(
           JSON.stringify({
             token: 'ephemeral-staff-jwt-secret-test',
-            role: 'ROLE_STAFF',
+            role: 'ROLE_ADMIN',
             counterCode: 'D9-T1',
             expiresAt: '2026-12-01T18:00:00Z',
           }),
@@ -830,7 +830,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
         return new Response(
           JSON.stringify({
             token: 'staff-token-switch-test',
-            role: 'ROLE_STAFF',
+            role: 'ROLE_ADMIN',
             counterCode: 'D9-T1',
             expiresAt: '2026-12-01T18:00:00Z',
           }),
@@ -1029,12 +1029,16 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/v1/staff/loans?') && url.includes('studentCode=20235776')) {
+      if (
+        (url.includes('/api/v1/staff/loans/lookup') || url.includes('/api/v1/staff/loans?')) &&
+        url.includes('studentCode=20235776')
+      ) {
         return new Response(
           JSON.stringify([
             {
               loanId: 888,
               studentCode: '20235776',
+              counterId: 4,
               counterCode: 'TQB-T4',
               batterySerial: 'PB100-TQB-88',
               batteryChargePercent: 95,
@@ -1049,7 +1053,10 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/v1/staff/loans?') && url.includes('studentCode=20239999')) {
+      if (
+        (url.includes('/api/v1/staff/loans/lookup') || url.includes('/api/v1/staff/loans?')) &&
+        url.includes('studentCode=20239999')
+      ) {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1159,10 +1166,11 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
 
     const matchedBanner = await screen.findByTestId('staff-matched-loan-banner');
     expect(matchedBanner.textContent).toContain('#888 · 20235776 · PB100-TQB-88 · TQB-T4');
-    const crossCounterUrl = requestedUrls.find((u) => u.includes('studentCode=20235776'));
+    const crossCounterUrl = requestedUrls.find(
+      (u) => u.includes('/api/v1/staff/loans/lookup') && u.includes('studentCode=20235776'),
+    );
     expect(crossCounterUrl).toBeTruthy();
     expect(crossCounterUrl).not.toContain('counterId=');
-    expect(crossCounterUrl).toContain('status=ACTIVE%2COVERDUE');
 
     const loanIdInput = screen.getByLabelText('Mã lượt mượn (Loan ID)') as HTMLInputElement;
     const noteInput = screen.getByLabelText('Ghi chú tình trạng thiết bị') as HTMLInputElement;
@@ -1188,5 +1196,736 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(restockBtn.disabled).toBe(true);
     expect(screen.getByTestId('staff-restock-zero-notice')).toBeTruthy();
     expect(restockCalls).toBe(0);
+  });
+
+  it('R13 fail-first (A4, B4, B5, C4): CountersGrid uses Ready badge and StaffTerminalPanel locks ROLE_STAFF counter, renders pending holds, return unit status, and units inventory', async () => {
+    const gridRender = render(
+      <I18nProvider initialLanguage="en">
+        <MotionShell>
+          <CountersGrid
+            counters={SAMPLE_COUNTERS}
+            selectedCounterId={1}
+            isLoading={false}
+            onSelectCounter={vi.fn()}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+    expect(screen.getByText('Ready')).toBeTruthy();
+    expect(screen.queryByText('Live Telemetry')).toBeNull();
+    gridRender.unmount();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'powerlink-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: 'CA_1',
+            shiftLabel: 'Ca 1',
+            autoResetAt: '2026-12-01T09:15:00Z',
+            serverNow: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify(SAMPLE_COUNTERS), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'staff-jwt',
+            username: 'staff_d9',
+            role: 'ROLE_STAFF',
+            counterCode: 'D9-T1',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/holds')) {
+        return new Response(
+          JSON.stringify([
+            {
+              holdId: 901,
+              counterId: 1,
+              counterCode: 'D9-T1',
+              studentCode: '20235768',
+              pickupCode: 'PL-9010',
+              qrPayload: 'powerlink://hold/PL-9010/20235768',
+              needExtensionCord: true,
+              laptopBatteryPercent: 25,
+              status: 'HELD',
+              heldAt: '2026-12-01T08:00:00Z',
+              expiresAt: '2026-12-01T08:05:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/counters/1/units')) {
+        return new Response(
+          JSON.stringify([
+            { id: 101, serialCode: 'PL-D9-T1-01', chargePercent: 45, status: 'CHARGING' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    function StaffPanelHarness() {
+      const workspace = useWorkspaceController();
+      return <StaffTerminalPanel workspace={workspace} />;
+    }
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:01:00Z')}>
+        <I18nProvider initialLanguage="en">
+          <MotionShell>
+            <StaffPanelHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Staff Username'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in as Staff' }));
+
+    expect(await screen.findByText(/Counter: D9-T1/)).toBeTruthy();
+    expect(screen.queryByTestId('staff-active-counter-select')).toBeNull();
+    expect(screen.getByTestId('staff-assigned-counter-lock').textContent).toContain('D9-T1');
+    expect(await screen.findByText('PL-9010')).toBeTruthy();
+    expect(screen.getByTestId('staff-hold-checkout-901')).toBeTruthy();
+    expect(screen.getByTestId('staff-return-unit-status')).toBeTruthy();
+    expect(await screen.findByText('PL-D9-T1-01')).toBeTruthy();
+    expect(fetchSpy).toHaveBeenCalled();
+  });
+
+  it('A4 race regression: ROLE_STAFF (TC-T1) never queries counterId=1 while counters are still loading', async () => {
+    const requestedUrls: string[] = [];
+    let resolveCounters!: (res: Response) => void;
+    const deferredCounters = new Promise<Response>((resolve) => {
+      resolveCounters = resolve;
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      requestedUrls.push(url);
+
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'powerlink-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: 'CA_1',
+            shiftLabel: 'Ca 1',
+            autoResetAt: '2026-12-01T09:15:00Z',
+            serverNow: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/counters')) {
+        return deferredCounters;
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'staff-tc-jwt',
+            username: 'staff_tc',
+            role: 'ROLE_STAFF',
+            counterCode: 'TC-T1',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/counters/1/') || url.includes('counterId=1')) {
+        return new Response(
+          JSON.stringify({
+            code: 'FORBIDDEN_STUDENT_SCOPE',
+            detail: 'Staff counter scope TC-T1 forbids accessing counterId=1.',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/counters/2/units')) {
+        return new Response(
+          JSON.stringify([
+            { id: 201, serialCode: 'PL-TC-T1-01', chargePercent: 100, status: 'AVAILABLE' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/holds') || url.includes('/api/v1/staff/loans')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    function StaffPanelHarness() {
+      const workspace = useWorkspaceController();
+      return <StaffTerminalPanel workspace={workspace} />;
+    }
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:01:00Z')}>
+        <I18nProvider initialLanguage="en">
+          <MotionShell>
+            <StaffPanelHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Staff Username'), { target: { value: 'staff_tc' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in as Staff' }));
+
+    expect(await screen.findByText(/Counter: TC-T1/)).toBeTruthy();
+
+    // Flush microtasks while /api/v1/counters is still pending.
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const wrongCounterRequests = requestedUrls.filter(
+      (u) => u.includes('/api/v1/staff/counters/1/') || u.includes('counterId=1'),
+    );
+    expect(wrongCounterRequests).toEqual([]);
+
+    const tcCounter: CounterSummary = {
+      ...SAMPLE_COUNTERS[0]!,
+      id: 2,
+      code: 'TC-T1',
+      buildingCode: 'TC',
+    };
+    resolveCounters(
+      new Response(JSON.stringify([SAMPLE_COUNTERS[0]!, tcCounter]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    expect(await screen.findByText('PL-TC-T1-01')).toBeTruthy();
+    await waitFor(() => {
+      expect(requestedUrls.some((u) => u.includes('/api/v1/staff/counters/2/units'))).toBe(true);
+    });
+    expect(requestedUrls.some((u) => u.includes('/api/v1/staff/counters/1/') || u.includes('counterId=1'))).toBe(
+      false,
+    );
+  });
+
+  it('R14 fail-first (A4, B1, B2, B4): cross-counter lookup via /v1/staff/loans/lookup, ICT hold time, localized unit statuses, and scoped inline alerts', async () => {
+    window.localStorage.setItem('powerlink.auth.user', 'staff_tc');
+    window.localStorage.setItem('powerlink.auth.role', 'STAFF');
+    window.localStorage.setItem('powerlink.auth.counter', 'TC-T1');
+    const requestedUrls: string[] = [];
+
+    const tcCounter: CounterSummary = {
+      ...SAMPLE_COUNTERS[0]!,
+      id: 2,
+      code: 'TC-T1',
+      buildingCode: 'TC',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'staff-tc-jwt',
+            username: 'staff_tc',
+            role: 'ROLE_STAFF',
+            counterCode: 'TC-T1',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: 3,
+              username: 'staff_tc',
+              role: 'STAFF',
+              displayName: 'Staff TC',
+              studentCode: null,
+              counterCode: 'TC-T1',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/counters')) {
+        return new Response(JSON.stringify([SAMPLE_COUNTERS[0]!, tcCounter]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/staff/counters/2/units')) {
+        if (init?.method === 'PATCH') {
+          return new Response(
+            JSON.stringify({
+              id: 201,
+              serialCode: 'PL-TC-T1-01',
+              chargePercent: 100,
+              status: 'CHARGING',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            { id: 201, serialCode: 'PL-TC-T1-01', chargePercent: 100, status: 'CHARGING' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/holds')) {
+        return new Response(
+          JSON.stringify([
+            {
+              holdId: 91,
+              pickupCode: 'PL-0004',
+              studentCode: '20235768',
+              counterCode: 'TC-T1',
+              status: 'HELD',
+              needExtensionCord: false,
+              expiresAt: '2026-12-01T01:30:45Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans/lookup')) {
+        return new Response(
+          JSON.stringify([
+            {
+              loanId: 881,
+              studentCode: '20239999',
+              counterId: 1,
+              counterCode: 'D9-T1',
+              batterySerial: 'PL-100W-D9-09',
+              status: 'ACTIVE',
+              checkedOutAt: '2026-12-01T01:00:00Z',
+              dueAt: '2026-12-01T03:00:00Z',
+              hasExtensionCord: false,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/staff/loans/checkout')) {
+        const bodyText = typeof init?.body === 'string' ? init.body : '';
+        if (bodyText.includes('"holdId":91')) {
+          return new Response(
+            JSON.stringify({
+              code: 'CONFLICT_WRONG_COUNTER',
+              detail: 'Hold 91 belongs to counter D9-T1, not TC-T1.',
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 'FORBIDDEN_WALK_IN_DISABLED',
+            detail: 'Walk-in checkout disabled.',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/staff/loans/881/return')) {
+        return new Response(
+          JSON.stringify({
+            code: 'FORBIDDEN_COUNTER_SCOPE',
+            detail: 'Counter scope mismatch.',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    function StaffPanelHarness() {
+      const workspace = useWorkspaceController();
+      return <StaffTerminalPanel workspace={workspace} />;
+    }
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:01:00Z')}>
+        <I18nProvider initialLanguage="en">
+          <MotionShell>
+            <StaffPanelHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Staff Username'), { target: { value: 'staff_tc' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in as Staff' }));
+
+    // B1: Hold expiresAt 2026-12-01T01:30:45Z must display in Asia/Ho_Chi_Minh (+07:00 -> 08:30:45), NOT 01:30:45
+    expect(await screen.findByText(/PL-0004/)).toBeTruthy();
+    expect(screen.getByText(/08:30:45/)).toBeTruthy();
+    expect(screen.queryByText(/01:30:45/)).toBeNull();
+
+    // B2: Localized unit status label on unit card instead of raw CHARGING enum
+    const unitMeta = await screen.findByText(/· 100%/);
+    expect(unitMeta.textContent).not.toContain('CHARGING');
+    expect(unitMeta.textContent).toContain('Charging');
+
+    // B4 (Pending Holds): inline role="alert" inside Pending Holds section on CONFLICT_WRONG_COUNTER
+    const holdCheckoutBtn = screen.getByRole('button', { name: 'Checkout Hold' });
+    fireEvent.click(holdCheckoutBtn);
+    const holdsSection = document.querySelector('section[aria-labelledby="pl-staff-holds-heading"]')!;
+    await waitFor(() => {
+      const holdAlert = holdsSection.querySelector('[role="alert"]');
+      expect(holdAlert).not.toBeNull();
+      expect(holdAlert?.textContent).toMatch(/different counter|counter/i);
+    });
+
+    // B4 (Quick Checkout): inline role="alert" inside Quick Checkout section on FORBIDDEN_WALK_IN_DISABLED
+    const quickInput = screen.getByLabelText('Student ID or Pickup QR Payload');
+    fireEvent.change(quickInput, { target: { value: '20237777' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Checkout 100W Unit' }));
+    const checkoutSection = document.querySelector('section[aria-labelledby="pl-staff-checkout-heading"]')!;
+    await waitFor(() => {
+      const checkoutAlert = checkoutSection.querySelector('[role="alert"]');
+      expect(checkoutAlert).not.toBeNull();
+      expect(checkoutAlert?.textContent).toMatch(/walk-in|disabled|registered/i);
+    });
+
+    // A4: Narrow lookup via /v1/staff/loans/lookup matches cross-counter D9-T1 loan for ROLE_STAFF
+    fireEvent.change(screen.getByTestId('staff-return-lookup-input'), {
+      target: { value: '20239999' },
+    });
+    fireEvent.click(screen.getByTestId('staff-return-lookup-submit'));
+    const matchedBanner = await screen.findByTestId('staff-matched-loan-banner');
+    expect(matchedBanner.textContent).toContain('D9-T1');
+    expect(matchedBanner.textContent).toContain('PL-100W-D9-09');
+    expect(requestedUrls.some((u) => u.includes('/api/v1/staff/loans/lookup'))).toBe(true);
+
+    // B4 (Return/Swap): inline role="alert" inside Return/Swap section on FORBIDDEN_COUNTER_SCOPE
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Return' }));
+    const returnSection = document.querySelector('section[aria-labelledby="pl-staff-return-heading"]')!;
+    await waitFor(() => {
+      const returnAlert = returnSection.querySelector('[role="alert"]');
+      expect(returnAlert).not.toBeNull();
+      expect(returnAlert?.textContent).toMatch(/counter|scope/i);
+    });
+
+    // Gate 2 (B4): editing checkout secondary fields clears checkoutInlineError, and editing return secondary fields clears returnInlineError
+    fireEvent.change(screen.getByLabelText('Hold ID (optional)'), { target: { value: '99' } });
+    expect(checkoutSection.querySelector('[role="alert"]')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Condition note (optional)'), { target: { value: 'Minor scuff' } });
+    expect(returnSection.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('R14 Gate 2 (B4): clears inline errors and matched loan when Admin switches counter and supports student-bound hold QR 404 fallback', async () => {
+    const tcCounter: CounterSummary = {
+      ...SAMPLE_COUNTERS[0]!,
+      id: 2,
+      code: 'TC-T1',
+      buildingCode: 'TC',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'admin-jwt',
+            username: 'admin_hust',
+            role: 'ROLE_ADMIN',
+            counterCode: 'D9-T1',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/counters')) {
+        return new Response(JSON.stringify([SAMPLE_COUNTERS[0]!, tcCounter]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/staff/holds')) {
+        return new Response(
+          JSON.stringify([
+            {
+              holdId: 42,
+              counterId: 1,
+              counterCode: 'D9-T1',
+              studentCode: '20235776',
+              pickupCode: 'PL-0042',
+              qrPayload: 'powerlink://hold/PL-0042/20235776',
+              needExtensionCord: false,
+              status: 'HELD',
+              heldAt: '2026-12-01T08:00:00Z',
+              expiresAt: '2026-12-01T08:05:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans/lookup')) {
+        return new Response(JSON.stringify({ code: 'RESOURCE_NOT_FOUND' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.includes('/api/v1/staff/loans/checkout')) {
+        return new Response(
+          JSON.stringify({ code: 'CONFLICT_WRONG_COUNTER', detail: 'Wrong counter' }),
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans')) {
+        return new Response(
+          JSON.stringify([
+            {
+              loanId: 777,
+              studentCode: '20235776',
+              counterCode: 'D9-T1',
+              batterySerial: 'PL-100W-D9-07',
+              batteryChargePercent: 90,
+              hasExtensionCord: false,
+              status: 'ACTIVE',
+              checkedOutAt: '2026-12-01T07:30:00Z',
+              dueAt: '2026-12-01T09:30:00Z',
+              extensionCount: 0,
+              maxExtensions: 2,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    function StaffPanelHarness() {
+      const workspace = useWorkspaceController();
+      return <StaffTerminalPanel workspace={workspace} />;
+    }
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:01:00Z')}>
+        <I18nProvider initialLanguage="en">
+          <MotionShell>
+            <StaffPanelHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Staff Username'), { target: { value: 'admin_hust' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in as Staff' }));
+
+    expect(await screen.findByText(/PL-0042/)).toBeTruthy();
+
+    // Lookup via full student-bound hold QR uses 404 fallback and resolves embedded studentCode -> loan #777
+    fireEvent.change(screen.getByTestId('staff-return-lookup-input'), {
+      target: { value: 'powerlink://hold/PL-0042/20235776' },
+    });
+    fireEvent.click(screen.getByTestId('staff-return-lookup-submit'));
+    const banner = await screen.findByTestId('staff-matched-loan-banner');
+    expect(banner.textContent).toContain('#777');
+
+    // Trigger inline error on holds section, then switch counter -> clears error + matched banner
+    fireEvent.click(screen.getByRole('button', { name: 'Checkout Hold' }));
+    const holdsSection = document.querySelector('section[aria-labelledby="pl-staff-holds-heading"]')!;
+    await waitFor(() => {
+      expect(holdsSection.querySelector('[role="alert"]')).not.toBeNull();
+    });
+
+    fireEvent.change(screen.getByTestId('staff-active-counter-select'), { target: { value: '2' } });
+    expect(holdsSection.querySelector('[role="alert"]')).toBeNull();
+    expect(screen.queryByTestId('staff-matched-loan-banner')).toBeNull();
+  });
+
+  it('R15 fail-first (Item 4): rejects bare pickup-code and legacy hold locally without calling lookup API or bypassing via local hold pickupCode', async () => {
+    const lookupCalls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/staff/loans/lookup')) {
+        lookupCalls.push(url);
+        return new Response(
+          JSON.stringify([
+            {
+              loanId: 777,
+              studentCode: '20235776',
+              counterId: 1,
+              counterCode: 'D9-T1',
+              batterySerial: 'PL-100W-D9-07',
+              status: 'ACTIVE',
+              checkedOutAt: '2026-12-01T07:30:00Z',
+              dueAt: '2026-12-01T09:30:00Z',
+              hasExtensionCord: false,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/staff-login')) {
+        return new Response(
+          JSON.stringify({
+            token: 'staff-jwt',
+            username: 'staff_d9',
+            role: 'ROLE_STAFF',
+            counterCode: 'D9-T1',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/counters')) {
+        return new Response(JSON.stringify([SAMPLE_COUNTERS[0]!]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/staff/holds')) {
+        return new Response(
+          JSON.stringify([
+            {
+              holdId: 42,
+              counterId: 1,
+              counterCode: 'D9-T1',
+              studentCode: '20235776',
+              pickupCode: 'PL-0042',
+              qrPayload: 'powerlink://hold/PL-0042/20235776',
+              needExtensionCord: false,
+              status: 'HELD',
+              heldAt: '2026-12-01T08:00:00Z',
+              expiresAt: '2026-12-01T08:05:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/staff/loans')) {
+        return new Response(
+          JSON.stringify([
+            {
+              loanId: 777,
+              studentCode: '20235776',
+              counterCode: 'D9-T1',
+              batterySerial: 'PL-100W-D9-07',
+              batteryChargePercent: 90,
+              hasExtensionCord: false,
+              status: 'ACTIVE',
+              checkedOutAt: '2026-12-01T07:30:00Z',
+              dueAt: '2026-12-01T09:30:00Z',
+              extensionCount: 0,
+              maxExtensions: 2,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    function StaffPanelHarness() {
+      const workspace = useWorkspaceController();
+      return <StaffTerminalPanel workspace={workspace} />;
+    }
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:01:00Z')}>
+        <I18nProvider initialLanguage="en">
+          <MotionShell>
+            <StaffPanelHarness />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Staff Username'), { target: { value: 'staff_d9' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'demo-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in as Staff' }));
+
+    expect(await screen.findByText(/PL-0042/)).toBeTruthy();
+
+    const lookupInput = screen.getByTestId('staff-return-lookup-input') as HTMLInputElement;
+    expect(lookupInput.placeholder).not.toContain('PL-xxxx');
+
+    const returnSection = document.querySelector('section[aria-labelledby="pl-staff-return-heading"]')!;
+
+    // 1. Bare pickup code PL-0042 must be rejected locally without calling /v1/staff/loans/lookup
+    fireEvent.change(lookupInput, { target: { value: 'PL-0042' } });
+    fireEvent.click(screen.getByTestId('staff-return-lookup-submit'));
+    await waitFor(() => {
+      const alertEl = returnSection.querySelector('[role="alert"]');
+      expect(alertEl).not.toBeNull();
+      expect(alertEl?.textContent).toMatch(/student|hold qr/i);
+    });
+    expect(lookupCalls).toHaveLength(0);
+    expect(screen.queryByTestId('staff-matched-loan-banner')).toBeNull();
+
+    // 2. Legacy hold URI POWERLINK:HOLD:42:PL-0042 must also be rejected locally without calling lookup API
+    fireEvent.change(lookupInput, { target: { value: 'POWERLINK:HOLD:42:PL-0042' } });
+    fireEvent.click(screen.getByTestId('staff-return-lookup-submit'));
+    await waitFor(() => {
+      const alertEl = returnSection.querySelector('[role="alert"]');
+      expect(alertEl).not.toBeNull();
+      expect(alertEl?.textContent).toMatch(/student|hold qr/i);
+    });
+    expect(lookupCalls).toHaveLength(0);
+    expect(screen.queryByTestId('staff-matched-loan-banner')).toBeNull();
+
+    // 3. Full student-bound hold QR powerlink://hold/PL-0042/20235776 succeeds via lookup API
+    fireEvent.change(lookupInput, { target: { value: 'powerlink://hold/PL-0042/20235776' } });
+    fireEvent.click(screen.getByTestId('staff-return-lookup-submit'));
+    const banner = await screen.findByTestId('staff-matched-loan-banner');
+    expect(banner.textContent).toContain('#777');
+    expect(lookupCalls).toHaveLength(1);
+    expect(lookupCalls[0]).toContain('loanQr=powerlink%3A%2F%2Fhold%2FPL-0042%2F20235776');
+    expect(returnSection.querySelector('[role="alert"]')).toBeNull();
   });
 });

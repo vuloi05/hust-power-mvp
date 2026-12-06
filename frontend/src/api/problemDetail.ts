@@ -4,6 +4,8 @@ export const PROBLEM_CODES = [
   'INVALID_CREDENTIALS',
   'INVALID_RESET_CODE',
   'FORBIDDEN_STUDENT_SCOPE',
+  'FORBIDDEN_WALK_IN_DISABLED',
+  'FORBIDDEN_COUNTER_SCOPE',
   'FORBIDDEN_GUEST_CHAT',
   'RESOURCE_NOT_FOUND',
   'METHOD_NOT_ALLOWED',
@@ -12,6 +14,7 @@ export const PROBLEM_CODES = [
   'ACTIVE_LIMIT_REACHED',
   'HOLD_EXPIRED',
   'INVALID_STATE_TRANSITION',
+  'CONFLICT_WRONG_COUNTER',
   'DUPLICATE_USER',
   'RATE_LIMIT_EXCEEDED',
   'INTERNAL_ERROR',
@@ -38,6 +41,8 @@ export interface SuggestedCounter {
   readonly availableExtensionCords: number;
 }
 
+export type AuthRefreshStatus = 'succeeded' | 'failed' | 'skipped';
+
 export interface ApiErrorOptions {
   readonly status: number;
   readonly code: ProblemCode;
@@ -46,6 +51,8 @@ export interface ApiErrorOptions {
   readonly suggestedAlternatives?: readonly SuggestedCounter[];
   readonly retryAfterSeconds?: number;
   readonly rateLimitRemaining?: number;
+  readonly authRefreshStatus?: AuthRefreshStatus;
+  readonly authUnauthorizedDispatched?: boolean;
 }
 
 export class ApiError extends Error {
@@ -56,6 +63,8 @@ export class ApiError extends Error {
   readonly suggestedAlternatives: readonly SuggestedCounter[];
   readonly retryAfterSeconds?: number;
   readonly rateLimitRemaining?: number;
+  readonly authRefreshStatus?: AuthRefreshStatus;
+  readonly authUnauthorizedDispatched?: boolean;
 
   constructor(options: ApiErrorOptions) {
     super(options.detail ?? options.code);
@@ -67,6 +76,8 @@ export class ApiError extends Error {
     this.suggestedAlternatives = options.suggestedAlternatives ?? [];
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.rateLimitRemaining = options.rateLimitRemaining;
+    this.authRefreshStatus = options.authRefreshStatus;
+    this.authUnauthorizedDispatched = options.authUnauthorizedDispatched;
   }
 }
 
