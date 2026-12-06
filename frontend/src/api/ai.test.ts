@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { en } from '../i18n';
 import {
   confirmAiAction,
   createApiClient,
@@ -7,6 +8,8 @@ import {
   getAiHistory,
   getAiRouterStatus,
   getAiUsageAnalytics,
+  isAiAuthSecret503,
+  resolveAiRequestError,
   streamAiChat,
   updateAiAdminConfig,
 } from './index';
@@ -160,67 +163,65 @@ describe('AI Service API client', () => {
     });
   });
 
-  it('retries streamAiChat once on 401 when refreshAuth succeeds and notifies on failure', async () => {
-    let callCount = 0;
-    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
-      callCount += 1;
-      if (callCount === 1) {
-        return new Response(
-          JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }),
-          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          conversationId: 'conv-refreshed',
-          role: 'ROLE_STUDENT',
-          reply: 'Refreshed ok',
-          toolsUsed: [],
-          pendingAction: null,
-          stateChanged: [],
-          links: [],
-          usage: {
-            provider: 'groq',
-            model: 'openai/gpt-oss-120b',
-            promptTokens: 10,
-            completionTokens: 5,
-            totalTokens: 15,
-            latencyMs: 50,
-          },
+  it('Item 1: refreshes once and retries streamAiChat on 401 before onError, and never refreshes on 403', async () => {
+    const refreshAuth = vi.fn(async () => 'fresh-token');
+    const onUnauthorized = vi.fn();
+    const onError = vi.fn();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
         }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          sseStreamFromChunks([
+            'event: meta\ndata: {"conversationId":"conv-refreshed","role":"ROLE_STUDENT"}\n\n',
+            'event: done\ndata: {"conversationId":"conv-refreshed","role":"ROLE_STUDENT","reply":"Refreshed stream OK","toolsUsed":[],"pendingAction":null,"stateChanged":[],"links":[],"usage":{"provider":"groq","model":"openai/gpt-oss-120b","promptTokens":10,"completionTokens":5,"totalTokens":15,"latencyMs":50}}\n\n',
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 403, code: 'FORBIDDEN_GUEST_CHAT' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/problem+json' },
+        }),
       );
-    });
 
-    const refreshed = await streamAiChat({
-      request: { message: 'Retry test' },
+    const res = await streamAiChat({
+      request: { message: '401 test' },
       getAuthToken: () => 'expired-token',
-      refreshAuth: async () => 'fresh-token',
+      refreshAuth,
+      onUnauthorized,
+      onError,
       fetchImpl: fetchMock,
     });
 
-    expect(callCount).toBe(2);
-    expect(refreshed?.conversationId).toBe('conv-refreshed');
-
-    const onUnauthorized = vi.fn();
-    const failFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(JSON.stringify({ status: 403, code: 'FORBIDDEN_GUEST_CHAT' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/problem+json' },
-      }),
+    expect(res?.reply).toBe('Refreshed stream OK');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect((fetchMock.mock.calls[1]?.[1]?.headers as Headers).get('Authorization')).toBe(
+      'Bearer fresh-token',
     );
 
     try {
       await streamAiChat({
         request: { message: 'Guest disabled' },
+        refreshAuth,
         onUnauthorized,
-        fetchImpl: failFetch,
+        fetchImpl: fetchMock,
       });
       expect.unreachable('Expected ApiError');
     } catch (err) {
       expect(err).toBeInstanceOf(ApiError);
       expect((err as ApiError).code).toBe('FORBIDDEN_GUEST_CHAT');
     }
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
@@ -262,23 +263,17 @@ describe('AI Service API client', () => {
     ]);
   });
 
-  it('throws AbortError and skips onUnauthorized/onError when aborted during 401 refreshAuth or JSON parse', async () => {
+  it('throws AbortError and skips onUnauthorized/onError when aborted during fetch or JSON parse', async () => {
     const controller = new AbortController();
     const onUnauthorized = vi.fn();
     const onError = vi.fn();
-    const refreshAuth = vi.fn(async () => {
-      controller.abort();
-      return 'refreshed-jwt';
-    });
 
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
-          status: 401,
-          headers: { 'Content-Type': 'application/problem+json' },
-        }),
-      )
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        throw new DOMException('Aborted', 'AbortError');
+      })
       .mockResolvedValueOnce({
         status: 200,
         ok: true,
@@ -288,15 +283,13 @@ describe('AI Service API client', () => {
 
     await expect(
       streamAiChat({
-        request: { message: 'Abort during refresh' },
+        request: { message: 'Abort during fetch' },
         signal: controller.signal,
-        refreshAuth,
         onUnauthorized,
         onError,
         fetchImpl: fetchMock,
       }),
     ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(refreshAuth).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(onUnauthorized).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
@@ -310,5 +303,224 @@ describe('AI Service API client', () => {
       }),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('Item 1: streamAiChat handles post-refresh 401 secret mismatch without logout, failed refresh with single logout, and 503 detail', async () => {
+    const onUnauthorized = vi.fn();
+    const refreshAuth = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('fresh-jwt')
+      .mockResolvedValueOnce(null);
+    const onError = vi.fn();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // Case A: initial 401 -> refresh succeeds -> retry STILL 401 -> authRefreshStatus: 'succeeded', no logout
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'AI HMAC mismatch' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'AI HMAC mismatch' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      )
+      // Case B: initial 401 -> refresh returns null -> authRefreshStatus: 'failed', onUnauthorized once
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF', detail: 'Token expired' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      )
+      // Case C: 503 HUST_POWER_AUTH_SECRET
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 503,
+            code: 'SERVICE_UNAVAILABLE',
+            detail: 'HUST_POWER_AUTH_SECRET is not configured',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      );
+
+    await expect(
+      streamAiChat({
+        request: { message: 'Where is D9?' },
+        getAuthToken: () => 'valid-user-jwt',
+        refreshAuth,
+        onUnauthorized,
+        onError,
+        fetchImpl: fetchMock,
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      authRefreshStatus: 'succeeded',
+      authUnauthorizedDispatched: false,
+    });
+    expect(refreshAuth).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    await expect(
+      streamAiChat({
+        request: { message: 'Expired session' },
+        getAuthToken: () => 'expired-user-jwt',
+        refreshAuth,
+        onUnauthorized,
+        onError,
+        fetchImpl: fetchMock,
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      authRefreshStatus: 'failed',
+      authUnauthorizedDispatched: true,
+    });
+    expect(refreshAuth).toHaveBeenCalledTimes(2);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(2);
+
+    await expect(
+      streamAiChat({
+        request: { message: 'Check secret 503' },
+        getAuthToken: () => 'valid-user-jwt',
+        refreshAuth,
+        onUnauthorized,
+        onError,
+        fetchImpl: fetchMock,
+      }),
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      detail: 'HUST_POWER_AUTH_SECRET is not configured',
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('Item 1: resolveAiRequestError and isAiAuthSecret503 handle 503, failed-refresh 401, succeeded-refresh 401, and fallback /v1/auth/me probe', async () => {
+    expect(
+      isAiAuthSecret503(
+        new ApiError({
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          detail: 'HUST_POWER_AUTH_SECRET missing',
+        }),
+      ),
+    ).toBe(true);
+    expect(isAiAuthSecret503(new ApiError({ status: 503, code: 'SERVICE_UNAVAILABLE' }))).toBe(
+      false,
+    );
+
+    const onUnauthorized = vi.fn();
+    let meStatus = 200;
+    const client = createApiClient({
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/auth/me')) {
+          return meStatus === 200
+            ? new Response(JSON.stringify({ user: { id: 1, username: 'u', role: 'STUDENT' } }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              })
+            : new Response(JSON.stringify({ status: 401, code: 'UNAUTHORIZED_STAFF' }), {
+                status: 401,
+                headers: { 'Content-Type': 'application/problem+json' },
+              });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    // 1. 503 secret mismatch -> secret-mismatch, no logout
+    const res503 = await resolveAiRequestError({
+      error: new ApiError({
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        detail: 'HUST_POWER_AUTH_SECRET missing',
+      }),
+      apiClient: client,
+      t: en,
+      onUnauthorized,
+    });
+    expect(res503).toEqual({
+      kind: 'secret-mismatch',
+      message: en.ai.authSecretMismatchDiagnostic,
+    });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    // 2. 401 authRefreshStatus === 'failed' & already dispatched -> unauthorized, NEVER secret mismatch, no duplicate logout
+    const resFailedDispatched = await resolveAiRequestError({
+      error: new ApiError({
+        status: 401,
+        code: 'UNAUTHORIZED_STAFF',
+        authRefreshStatus: 'failed',
+        authUnauthorizedDispatched: true,
+      }),
+      apiClient: client,
+      t: en,
+      onUnauthorized,
+    });
+    expect(resFailedDispatched.kind).toBe('unauthorized');
+    expect(resFailedDispatched.message).not.toContain('HUST_POWER_AUTH_SECRET');
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    // 3. 401 authRefreshStatus === 'failed' & NOT dispatched -> calls onUnauthorized once
+    const resFailedNotDispatched = await resolveAiRequestError({
+      error: new ApiError({
+        status: 401,
+        code: 'UNAUTHORIZED_STAFF',
+        authRefreshStatus: 'failed',
+        authUnauthorizedDispatched: false,
+      }),
+      apiClient: client,
+      t: en,
+      onUnauthorized,
+    });
+    expect(resFailedNotDispatched.kind).toBe('unauthorized');
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    // 4. 401 authRefreshStatus === 'succeeded' -> secret-mismatch, NO logout
+    const resSucceeded = await resolveAiRequestError({
+      error: new ApiError({
+        status: 401,
+        code: 'UNAUTHORIZED_STAFF',
+        authRefreshStatus: 'succeeded',
+      }),
+      apiClient: client,
+      t: en,
+      onUnauthorized,
+    });
+    expect(resSucceeded).toEqual({
+      kind: 'secret-mismatch',
+      message: en.ai.authSecretMismatchDiagnostic,
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    // 5. Fallback 401 (no authRefreshStatus) -> probes /v1/auth/me (200 -> secret-mismatch; 401 -> unauthorized + logout once)
+    meStatus = 200;
+    const resFallback200 = await resolveAiRequestError({
+      error: new ApiError({ status: 401, code: 'UNAUTHORIZED_STAFF' }),
+      apiClient: client,
+      t: en,
+      onUnauthorized,
+    });
+    expect(resFallback200).toEqual({
+      kind: 'secret-mismatch',
+      message: en.ai.authSecretMismatchDiagnostic,
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    meStatus = 401;
+    const resFallback401 = await resolveAiRequestError({
+      error: new ApiError({ status: 401, code: 'UNAUTHORIZED_STAFF' }),
+      apiClient: client,
+      t: en,
+      onUnauthorized,
+    });
+    expect(resFallback401.kind).toBe('unauthorized');
+    expect(resFallback401.message).not.toContain('HUST_POWER_AUTH_SECRET');
+    expect(onUnauthorized).toHaveBeenCalledTimes(2);
   });
 });

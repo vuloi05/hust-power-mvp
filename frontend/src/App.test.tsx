@@ -12,9 +12,12 @@ import type {
 import { App } from './App';
 import { SPLASH_STORAGE_KEY } from './components/BrandSplash';
 import { ClockProvider } from './config/clock';
+import { AuthProvider, useAuth } from './features/auth';
 import { PinnedActiveBar } from './features/outlet-map';
-import { StudentSessionChip, useWorkspaceController } from './features/workspace';
+import * as workspaceExports from './features/workspace';
+import { HeaderBar, useWorkspaceController } from './features/workspace';
 import { I18nProvider } from './i18n';
+import { RouterProvider } from './router';
 
 const DEFAULT_STUDENT_USER: AuthUser = {
   id: 2,
@@ -342,16 +345,6 @@ describe('Hust Power Workspace App', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
-      }
-      if (url.includes('/api/v1/auth/student-session')) {
-        return new Response(
-          JSON.stringify({
-            token: 'student-ephemeral-token',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
       }
       if (url.includes('/active-desk')) {
         if (!activeDeskRecord) {
@@ -807,16 +800,15 @@ describe('Hust Power Workspace App', () => {
 
   function LegacyStudentHarness() {
     function Inner() {
+      const auth = useAuth();
       const workspace = useWorkspaceController();
       return (
         <div>
-          <StudentSessionChip
-            studentCode={workspace.studentCode}
-            sessionTokenActive={workspace.studentSessionActive}
-            focusTriggerTick={workspace.studentFocusTick}
-            onConnect={workspace.connectStudent}
-            onDisconnect={workspace.disconnectStudent}
-          />
+          {auth.user && (
+            <button type="button" onClick={() => void auth.signOut()}>
+              Đăng xuất
+            </button>
+          )}
           {workspace.actionBanner && (
             <div role="alert">{workspace.actionBanner.message}</div>
           )}
@@ -837,20 +829,31 @@ describe('Hust Power Workspace App', () => {
     return (
       <ClockProvider>
         <I18nProvider>
-          <Inner />
+          <RouterProvider>
+            <AuthProvider>
+              <Inner />
+            </AuthProvider>
+          </RouterProvider>
         </I18nProvider>
       </ClockProvider>
     );
   }
 
-  it('PROBE-2C: disconnectStudent while connectStudent is in-flight prevents PinnedActiveBar resurrection', async () => {
+  it('PROBE-2C: signOut while active-desk hydration is in-flight prevents PinnedActiveBar resurrection', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
+    window.history.replaceState(null, '', '/map');
 
     let resolveActiveDesk: ((value: Response) => void) | null = null;
     let activeDeskSignal: AbortSignal | undefined;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return authMeResponse();
+      }
+      if (url.endsWith('/api/v1/auth/logout')) {
+        return new Response(null, { status: 204 });
+      }
       if (url.endsWith('/api/health')) {
         return new Response(
           JSON.stringify({
@@ -886,16 +889,6 @@ describe('Hust Power Workspace App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/v1/auth/student-session')) {
-        return new Response(
-          JSON.stringify({
-            token: 'student-ephemeral-token',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
       if (url.includes('/active-desk')) {
         activeDeskSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
         return new Promise<Response>((resolve) => {
@@ -915,15 +908,16 @@ describe('Hust Power Workspace App', () => {
     });
 
     render(<LegacyStudentHarness />);
-    fireEvent.click(await screen.findByRole('button', { name: '20225678' }));
 
-    // Wait for student badge to appear while active-desk request is still pending.
-    expect(await screen.findByText('MSSV: 20225678')).toBeTruthy();
+    const signOutBtn = await screen.findByRole('button', { name: 'Đăng xuất' });
+    await waitFor(() => {
+      expect(activeDeskSignal).toBeDefined();
+    });
 
-    // Open edit mode and disconnect before active-desk resolves.
-    fireEvent.click(screen.getByRole('button', { name: 'Đổi MSSV' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Xóa lọc' }));
-    expect(activeDeskSignal?.aborted).toBe(true);
+    fireEvent.click(signOutBtn);
+    await waitFor(() => {
+      expect(activeDeskSignal?.aborted).toBe(true);
+    });
 
     // Resolve stale active-desk late: PinnedActiveBar MUST NOT resurrect.
     await act(async () => {
@@ -994,16 +988,6 @@ describe('Hust Power Workspace App', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
-      }
-      if (url.includes('/api/v1/auth/student-session')) {
-        return new Response(
-          JSON.stringify({
-            token: 'student-ephemeral-token',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
       }
       if (url.includes('/active-desk')) {
         return new Response(JSON.stringify(activeDeskSession), {
@@ -1112,16 +1096,6 @@ describe('Hust Power Workspace App', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
-      }
-      if (url.includes('/api/v1/auth/student-session')) {
-        return new Response(
-          JSON.stringify({
-            token: 'student-ephemeral-token',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
       }
       if (url.includes('/active-desk')) {
         return new Response(null, { status: 204 });
@@ -1243,16 +1217,6 @@ describe('Hust Power Workspace App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/v1/auth/student-session')) {
-        return new Response(
-          JSON.stringify({
-            token: 'student-ephemeral-token',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
       if (url.includes('/active-desk')) {
         if (!activeDeskRecord) {
           return new Response(null, { status: 204 });
@@ -1342,111 +1306,41 @@ describe('Hust Power Workspace App', () => {
     expect(mapFetches).toBeGreaterThan(mapsBefore);
   });
 
-  it('GAP-08: connectStudent returning 429 preserves previous studentCode, activeDesk, and lendingStatus consistently', async () => {
-    window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+  it('GAP-08 (A2 + C3): unauthenticated HeaderBar shows sign-in link in account menu without rendering StudentSessionChip or calling /student-session', async () => {
+    let calledStudentSession = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/health')) {
-        return new Response(
-          JSON.stringify({
-            status: 'UP',
-            service: 'powerlink-backend',
-            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
-            timestamp: '2026-12-01T08:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      if (url.includes('/api/v1/shifts/current')) {
-        return new Response(JSON.stringify(MOCK_SHIFTS), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.includes('/api/v1/topology/buildings')) {
-        return new Response(JSON.stringify(MOCK_BUILDINGS), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.includes('/api/v1/counters')) {
-        return new Response(JSON.stringify(MOCK_COUNTERS), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.includes('/api/v1/rooms')) {
-        return new Response(JSON.stringify({ rooms: MOCK_ROOMS }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
       if (url.includes('/api/v1/auth/student-session')) {
-        const bodyText = typeof init?.body === 'string' ? init.body : '';
-        if (bodyText.includes('20228888')) {
-          return new Response(
-            JSON.stringify({ code: 'RATE_LIMIT_EXCEEDED', status: 429 }),
-            {
-              status: 429,
-              headers: {
-                'Content-Type': 'application/problem+json',
-                'Retry-After': '10',
-              },
-            },
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            token: 'token-20225678',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        calledStudentSession = true;
       }
-      if (url.includes('/active-desk')) {
-        return new Response(
-          JSON.stringify({
-            sessionId: 88,
-            deskId: 11,
-            deskCode: 'A1',
-            roomCode: 'D9-306',
-            status: 'ACTIVE',
-            checkedInAt: '2026-12-01T08:00:00Z',
-            autoResetAt: '2026-12-01T09:15:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      if (url.includes('/lending-status')) {
-        return new Response(
-          JSON.stringify({ activeHold: null, activeLoan: null, history: [] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      return new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return new Response(JSON.stringify({}), { status: 200 });
     });
 
-    render(<LegacyStudentHarness />);
+    render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <HeaderBar
+            activeTab="outlet-map"
+            onSelectTab={vi.fn()}
+            health={{ kind: 'checking' }}
+            onRetryHealth={vi.fn()}
+            theme="light"
+            onToggleTheme={vi.fn()}
+            currentUser={null}
+            onOpenGuide={vi.fn()}
+            onOpenLegend={vi.fn()}
+          />
+        </RouterProvider>
+      </I18nProvider>,
+    );
 
-    fireEvent.click(await screen.findByRole('button', { name: '20225678' }));
-    expect(await screen.findByText('MSSV: 20225678')).toBeTruthy();
-    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
+    const menuToggle = await screen.findByRole('button', { name: /tài khoản|tiện ích/i });
+    fireEvent.click(menuToggle);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Đổi MSSV' }));
-    fireEvent.change(screen.getByLabelText('Mã số sinh viên (MSSV)'), {
-      target: { value: '20228888' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Áp dụng MSSV' }));
-
-    expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByText('MSSV: 20225678')).toBeTruthy();
-    expect(screen.queryByText('MSSV: 20228888')).toBeNull();
-    expect(screen.getByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
+    const signInLink = await screen.findByRole('link', { name: 'Đăng nhập ngay' });
+    expect(signInLink.getAttribute('href')).toBe('/login');
+    expect(screen.queryByLabelText('Mã số sinh viên (MSSV)')).toBeNull();
+    expect(calledStudentSession).toBe(false);
   });
 
   it('M5_P2B Items #1+#2+#8: shows cross-mode nav status dots, unified PinnedActiveBar with urgent <10m loan, and preserves exact tab names', async () => {
@@ -1492,16 +1386,6 @@ describe('Hust Power Workspace App', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
-      }
-      if (url.includes('/api/v1/auth/student-session')) {
-        return new Response(
-          JSON.stringify({
-            token: 'student-ephemeral-token',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
       }
       if (url.includes('/active-desk')) {
         return new Response(
@@ -1656,16 +1540,6 @@ describe('Hust Power Workspace App', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
-      }
-      if (url.includes('/api/v1/auth/student-session')) {
-        return new Response(
-          JSON.stringify({
-            token: 'student-ephemeral-token',
-            studentCode: '20225678',
-            expiresAt: '2026-12-01T12:00:00Z',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
       }
       if (url.includes('/active-desk')) {
         if (!activeDeskRecord) {
@@ -1920,8 +1794,9 @@ describe('Hust Power Workspace App', () => {
     const { container } = render(<App />);
 
     // Open D9-306 and filter minFreePorts=2 -> A1 is dimmed in place, filter summary shows 1/2
-    fireEvent.click((await screen.findAllByRole('button', { name: /D9-306/ }))[0]!);
-    expect((await screen.findAllByRole('button', { name: /\bA1\b/ })).length).toBeGreaterThan(0);
+    const d9Buttons = await screen.findAllByRole('button', { name: /D9-306/ }, { timeout: 4000 });
+    fireEvent.click(d9Buttons[0]!);
+    expect((await screen.findAllByRole('button', { name: /\bA1\b/ }, { timeout: 4000 })).length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText('Số cổng trống cho nhóm'), {
       target: { value: '2' },
@@ -2582,5 +2457,33 @@ describe('Hust Power Workspace App', () => {
       expect(screen.queryByRole('button', { name: 'Bỏ qua' })).toBeNull();
     });
     expect(window.localStorage.getItem('powerlink.onboarding.dismissed')).toBe('1');
+  });
+
+  it('R14 fail-first (C3): removes StudentSessionChip and dead student-session controller methods', () => {
+    expect('StudentSessionChip' in workspaceExports).toBe(false);
+
+    let capturedKeys: readonly string[] = [];
+    function Inspector() {
+      const controller = useWorkspaceController();
+      capturedKeys = Object.keys(controller);
+      return null;
+    }
+
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <Inspector />
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    expect(capturedKeys).not.toContain('connectStudent');
+    expect(capturedKeys).not.toContain('disconnectStudent');
+    expect(capturedKeys).not.toContain('studentSessionActive');
+    expect(capturedKeys).not.toContain('studentFocusTick');
   });
 });

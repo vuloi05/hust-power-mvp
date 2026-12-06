@@ -239,6 +239,126 @@
   pointer-events: none;
 }
 
+/* Roof-anchored screen-space campus pins & SVG leader lines */
+.pl-spatial-pin-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.pl-spatial-pin-leaders {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.pl-spatial-pin-line {
+  fill: none;
+  stroke: var(--pl-border-strong);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0.72;
+}
+
+.pl-spatial-pin-line.is-active {
+  stroke: var(--pl-brand-primary);
+  opacity: 0.88;
+}
+
+.pl-spatial-pin-line.is-selected {
+  stroke: var(--pl-focus-ring);
+  stroke-width: 2;
+  opacity: 1;
+}
+
+.pl-spatial-pin-dot {
+  fill: var(--pl-bg-surface);
+  stroke: var(--pl-border-strong);
+  stroke-width: 1.5;
+}
+
+.pl-spatial-pin-dot.is-active {
+  fill: var(--pl-status-outlet-available-solid);
+  stroke: var(--pl-bg-surface);
+}
+
+.pl-spatial-pin-dot.is-selected {
+  fill: var(--pl-focus-ring);
+  stroke: var(--pl-bg-surface);
+}
+
+.pl-spatial-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pl-border-strong);
+  background-color: var(--pl-bg-surface);
+  color: var(--pl-text-secondary);
+  font-family: var(--pl-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: var(--pl-shadow-sm);
+  transition:
+    transform var(--pl-duration-fast, 120ms) var(--pl-ease-standard, ease),
+    border-color var(--pl-duration-fast, 120ms) var(--pl-ease-standard, ease),
+    background-color var(--pl-duration-fast, 120ms) var(--pl-ease-standard, ease),
+    box-shadow var(--pl-duration-fast, 120ms) var(--pl-ease-standard, ease);
+}
+
+.pl-spatial-pin.is-active {
+  border-color: var(--pl-brand-primary);
+  background-color: var(--pl-bg-surface);
+  color: var(--pl-text-primary);
+}
+
+.pl-spatial-pin.is-selected {
+  border-color: var(--pl-focus-ring);
+  background-color: var(--pl-brand-subtle);
+  color: var(--pl-brand-subtle-fg);
+  box-shadow: var(--pl-shadow-md);
+  z-index: 2;
+}
+
+.pl-spatial-pin:focus-visible {
+  outline: 2px solid var(--pl-focus-ring);
+  outline-offset: 2px;
+}
+
+.pl-spatial-pin-dot-inline {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  background-color: var(--pl-status-outlet-available-solid);
+}
+
+.pl-spatial-pin-code {
+  letter-spacing: 0.02em;
+}
+
+.pl-spatial-pin-ports {
+  color: var(--pl-status-outlet-available-fg);
+  font-weight: 700;
+}
+
+.pl-spatial-pin.is-selected .pl-spatial-pin-ports {
+  color: var(--pl-brand-subtle-fg);
+}
+
 .pl-spatial-viewport-frame {
   min-height: 340px;
   min-width: 0;
@@ -268,25 +388,33 @@
 /* Streets, Gates, Landmarks inside .pl-spatial-ground (preserve-3d safe) */
 .pl-iso-street {
   position: absolute;
+  inset: 0;
+  background: transparent;
+  border: 0;
+  transform: translateZ(0.5px);
+  pointer-events: none;
+}
+
+.pl-iso-street-seg {
+  position: absolute;
   background-color: var(--pl-bg-grid);
   border: 1px solid var(--pl-border-subtle);
-  transform: translateZ(0.5px);
   pointer-events: none;
 }
 
 .pl-iso-street-label {
   position: absolute;
-  inset: 0;
-  display: flex;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 9px;
   font-weight: 600;
   color: var(--pl-text-muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 0 2px;
+  padding: 1px 4px;
+  border-radius: var(--pl-radius-xs);
+  background-color: var(--pl-bg-canvas);
 }
 
 .pl-iso-landmark {
@@ -953,11 +1081,11 @@
   .pl-spatial-canvas-host,
   .pl-spatial-viewport-frame,
   .pl-spatial-perspective--stage {
-    min-height: 380px;
+    min-height: 280px;
   }
 
   .pl-spatial-canvas-host {
-    height: clamp(380px, 50vh, 450px);
+    height: clamp(280px, 44dvh, 360px);
   }
 }
 
@@ -1043,7 +1171,7 @@
   margin: 0 auto;
   min-width: 704px;
   width: max(720px, min(100%, 760px));
-  aspect-ratio: 1 / 1;
+  aspect-ratio: 136 / 128;
   transform: scale(var(--pl-iso-scale, 1));
   transform-origin: center center;
   transition: transform var(--pl-duration-base) var(--pl-ease-standard);
@@ -1138,6 +1266,43 @@
   outline: 2px solid var(--pl-focus-ring);
   outline-offset: 2px;
   z-index: 2;
+}
+
+.pl-bp-building-btn.is-compact {
+  background-color: transparent;
+  border-color: transparent;
+  padding: 0;
+}
+
+.pl-bp-building-btn.is-compact .pl-bp-building-code {
+  padding: 2px 5px;
+  border-radius: var(--pl-radius-xs);
+  border: 1.5px dashed var(--pl-border-control);
+  background-color: color-mix(in srgb, var(--pl-bg-surface) 94%, transparent);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pl-bp-building-btn.is-compact.is-active .pl-bp-building-code {
+  border-style: solid;
+  border-color: var(--pl-brand-primary);
+  background-color: color-mix(in srgb, var(--pl-brand-subtle) 94%, var(--pl-bg-surface));
+}
+
+.pl-bp-building-btn.is-compact.is-active .pl-bp-building-ports {
+  padding: 1px 4px;
+  border-radius: var(--pl-radius-xs);
+  background-color: color-mix(in srgb, var(--pl-bg-surface) 94%, transparent);
+}
+
+.pl-bp-building-btn.is-connector {
+  z-index: 2;
+}
+
+.pl-bp-building-btn.is-connector .pl-bp-building-code {
+  font-size: 9.5px;
+  padding: 1px 4px;
 }
 
 .pl-bp-building-code {
@@ -1403,6 +1568,11 @@
 }
 
 @media (hover: hover) {
+  .pl-spatial-pin:hover {
+    transform: translate(-50%, calc(-50% - 1px));
+    box-shadow: var(--pl-shadow-md);
+  }
+
   .pl-spatial-crumb-btn:hover,
   .pl-spatial-icon-btn:hover,
   .pl-spatial-building-chip:hover,
@@ -1413,6 +1583,10 @@
     transform: translateY(-1px);
     box-shadow: var(--pl-shadow-sm);
   }
+}
+
+.pl-spatial-pin:active {
+  transform: translate(-50%, -50%) scale(0.97);
 }
 
 .pl-spatial-crumb-btn:active,
@@ -1444,6 +1618,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .pl-spatial-pin,
+  .pl-spatial-pin:hover,
+  .pl-spatial-pin:active {
+    transition-duration: 0ms;
+    transform: translate(-50%, -50%);
+  }
+
   .pl-spatial-crumb-btn,
   .pl-spatial-crumb-btn:hover,
   .pl-spatial-crumb-btn:active,

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily PostgreSQL Backup Timer for Hust Power
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+RandomizedDelaySec=120
+Persistent=true
+Unit=hust-power-backup.service
+
+[Install]
+WantedBy=timers.target

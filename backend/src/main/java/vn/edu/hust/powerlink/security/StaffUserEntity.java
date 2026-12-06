@@ -30,6 +30,9 @@ public class StaffUserEntity {
     @Column(name = "active", nullable = false)
     private boolean active;
 
+    @Column(name = "bootstrap_disabled", nullable = false)
+    private boolean bootstrapDisabled;
+
     protected StaffUserEntity() {
     }
 
@@ -77,5 +80,13 @@ public class StaffUserEntity {
 
     public void setActive(boolean active) {
         this.active = active;
+    }
+
+    public boolean isBootstrapDisabled() {
+        return bootstrapDisabled;
+    }
+
+    public void setBootstrapDisabled(boolean bootstrapDisabled) {
+        this.bootstrapDisabled = bootstrapDisabled;
     }
 }

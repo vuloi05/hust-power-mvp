@@ -1,6 +1,6 @@
 # Round 2 External & Campus Research Sources
 
-- **Evaluated Date**: `2026-12-01` (superseded for Round 3 MVP rev `1273` and UI/Auth overhaul by [ROUND3_SOURCES.md](ROUND3_SOURCES.md) on `2026-12-02`)
+- **Evaluated Date**: `2026-12-01` (superseded for Round 3 MVP requirements and UI/Auth overhaul by [ROUND3_SOURCES.md](ROUND3_SOURCES.md) on `2026-12-02`)
 - **Repository**: Hust Power (Round 2 historical record; migrated to `D:\GitHub\hust-power-mvp`, Compose `name: hust-power` in Round 4)
 - **Selection Criteria**: Official vendor documentation, high-adoption actively maintained open-source repositories, standards bodies (IETF, W3C, OWASP, OpenJDK), and authoritative Hanoi University of Science and Technology (HUST) campus geography/facility records. Every version, release date, and approximate star tier below was verified via `search_web` or `npm view` during Round 2 (`M1B_research_specs`). All takeaways are synthesized for PowerLink without verbatim copying.
 
@@ -38,7 +38,7 @@ All 3D campus axes, building footprints, floor heights, room numbering conventio
 | 5 | **Tạ Quang Bửu Library (`TQB`) Specs** | `https://hust.edu.vn/`, `https://tuoitre.vn/` | `10`-story central library (`~37,000 m²`, ~2,000 seats, inaugurated 2006) with 5-floor podium (`T1` locker `P.125`, `T3` self-study `P.301/303`, `T4` reading/self-study `P.401/402`, `T5` group study `P.501–508`). |
 | 6 | **Parabol Gate Relocation (Nov 2026)** | `https://vov.vn/`, `https://vnexpress.net/`, `https://dantri.com.vn/` | Documented Nov 2026 preservation relocation of the 1965 Parabol Arch (~12.5m tall, ~40 tons) inset `~20m` deeper inside the Giải Phóng campus boundary for QL1A road widening, reflected directly at `[-50, -34]` in `HUST_CAMPUS_3D`. |
 | 7 | **HUST Lecture Hall Capacities & Room Codes** | `https://www.studocu.vn/`, `https://taquangbuu-bk.edu.vn/` | Ground-truth room floor areas and capacities: `D9-306` (`115.62 m²`, `144 seats`), `D9-401`/`D9-501` (`160.96 m²`, `224 seats`), `D9-302` (`76.48 m²`, `84 seats`), `D4-302` (`41.5 m²`, `40 seats`), `TC-204` (`126.72 m²`, `156 seats`), `D3,5-201` (`151.98 m²`, `192 seats`). |
-| 8 | **PowerLink Primary MVP Specification** | `docs/MVP資料_水1_名前なし.xlsx` (15 sheets; updated live in Google Sheet rev `1273` with `17` sheets, see [ROUND3_SOURCES.md](ROUND3_SOURCES.md)) | Student interview evidence (`Sheet 2 R5`: 50–60 students per class, wall/window outlets vs unpowered center rows), MVP Phase 2 scope (`C31–C37`: group `>=2/3` port filters, 1-tap `Rời chỗ`, crowd verification, 5-min Quick Hold, nearest counter fallback, 10-sec QR/MSSV checkout/return/swap, 2h countdown + 10m alert + `+30m/+60m` extension, `100W` vs `180W` gaming advisory), and 4-channel color-blind legend (`E4`). |
+| 8 | **PowerLink Primary MVP Specification** | Structured field interviews with 18 HUST students & MVP Phase 2 product research (see [ROUND3_SOURCES.md](ROUND3_SOURCES.md)) | Student interview evidence (50–60 students per class, wall/window outlets vs unpowered center rows), MVP Phase 2 scope (group `>=2/3` port filters, 1-tap `Rời chỗ`, crowd verification, 5-min Quick Hold, nearest counter fallback, 10-sec QR/MSSV checkout/return/swap, 2h countdown + 10m alert + `+30m/+60m` extension, `100W` vs `180W` gaming advisory), and 4-channel color-blind legend. |
 
 ---
 

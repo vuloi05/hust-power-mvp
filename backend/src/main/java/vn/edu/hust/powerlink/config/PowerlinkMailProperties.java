@@ -18,8 +18,8 @@ public record PowerlinkMailProperties(
         long readTimeoutMs
 ) {
 
-    private static final String DEFAULT_MODE = "sandbox";
-    private static final String DEFAULT_FROM = "no-reply@powerlink.hust.edu.vn";
+    private static final String DEFAULT_MODE = "disabled";
+    private static final String DEFAULT_FROM = "no-reply@hustpower.id.vn";
     private static final int DEFAULT_STARTTLS_PORT = 587;
     private static final int DEFAULT_TLS_PORT = 465;
     private static final int DEFAULT_CONNECT_TIMEOUT_MS = 5_000;

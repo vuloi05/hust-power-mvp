@@ -5,7 +5,7 @@ import ipaddress
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 import jwt
 from fastapi import Request
@@ -14,7 +14,6 @@ from jwt import InvalidTokenError
 from app.config import settings
 from app.core.db import get_db_dict_cursor
 from app.core.errors import ApiProblemError, localized_error_text, resolve_request_language
-from app.services.backend_client import backend_client
 
 logger = logging.getLogger("app.core.security")
 
@@ -25,9 +24,6 @@ SESSION_COOKIE_NAME = "HUST_POWER_SESSION"
 VALID_AUTHENTICATED_ROLES = frozenset({"ROLE_STUDENT", "ROLE_STAFF", "ROLE_ADMIN"})
 
 UserLookupFn = Callable[[str], Awaitable[dict[str, Any] | None]]
-SessionVerifyFn = Callable[[str, str], Awaitable[bool]]
-
-_DEFAULT_BACKEND_CLIENT = backend_client
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +105,7 @@ async def fetch_app_user_by_username(username: str) -> dict[str, Any] | None:
         return await cur.fetchone()
 
 
-def _raise_unauthorized(lang: str) -> None:
+def _raise_unauthorized(lang: str) -> NoReturn:
     title, detail = localized_error_text(
         "UNAUTHORIZED_STAFF",
         lang,
@@ -122,6 +118,22 @@ def _raise_unauthorized(lang: str) -> None:
         title=title,
         detail=detail,
         slug="unauthorized-staff",
+    )
+
+
+def _raise_service_unavailable(lang: str) -> NoReturn:
+    title, detail = localized_error_text(
+        "SERVICE_UNAVAILABLE",
+        lang,
+        "Service unavailable",
+        "AI service JWT verification is unavailable because HUST_POWER_AUTH_SECRET is not configured.",
+    )
+    raise ApiProblemError(
+        status_code=503,
+        code="SERVICE_UNAVAILABLE",
+        title=title,
+        detail=detail,
+        slug="service-unavailable",
     )
 
 
@@ -180,10 +192,8 @@ async def verify_request_principal(
     request: Request,
     *,
     user_lookup: UserLookupFn | None = None,
-    session_verifier: SessionVerifyFn | None = None,
     auth_secret: str | None = None,
     jwt_issuer: str | None = None,
-    demo_seed_auth_enabled: bool | None = None,
 ) -> AiPrincipal:
     """Resolve AiPrincipal from request Bearer/Cookie JWT, or ANONYMOUS if absent."""
     lang = resolve_request_language(request)
@@ -197,16 +207,14 @@ async def verify_request_principal(
 
     secret = settings.HUST_POWER_AUTH_SECRET if auth_secret is None else auth_secret
     issuer = settings.HUST_POWER_JWT_ISSUER if jwt_issuer is None else jwt_issuer
-    demo_enabled = (
-        settings.HUST_POWER_DEMO_SEED_AUTH_ENABLED
-        if demo_seed_auth_enabled is None
-        else demo_seed_auth_enabled
-    )
+
+    # Return 503 when shared secret is unset so UI keeps valid backend sessions.
+    if not secret or not secret.strip():
+        _raise_service_unavailable(lang)
 
     claims = _decode_and_validate_jwt(raw_token, secret, issuer)
     if claims is None:
         _raise_unauthorized(lang)
-        raise AssertionError("unreachable")
 
     subject = str(claims["sub"]).strip()
     role: RoleType = claims["role"]
@@ -214,10 +222,10 @@ async def verify_request_principal(
     claim_student_code = claims.get("studentCode")
     claim_counter_code = claims.get("counterCode")
     claim_display_name = claims.get("displayName")
-    claim_must_set_password = bool(claims.get("mustSetPassword", False))
     auth_method = claims.get("am")
 
-    if auth_method == "student_session" and (not demo_enabled or role != "ROLE_STUDENT"):
+    # Passwordless student_session tokens are permanently rejected regardless of demo flags.
+    if auth_method == "student_session":
         _raise_unauthorized(lang)
         raise AssertionError("unreachable")
 
@@ -251,34 +259,6 @@ async def verify_request_principal(
             display_name=account.get("display_name") or claim_display_name,
             must_set_password=bool(account.get("must_set_password", False)),
             token_version=int(account["token_version"]),
-            raw_token=raw_token,
-            auth_source=auth_source,
-        )
-
-    # Verify ephemeral student_session tokens against backend /api/v1/auth/me when active
-    if auth_method == "student_session" and role == "ROLE_STUDENT":
-        if session_verifier is not None:
-            is_active = await session_verifier(raw_token, lang)
-            if not is_active:
-                _raise_unauthorized(lang)
-        elif (
-            user_lookup is None
-            or backend_client is not _DEFAULT_BACKEND_CLIENT
-            or getattr(backend_client, "_http_client_override", None) is not None
-        ):
-            is_active = await backend_client.verify_ephemeral_session(raw_token, language=lang)
-            if not is_active:
-                _raise_unauthorized(lang)
-        resolved_student_code = str(claim_student_code or subject)
-        return AiPrincipal(
-            user_id=None,
-            username=subject,
-            role="ROLE_STUDENT",
-            student_code=resolved_student_code,
-            counter_code=None,
-            display_name=claim_display_name,
-            must_set_password=claim_must_set_password,
-            token_version=token_ver,
             raw_token=raw_token,
             auth_source=auth_source,
         )

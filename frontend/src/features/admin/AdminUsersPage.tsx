@@ -778,7 +778,7 @@ export function AdminUsersPage({
                       <span
                         className={`pl-chip ${item.enabled ? 'pl-chip-up' : 'pl-chip-down'}`}
                       >
-                        {item.enabled ? t.common.activeBadge : t.admin.users.disabledBadge}
+                        {item.enabled ? t.admin.users.enabledBadge : t.admin.users.disabledBadge}
                       </span>
                     </td>
                     <td className="pl-tabular">

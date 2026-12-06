@@ -27,7 +27,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "${PUSHED_FORBIDDEN}" >&2
     exit 1
   fi
-  PUSHED_SECRETS="$(git grep -I -nE '(BEGIN (RSA|EC|OPENSSH|PGP|PRIVATE) KEY|sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' "${local_sha}" || true)"
+  PUSHED_SECRETS="$(git grep -I -nE '(^|[^A-Za-z0-9_])(BEGIN (RSA|EC|OPENSSH|PGP|PRIVATE) KEY|sk-(orca|or-v1|proj|ant|svcacct|live|test)-[-A-Za-z0-9_]{16,}|sk-[A-Za-z0-9]{20,}|GOCSPX-[-A-Za-z0-9_]{20,}|gsk_[-A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,})' "${local_sha}" || true)"
   if [[ -n "${PUSHED_SECRETS}" ]]; then
     echo "pre-push: ERROR: High-confidence secret pattern in ${local_sha}:" >&2
     echo "${PUSHED_SECRETS}" >&2

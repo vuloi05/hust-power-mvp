@@ -19,9 +19,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import vn.edu.hust.powerlink.common.exception.InvalidCredentialsException;
+import vn.edu.hust.powerlink.common.exception.UnauthorizedStaffException;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 
 class AuthServiceTest {
@@ -191,6 +193,33 @@ class AuthServiceTest {
             assertThat(oversized).hasSize(1);
             assertThat(oversized.iterator().next().getPropertyPath().toString()).isEqualTo("username");
         }
+    }
+
+    @Test
+    void resolveAuthenticatedUserAndSetupPasswordHandleNullPrincipalWithoutNpe() {
+        AppUserRepository appUserRepository = mock(AppUserRepository.class);
+        StaffUserRepository staffUserRepository = mock(StaffUserRepository.class);
+        PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
+        RefreshTokenService refreshTokenService = mock(RefreshTokenService.class);
+        AuthService authService = createAuthService(
+                appUserRepository,
+                staffUserRepository,
+                passwordEncoder,
+                refreshTokenService
+        );
+
+        Authentication nullPrincipalAuth = mock(Authentication.class);
+        when(nullPrincipalAuth.isAuthenticated()).thenReturn(true);
+        when(nullPrincipalAuth.getPrincipal()).thenReturn(null);
+        when(nullPrincipalAuth.getName()).thenReturn("G_e1058b7180");
+
+        assertThatThrownBy(() -> authService.resolveAuthenticatedUser(nullPrincipalAuth))
+                .isInstanceOf(InvalidCredentialsException.class);
+
+        when(appUserRepository.findByUsernameForUpdate("G_e1058b7180")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> authService.setupPassword(nullPrincipalAuth, "NewPass@2026"))
+                .isInstanceOf(UnauthorizedStaffException.class);
+        verify(appUserRepository).findByUsernameForUpdate("G_e1058b7180");
     }
 
     private static AuthService createAuthService(

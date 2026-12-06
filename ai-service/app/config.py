@@ -126,12 +126,18 @@ class Settings(BaseSettings):
     HUST_POWER_JWT_ISSUER: str = Field(default="hust-power", alias="HUST_POWER_JWT_ISSUER")
     HUST_POWER_PUBLIC_URL: str = Field(default="http://localhost:3000", alias="HUST_POWER_PUBLIC_URL")
     HUST_POWER_CORS_ALLOWED_ORIGINS: str = Field(
-        default="http://localhost:3000,http://localhost:5173",
+        default="http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
         alias="HUST_POWER_CORS_ALLOWED_ORIGINS",
     )
     HUST_POWER_DEMO_SEED_AUTH_ENABLED: bool = Field(
-        default=True,
+        default=False,
         alias="HUST_POWER_DEMO_SEED_AUTH_ENABLED",
+    )
+    HUST_POWER_MAX_RESTOCK_DELTA: int = Field(
+        default=50,
+        ge=1,
+        le=500,
+        alias="HUST_POWER_MAX_RESTOCK_DELTA",
     )
     HUST_POWER_INTERNAL_PROXIES: str = Field(
         default="127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7",
@@ -225,7 +231,7 @@ class Settings(BaseSettings):
             cleaned = item.strip()
             if cleaned and cleaned != "*":
                 origins.append(cleaned)
-        return origins or ["http://localhost:3000"]
+        return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     @property
     def groq_keys(self) -> list[str]:

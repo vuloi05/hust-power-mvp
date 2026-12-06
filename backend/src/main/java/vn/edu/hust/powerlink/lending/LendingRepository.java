@@ -19,6 +19,7 @@ public class LendingRepository {
     private static final String PARAM_LOAN_ID = "loanId";
     private static final String PARAM_UNIT_ID = "unitId";
     private static final String PARAM_STUDENT_CODE = "studentCode";
+    private static final String PARAM_PICKUP_CODE = "pickupCode";
     private static final String PARAM_STATUS = "status";
     private static final String PARAM_LOOKUP = "lookup";
     private static final String PARAM_CORD_DELTA = "cordDelta";
@@ -157,6 +158,21 @@ public class LendingRepository {
                    pl.extension_count,
                    pl.max_extensions,
                    pl.condition_note
+            FROM power_loans pl
+            JOIN lending_counters lc ON lc.id = pl.counter_id
+            JOIN battery_units bu ON bu.id = pl.battery_unit_id
+            """;
+
+    private static final String SELECT_LOAN_LOOKUP_COLUMNS = """
+            SELECT pl.id AS loan_id,
+                   pl.student_code,
+                   pl.counter_id,
+                   lc.code AS counter_code,
+                   bu.serial_code AS battery_serial,
+                   pl.status,
+                   pl.checked_out_at,
+                   pl.due_at,
+                   pl.has_extension_cord
             FROM power_loans pl
             JOIN lending_counters lc ON lc.id = pl.counter_id
             JOIN battery_units bu ON bu.id = pl.battery_unit_id
@@ -322,7 +338,7 @@ public class LendingRepository {
                 .addValue(PARAM_HOLD_ID, holdId)
                 .addValue(PARAM_COUNTER_ID, counterId)
                 .addValue(PARAM_STUDENT_CODE, studentCode)
-                .addValue("pickupCode", pickupCode)
+                .addValue(PARAM_PICKUP_CODE, pickupCode)
                 .addValue("qrPayload", qrPayload)
                 .addValue("needExtensionCord", needExtensionCord)
                 .addValue("laptopBatteryPercent", laptopBatteryPercent, java.sql.Types.INTEGER)
@@ -403,6 +419,14 @@ public class LendingRepository {
     }
 
     public void transferBatteryAcrossCountersOnReturn(long originUnitCounterId, long returnCounterId) {
+        transferBatteryAcrossCountersOnReturn(originUnitCounterId, returnCounterId, true);
+    }
+
+    public void transferBatteryAcrossCountersOnReturn(
+            long originUnitCounterId,
+            long returnCounterId,
+            boolean incrementAvailable
+    ) {
         jdbcTemplate.update(
                 """
                 UPDATE lending_counters
@@ -411,15 +435,105 @@ public class LendingRepository {
                 """,
                 new MapSqlParameterSource(PARAM_COUNTER_ID, originUnitCounterId)
         );
+        String updateSql = incrementAvailable
+                ? """
+                  UPDATE lending_counters
+                  SET total_batteries = total_batteries + 1,
+                      available_batteries = available_batteries + 1
+                  WHERE id = :counterId
+                  """
+                : """
+                  UPDATE lending_counters
+                  SET total_batteries = total_batteries + 1
+                  WHERE id = :counterId
+                  """;
+        jdbcTemplate.update(updateSql, new MapSqlParameterSource(PARAM_COUNTER_ID, returnCounterId));
+    }
+
+    public void adjustAvailableBatteries(long counterId, int delta) {
+        if (delta == 0) {
+            return;
+        }
         jdbcTemplate.update(
                 """
                 UPDATE lending_counters
-                SET total_batteries = total_batteries + 1,
-                    available_batteries = available_batteries + 1
+                SET available_batteries = LEAST(total_batteries, GREATEST(0, available_batteries + :delta))
                 WHERE id = :counterId
                 """,
-                new MapSqlParameterSource(PARAM_COUNTER_ID, returnCounterId)
+                new MapSqlParameterSource()
+                        .addValue(PARAM_COUNTER_ID, counterId)
+                        .addValue("delta", delta)
         );
+    }
+
+    public Optional<Long> findCounterIdByCode(String counterCode) {
+        return jdbcTemplate.query(
+                "SELECT id FROM lending_counters WHERE code = :code",
+                new MapSqlParameterSource("code", counterCode),
+                (rs, _) -> rs.getLong(COL_ID)
+        ).stream().findFirst();
+    }
+
+    public boolean isWalkInUnregisteredCheckoutAllowed() {
+        Boolean allowed = jdbcTemplate.query(
+                "SELECT allow_walk_in_unregistered_checkout FROM lending_settings WHERE id = 1",
+                (rs, _) -> rs.getBoolean("allow_walk_in_unregistered_checkout")
+        ).stream().findFirst().orElse(Boolean.FALSE);
+        return Boolean.TRUE.equals(allowed);
+    }
+
+    public boolean isRegisteredActiveStudent(String studentCode) {
+        Boolean exists = jdbcTemplate.queryForObject(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM app_users
+                    WHERE role = 'ROLE_STUDENT'
+                      AND enabled = TRUE
+                      AND (student_code = :studentCode OR username = :studentCode)
+                )
+                """,
+                new MapSqlParameterSource(PARAM_STUDENT_CODE, studentCode),
+                Boolean.class
+        );
+        return Boolean.TRUE.equals(exists);
+    }
+
+    public List<BatteryUnitView> findBatteryUnitsByCounter(long counterId) {
+        String sql = """
+                SELECT id, counter_id, serial_code, charge_percent, status
+                FROM battery_units
+                WHERE counter_id = :counterId
+                ORDER BY id ASC
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_COUNTER_ID, counterId),
+                (rs, _) -> new BatteryUnitView(
+                        rs.getLong(COL_ID),
+                        rs.getLong(COL_COUNTER_ID),
+                        rs.getString("serial_code"),
+                        rs.getInt("charge_percent"),
+                        BatteryUnitStatus.valueOf(rs.getString(COL_STATUS))
+                )
+        );
+    }
+
+    public Optional<BatteryUnitRow> lockBatteryUnitByIdAndCounterForUpdate(long unitId, long counterId) {
+        String sql = """
+                SELECT id, counter_id, serial_code, charge_percent, status
+                FROM battery_units
+                WHERE id = :unitId
+                  AND counter_id = :counterId
+                FOR UPDATE
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource()
+                        .addValue(PARAM_UNIT_ID, unitId)
+                        .addValue(PARAM_COUNTER_ID, counterId),
+                (rs, _) -> mapBatteryUnitRow(rs)
+        ).stream().findFirst();
     }
 
     public void transferCordAcrossCountersOnReturn(long originLoanCounterId, long returnCounterId) {
@@ -755,6 +869,76 @@ public class LendingRepository {
         return jdbcTemplate.query(sql, params, (rs, _) -> mapLoanResponse(rs));
     }
 
+    public List<StaffLoanLookupView> lookupCrossCounterActiveLoansByStudentCode(String studentCode) {
+        String sql = SELECT_LOAN_LOOKUP_COLUMNS + """
+                WHERE pl.status IN ('ACTIVE', 'OVERDUE')
+                  AND pl.student_code = :studentCode
+                ORDER BY pl.checked_out_at DESC, pl.id DESC
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_STUDENT_CODE, studentCode),
+                (rs, _) -> mapLoanLookupView(rs)
+        );
+    }
+
+    public List<StaffLoanLookupView> lookupCrossCounterActiveLoansByHoldQr(
+            String qrPayload,
+            String pickupCode,
+            String studentCode
+    ) {
+        String sql = SELECT_LOAN_LOOKUP_COLUMNS + """
+                JOIN power_holds ph ON ph.id = pl.hold_id
+                WHERE pl.status IN ('ACTIVE', 'OVERDUE')
+                  AND (LOWER(ph.qr_payload) = LOWER(:qrPayload) OR ph.pickup_code = UPPER(:pickupCode))
+                  AND ph.student_code = :studentCode
+                ORDER BY pl.checked_out_at DESC, pl.id DESC
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("qrPayload", qrPayload)
+                .addValue(PARAM_PICKUP_CODE, pickupCode)
+                .addValue(PARAM_STUDENT_CODE, studentCode);
+        return jdbcTemplate.query(sql, params, (rs, _) -> mapLoanLookupView(rs));
+    }
+
+    public List<StaffHoldView> findStaffHolds(Long counterId, String studentCode, HoldStatus status, Instant now) {
+        HoldStatus effectiveStatus = status == null ? HoldStatus.HELD : status;
+        boolean excludeExpired = effectiveStatus == HoldStatus.HELD;
+        String sql = SELECT_HOLD_COLUMNS + """
+                WHERE (:counterId IS NULL OR ph.counter_id = :counterId)
+                  AND (:studentCode IS NULL OR ph.student_code = :studentCode)
+                  AND ph.status = :status
+                  AND (:excludeExpired = FALSE OR ph.expires_at > :now)
+                ORDER BY ph.expires_at ASC, ph.id ASC
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_COUNTER_ID, counterId, java.sql.Types.BIGINT)
+                .addValue(PARAM_STUDENT_CODE, studentCode, java.sql.Types.VARCHAR)
+                .addValue(PARAM_STATUS, effectiveStatus.name())
+                .addValue("excludeExpired", excludeExpired)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        return jdbcTemplate.query(
+                sql,
+                params,
+                (rs, _) -> {
+                    HoldRow row = mapHoldRow(rs);
+                    return new StaffHoldView(
+                            row.id(),
+                            row.counterId(),
+                            row.counterCode(),
+                            row.studentCode(),
+                            row.pickupCode(),
+                            row.qrPayload(),
+                            row.needExtensionCord(),
+                            row.laptopBatteryPercent(),
+                            row.status(),
+                            row.heldAt(),
+                            row.expiresAt()
+                    );
+                }
+        );
+    }
+
     public Optional<ExpiredHoldCandidate> expireStaleHoldForStudent(String studentCode, Instant now) {
         String sql = """
                 UPDATE power_holds
@@ -954,6 +1138,20 @@ public class LendingRepository {
                 rs.getInt("extension_count"),
                 rs.getInt("max_extensions"),
                 rs.getString("condition_note")
+        );
+    }
+
+    private StaffLoanLookupView mapLoanLookupView(ResultSet rs) throws SQLException {
+        return new StaffLoanLookupView(
+                rs.getLong("loan_id"),
+                rs.getString(COL_STUDENT_CODE),
+                rs.getLong(COL_COUNTER_ID),
+                rs.getString(COL_COUNTER_CODE),
+                rs.getString("battery_serial"),
+                LoanStatus.valueOf(rs.getString(COL_STATUS)),
+                JdbcTimeConverters.toInstant(rs, COL_CHECKED_OUT_AT),
+                JdbcTimeConverters.toInstant(rs, COL_DUE_AT),
+                rs.getBoolean("has_extension_cord")
         );
     }
 

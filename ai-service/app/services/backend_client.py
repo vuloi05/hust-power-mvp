@@ -8,12 +8,37 @@ from urllib.parse import quote
 import httpx
 
 from app.config import settings
-from app.core.db import get_db_dict_cursor
 from app.core.http_client import http_client_manager
 
 logger = logging.getLogger("app.services.backend_client")
 
 _SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+MAX_LOAN_QR_LENGTH = 160
+STUDENT_CODE_RE = re.compile(r"^(?:20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$")
+CANONICAL_HOLD_QR_RE = re.compile(
+    r"^powerlink://hold/(PL-\d{3,})/([A-Za-z0-9_-]{4,32})/?$",
+    re.IGNORECASE,
+)
+
+
+def is_valid_student_code(value: str) -> bool:
+    """Validate against the exact HUST student code regex enforced by Spring Boot."""
+    return bool(value and STUDENT_CODE_RE.fullmatch(value))
+
+
+def parse_canonical_hold_qr(value: str) -> tuple[str, str, str] | None:
+    """Parse canonical student-bound hold QR ``powerlink://hold/PL-xxxx/studentCode``."""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > MAX_LOAN_QR_LENGTH:
+        return None
+    match = CANONICAL_HOLD_QR_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    pickup_code = match.group(1).upper()
+    student_code = match.group(2)
+    if not is_valid_student_code(student_code):
+        return None
+    return f"powerlink://hold/{pickup_code}/{student_code}", pickup_code, student_code
 
 
 class BackendApiError(Exception):
@@ -276,27 +301,6 @@ class BackendClient:
         except Exception:
             return False
 
-    async def verify_ephemeral_session(self, raw_token: str, language: str = "vi") -> bool:
-        """Verify ephemeral student-session revocation against backend /api/v1/auth/me."""
-        try:
-            await self._request(
-                "GET",
-                "/api/v1/auth/me",
-                raw_token=raw_token,
-                language=language,
-                timeout=3.0,
-            )
-            return True
-        except BackendApiError as exc:
-            if exc.status_code == 401:
-                return False
-            logger.warning(
-                "[BackendClient] Ephemeral session check failed (%s): %s",
-                exc.status_code,
-                exc.code,
-            )
-            return False
-
     # ── Public Read APIs ──────────────────────────────────────────────────────
 
     async def get_current_shift(self, language: str = "vi") -> dict[str, Any]:
@@ -512,50 +516,97 @@ class BackendClient:
             params=params,
         )
 
-    async def lookup_active_holds_for_staff(self, student_code: str) -> list[dict[str, Any]]:
-        """Read-only PostgreSQL lookup of HELD power_holds for staff (Spring Boot has no /staff/holds GET)."""
-        try:
-            async with get_db_dict_cursor() as cur:
-                await cur.execute(
-                    """
-                    SELECT
-                        ph.id AS hold_id,
-                        ph.student_code,
-                        ph.pickup_code,
-                        lc.code AS counter_code,
-                        ph.counter_id,
-                        ph.need_extension_cord,
-                        ph.laptop_battery_percent,
-                        ph.status,
-                        ph.held_at,
-                        ph.expires_at
-                    FROM power_holds ph
-                    JOIN lending_counters lc ON lc.id = ph.counter_id
-                    WHERE ph.student_code = %s AND ph.status = 'HELD' AND ph.expires_at > NOW()
-                    ORDER BY ph.held_at DESC
-                    LIMIT 5
-                    """,
-                    (student_code.strip(),),
+    async def lookup_staff_loans_narrow(
+        self,
+        raw_token: str,
+        *,
+        student_code: str | None = None,
+        loan_qr: str | None = None,
+        language: str = "vi",
+    ) -> list[dict[str, Any]]:
+        """Narrow cross-counter lookup of active/overdue loans by exact studentCode or canonical loanQr."""
+        cleaned_student = (
+            student_code.strip() if isinstance(student_code, str) and student_code.strip() else None
+        )
+        cleaned_qr = loan_qr.strip() if isinstance(loan_qr, str) and loan_qr.strip() else None
+        if (cleaned_student is None) == (cleaned_qr is None):
+            raise BackendApiError(
+                status_code=400,
+                code="VALIDATION_ERROR",
+                title="Validation error",
+                detail="Provide exactly one of studentCode or loanQr.",
+            )
+        if cleaned_student is not None and not is_valid_student_code(cleaned_student):
+            raise BackendApiError(
+                status_code=400,
+                code="VALIDATION_ERROR",
+                title="Validation error",
+                detail="Invalid studentCode: provide an exact HUST student code.",
+            )
+        canonical_qr: str | None = None
+        if cleaned_qr is not None:
+            parsed_qr = parse_canonical_hold_qr(cleaned_qr)
+            if parsed_qr is None:
+                raise BackendApiError(
+                    status_code=400,
+                    code="VALIDATION_ERROR",
+                    title="Validation error",
+                    detail=(
+                        "Invalid loanQr: provide ONLY a full student-bound hold QR URI "
+                        "(e.g. powerlink://hold/PL-0004/20235768) or use exact studentCode. "
+                        "Bare PL-xxxx pickup codes and legacy powerlink:hold:* payloads are rejected."
+                    ),
                 )
-                rows = await cur.fetchall()
-            return [
-                {
-                    "holdId": int(r["hold_id"]),
-                    "studentCode": r["student_code"],
-                    "pickupCode": r["pickup_code"],
-                    "counterCode": r["counter_code"],
-                    "counterId": int(r["counter_id"]),
-                    "needExtensionCord": bool(r["need_extension_cord"]),
-                    "laptopBatteryPercent": r["laptop_battery_percent"],
-                    "status": r["status"],
-                    "heldAt": r["held_at"].isoformat() if r.get("held_at") else None,
-                    "expiresAt": r["expires_at"].isoformat() if r.get("expires_at") else None,
-                }
-                for r in rows
-            ]
-        except Exception as exc:
-            logger.warning("[BackendClient] Read-only power_holds lookup failed: %s", exc)
-            return []
+            canonical_qr = parsed_qr[0]
+        return await self._request_list(
+            "GET",
+            "/api/v1/staff/loans/lookup",
+            raw_token=raw_token,
+            language=language,
+            params={
+                "studentCode": cleaned_student,
+                "loanQr": canonical_qr,
+            },
+        )
+
+    async def list_staff_holds(
+        self,
+        raw_token: str,
+        *,
+        counter_id: int | None = None,
+        student_code: str | None = None,
+        status: str | None = "HELD",
+        language: str = "vi",
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "counterId": counter_id,
+            "studentCode": student_code,
+            "status": status,
+        }
+        return await self._request_list(
+            "GET",
+            "/api/v1/staff/holds",
+            raw_token=raw_token,
+            language=language,
+            params=params,
+        )
+
+    async def lookup_active_holds_for_staff(
+        self,
+        student_code: str,
+        *,
+        raw_token: str = "",
+        counter_id: int | None = None,
+        language: str = "vi",
+    ) -> list[dict[str, Any]]:
+        """Query backend GET /api/v1/staff/holds forwarding caller token and counter scope."""
+        return await self.list_staff_holds(
+            raw_token,
+            counter_id=counter_id,
+            student_code=student_code.strip(),
+            status="HELD",
+            language=language,
+        )
 
     async def staff_checkout(
         self,

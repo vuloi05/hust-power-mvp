@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getAdminOverview, isAbortError, type ApiClient } from '../../api';
-import type { AdminOverviewResponse } from '../../api/types';
+import {
+  getAdminLendingSettings,
+  getAdminOverview,
+  isAbortError,
+  patchAdminLendingSettings,
+  type ApiClient,
+} from '../../api';
+import type { AdminLendingSettingsView, AdminOverviewResponse } from '../../api/types';
 import { Icon } from '../../components/Icon';
 import {
   pickLocalizedLocationNote,
@@ -18,6 +24,9 @@ export interface AdminOverviewPageProps {
 export function AdminOverviewPage({ apiClient, onUnauthorized }: AdminOverviewPageProps) {
   const { language, t } = useI18n();
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
+  const [lendingSettings, setLendingSettings] = useState<AdminLendingSettingsView | null>(null);
+  const [savingPolicy, setSavingPolicy] = useState<boolean>(false);
+  const [policyNotice, setPolicyNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState<number>(0);
@@ -33,9 +42,13 @@ export function AdminOverviewPage({ apiClient, onUnauthorized }: AdminOverviewPa
       setIsLoading(true);
       setErrorMsg(null);
       try {
-        const data = await getAdminOverview(apiClient, controller.signal);
+        const [data, settingsData] = await Promise.all([
+          getAdminOverview(apiClient, controller.signal),
+          getAdminLendingSettings(apiClient, controller.signal).catch(() => null),
+        ]);
         if (!controller.signal.aborted) {
           setOverview(data);
+          setLendingSettings(settingsData);
         }
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) {
@@ -110,7 +123,10 @@ export function AdminOverviewPage({ apiClient, onUnauthorized }: AdminOverviewPa
                   {overview.freeOutletPorts} / {overview.totalOutletPorts}
                 </strong>
                 <span className="pl-admin-kpi-meta pl-tabular">
-                  {overview.desksWithOutlets} / {overview.totalDesks} {t.outletMap.deskStatuses.AVAILABLE}
+                  {t.admin.overview.desksWithOutletsMeta(
+                    overview.desksWithOutlets,
+                    overview.totalDesks,
+                  )}
                 </span>
               </article>
 
@@ -186,6 +202,49 @@ export function AdminOverviewPage({ apiClient, onUnauthorized }: AdminOverviewPa
                 </table>
               </div>
             </div>
+
+            {lendingSettings && (
+              <div className="pl-ws-history-block" data-testid="admin-lending-policy-card">
+                <h3 className="pl-ws-subheading">{t.admin.overview.lendingPolicyHeading}</h3>
+                {policyNotice && (
+                  <p className="pl-ws-inline-success" role="status">
+                    {policyNotice}
+                  </p>
+                )}
+                <label className="pl-ws-checkbox-pill">
+                  <input
+                    type="checkbox"
+                    data-testid="admin-walkin-toggle"
+                    checked={lendingSettings.allowWalkInUnregisteredCheckout}
+                    disabled={savingPolicy}
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      setSavingPolicy(true);
+                      setPolicyNotice(null);
+                      setErrorMsg(null);
+                      void patchAdminLendingSettings(
+                        { allowWalkInUnregisteredCheckout: nextVal },
+                        apiClient,
+                      )
+                        .then((updated) => {
+                          setLendingSettings(updated);
+                          setPolicyNotice(t.admin.overview.walkInSaveSuccess);
+                        })
+                        .catch((err) => {
+                          setErrorMsg(translateProblemError(t, err));
+                        })
+                        .finally(() => {
+                          setSavingPolicy(false);
+                        });
+                    }}
+                  />
+                  <span>{t.admin.overview.walkInToggleLabel}</span>
+                </label>
+                <p className="pl-note pl-ws-compact-note">
+                  {t.admin.overview.maxRestockCapNote(lendingSettings.maxRestockDelta)}
+                </p>
+              </div>
+            )}
           </>
         )}
       </div>

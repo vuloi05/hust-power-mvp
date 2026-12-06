@@ -4,13 +4,14 @@ import {
   extractAllSetCookies,
   extractRefreshCookie,
   extractSessionCookie,
-  generateSyntheticStudentCode,
   hasCacheDirective,
   HttpClient,
 } from "../../client.js";
 import { type E2EConfig, loadConfig } from "../../config.js";
 import {
+  assertProblemDetailSchema,
   assertValidJwt,
+  createAuthenticatedStudent,
   findAvailableDesk,
   obtainAdminToken,
   obtainReadOnlyStudentToken,
@@ -112,16 +113,35 @@ await describe("Tier 1 Feature #06 — Backend High-Load, Security, Auth/RBAC & 
     }
   });
 
-  await it("issues HMAC-SHA256 student Bearer session token usable on student endpoints", async () => {
-    const studentCode = generateSyntheticStudentCode("T1STD");
-    const session = await client.createStudentSession(studentCode);
-    assert.equal(session.status, 200);
-    assert.equal(hasCacheDirective(session.headers.get("cache-control"), "no-store"), true);
-    assert.equal(session.json?.studentCode, studentCode);
-    assert.ok(session.json?.token && session.json.token.length > 0);
-    assert.ok(Number.isFinite(Date.parse(session.json?.expiresAt ?? "")));
+  await it("issues JWT Bearer token via student registration and rejects removed student-session endpoint", async () => {
+    const [{ studentCode, token }, removedUnauth, adminToken] = await Promise.all([
+      createAuthenticatedStudent(client, "T1STD"),
+      client.request("POST", "/api/v1/auth/student-session", {
+        body: { studentCode: "20235768" },
+      }),
+      obtainAdminToken(client),
+    ]);
+    assert.equal(studentCode.length >= 6, true);
+    assertValidJwt(token, "access", "ROLE_STUDENT");
+    assertProblemDetailSchema(
+      removedUnauth,
+      404,
+      "RESOURCE_NOT_FOUND",
+      "removed student-session unauth",
+    );
 
-    const statusRes = await client.getStudentLendingStatus({ bearerToken: session.json.token });
+    const removedAuth = await client.request("POST", "/api/v1/auth/student-session", {
+      bearerToken: adminToken,
+      body: { studentCode: "20235768" },
+    });
+    assertProblemDetailSchema(
+      removedAuth,
+      404,
+      "RESOURCE_NOT_FOUND",
+      "removed student-session authenticated",
+    );
+
+    const statusRes = await client.getStudentLendingStatus({ bearerToken: token });
     assert.equal(statusRes.status, 200);
   });
 

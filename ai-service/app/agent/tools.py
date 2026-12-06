@@ -1,6 +1,7 @@
 """Strict 4-role RBAC tools, Gorilla RAT dynamic scoping, and backend execution."""
 
 import asyncio
+import copy
 import logging
 import re
 import unicodedata
@@ -12,7 +13,13 @@ from zoneinfo import ZoneInfo
 from app.config import settings
 from app.core.errors import ApiProblemError, localized_error_text
 from app.core.security import AiPrincipal
-from app.services.backend_client import BackendApiError, BackendClient, backend_client
+from app.services.backend_client import (
+    BackendApiError,
+    BackendClient,
+    backend_client,
+    is_valid_student_code,
+    parse_canonical_hold_qr,
+)
 from app.services.config_service import config_service
 from app.services.usage_service import get_usage_analytics
 
@@ -58,6 +65,7 @@ STUDENT_MUTATION_TOOLS = STUDENT_TIER_A_MUTATIONS | STUDENT_TIER_B_MUTATIONS
 STAFF_READ_TOOLS = frozenset(
     {
         "list_counter_loans",
+        "list_counter_holds",
         "lookup_student_lending",
     }
 )
@@ -334,13 +342,14 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
         "function": {
             "name": "list_counter_loans",
             "description": (
-                "Staff/Admin: list power-bank loans filtered by counterId, "
+                "Staff/Admin: list power-bank loans filtered by counterId, counterCode, "
                 "status (ACTIVE/OVERDUE/RETURNED), or studentCode."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "counterId": {"type": "integer", "minimum": 1},
+                    "counterCode": {"type": "string"},
                     "status": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["ACTIVE", "OVERDUE", "RETURNED"]},
@@ -350,15 +359,59 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "list_counter_holds": {
+        "type": "function",
+        "function": {
+            "name": "list_counter_holds",
+            "description": (
+                "Staff/Admin: list pending 5-minute battery holds filtered by counterId, counterCode, "
+                "studentCode, or status (default HELD)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "counterId": {"type": "integer", "minimum": 1},
+                    "counterCode": {"type": "string"},
+                    "studentCode": {"type": "string"},
+                    "status": {
+                        "type": "string",
+                        "enum": ["HELD", "CONVERTED", "EXPIRED", "CANCELLED"],
+                    },
+                },
+            },
+        },
+    },
     "lookup_student_lending": {
         "type": "function",
         "function": {
             "name": "lookup_student_lending",
-            "description": "Staff/Admin: look up a student's active holds and loan history by studentCode.",
+            "description": (
+                "Staff/Admin: look up a student's active holds (at the scoped counter) and active/overdue "
+                "or cross-counter loans by exact studentCode or full student-bound hold QR URI in loanQr "
+                "(powerlink://hold/PL-0004/20235768 ONLY; NOT bare PL-xxxx pickup codes or legacy "
+                "powerlink:hold:* payloads)."
+            ),
             "parameters": {
                 "type": "object",
-                "properties": {"studentCode": {"type": "string"}},
-                "required": ["studentCode"],
+                "properties": {
+                    "studentCode": {
+                        "type": "string",
+                        "description": (
+                            "Exact HUST student code (e.g. 20235768). "
+                            "Provide either studentCode or loanQr, never both."
+                        ),
+                    },
+                    "loanQr": {
+                        "type": "string",
+                        "maxLength": 160,
+                        "description": (
+                            "Full student-bound hold QR URI ONLY (e.g. powerlink://hold/PL-0004/20235768). "
+                            "Does NOT accept bare PL-xxxx pickup codes or legacy powerlink:hold:* formats."
+                        ),
+                    },
+                    "counterId": {"type": "integer", "minimum": 1},
+                    "counterCode": {"type": "string"},
+                },
             },
         },
     },
@@ -500,8 +553,11 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
                 "type": "object",
                 "properties": {
                     "reportId": {"type": "integer", "minimum": 1},
-                    "status": {"type": "string", "enum": ["OPEN", "RESOLVED", "DISMISSED"]},
-                    "deskStatusAction": {"type": "string", "enum": ["AVAILABLE", "MAINTENANCE", "NO_CHANGE"]},
+                    "status": {"type": "string", "enum": ["RESOLVED", "DISMISSED"]},
+                    "deskStatusAction": {
+                        "type": "string",
+                        "enum": ["KEEP", "SET_AVAILABLE", "SET_MAINTENANCE"],
+                    },
                     "resolutionNote": {"type": "string", "maxLength": 500},
                 },
                 "required": ["reportId", "status"],
@@ -550,7 +606,7 @@ _KW_SHIFT_BLDG = re.compile(
 )
 _KW_STAFF = re.compile(
     r"(checkout|tra pin|return|doi pin|swap|restock|bo sung|sinh vien|mssv|"
-    r"pl-|qr|loan|quay|danh sach|lookup|kiem tra|overdue|qua han)",
+    r"pl-|qr|loan|hold|giu pin|giu cho|cho nhan|quay|danh sach|lookup|kiem tra|overdue|qua han)",
     re.IGNORECASE,
 )
 _KW_ADMIN = re.compile(
@@ -642,6 +698,7 @@ def resolve_scoped_tools(
             _add(
                 "lookup_student_lending",
                 "list_counter_loans",
+                "list_counter_holds",
                 "list_counters",
                 "staff_checkout",
                 "staff_return",
@@ -652,6 +709,7 @@ def resolve_scoped_tools(
             _add(
                 "list_counters",
                 "list_counter_loans",
+                "list_counter_holds",
                 "lookup_student_lending",
                 "search_rooms",
                 "get_room_map",
@@ -675,6 +733,7 @@ def resolve_scoped_tools(
                 "list_counters",
                 "search_rooms",
                 "list_counter_loans",
+                "list_counter_holds",
                 "list_admin_reports",
                 "get_ai_router_status",
                 "get_current_shift",
@@ -684,7 +743,21 @@ def resolve_scoped_tools(
         if prev in allowed and prev not in selected and len(selected) < MAX_SCOPED_TOOLS:
             selected.append(prev)
 
-    return [TOOL_DEFINITIONS[name] for name in selected if name in TOOL_DEFINITIONS]
+    out_defs: list[dict[str, Any]] = []
+    for name in selected:
+        tool_def = TOOL_DEFINITIONS.get(name)
+        if not tool_def:
+            continue
+        if name == "staff_restock":
+            cloned = copy.deepcopy(tool_def)
+            props = cloned["function"]["parameters"]["properties"]
+            max_delta = _max_restock_delta()
+            props["addedBatteries"]["maximum"] = max_delta
+            props["addedExtensionCords"]["maximum"] = max_delta
+            out_defs.append(cloned)
+        else:
+            out_defs.append(tool_def)
+    return out_defs
 
 
 # ── Tool Execution & 2-Tier Autonomy ──────────────────────────────────────────
@@ -1180,16 +1253,24 @@ async def execute_tool_call(
                 counter_id = _parse_positive_int(raw_counter_id)
                 if counter_id is None:
                     return _validation_error_outcome("counterId must be a positive integer.")
-            if counter_id is None and principal.counter_code:
-                c_obj, _ = await _resolve_counter(
-                    bc,
-                    counter_id=None,
-                    counter_code=principal.counter_code,
-                    building_code=None,
-                    language=language,
-                )
-                if c_obj:
-                    counter_id = _parse_positive_int(c_obj.get("id"))
+
+            raw_counter_code = args.get("counterCode")
+            counter_code: str | None = None
+            if raw_counter_code is not None:
+                counter_code = _parse_non_empty_str(raw_counter_code)
+                if counter_code is None:
+                    return _validation_error_outcome("counterCode must be a non-empty string.")
+
+            scoped_cid, _, scope_err = await _resolve_staff_counter_scope(
+                bc,
+                principal=principal,
+                requested_counter_id=counter_id,
+                requested_counter_code=counter_code,
+                language=language,
+                require_counter=False,
+            )
+            if scope_err is not None:
+                return scope_err
 
             raw_status = args.get("status")
             status_list: list[str] | None = None
@@ -1209,7 +1290,7 @@ async def execute_tool_call(
 
             counter_loans = await bc.list_staff_loans(
                 raw_token,
-                counter_id=counter_id,
+                counter_id=scoped_cid,
                 status=status_list,
                 student_code=student_code_filter,
                 language=language,
@@ -1217,17 +1298,174 @@ async def execute_tool_call(
             links.append({"label": "Staff Terminal", "to": "/staff"})
             return ToolOutcome(output=_annotate_ict_timestamps({"loans": counter_loans}), links=links)
 
-        if tool_name == "lookup_student_lending":
-            student_code = _parse_non_empty_str(args.get("studentCode"))
-            if not student_code:
-                return _validation_error_outcome("studentCode is required and must be a non-empty string.")
-            loans = await bc.list_staff_loans(raw_token, student_code=student_code, language=language)
-            holds = await bc.lookup_active_holds_for_staff(student_code)
+        if tool_name == "list_counter_holds":
+            raw_counter_id = args.get("counterId")
+            hold_counter_id: int | None = None
+            if raw_counter_id is not None:
+                hold_counter_id = _parse_positive_int(raw_counter_id)
+                if hold_counter_id is None:
+                    return _validation_error_outcome("counterId must be a positive integer.")
+
+            raw_counter_code = args.get("counterCode")
+            hold_counter_code: str | None = None
+            if raw_counter_code is not None:
+                hold_counter_code = _parse_non_empty_str(raw_counter_code)
+                if hold_counter_code is None:
+                    return _validation_error_outcome("counterCode must be a non-empty string.")
+
+            scoped_cid, _, scope_err = await _resolve_staff_counter_scope(
+                bc,
+                principal=principal,
+                requested_counter_id=hold_counter_id,
+                requested_counter_code=hold_counter_code,
+                language=language,
+                require_counter=False,
+            )
+            if scope_err is not None:
+                return scope_err
+
+            raw_hold_status = args.get("status")
+            hold_status: str = "HELD"
+            if raw_hold_status is not None:
+                parsed_hold_status = _parse_non_empty_str(raw_hold_status)
+                if not parsed_hold_status or parsed_hold_status.upper() not in _VALID_HOLD_STATUSES:
+                    return _validation_error_outcome(
+                        "status must be one of HELD, CONVERTED, EXPIRED, or CANCELLED."
+                    )
+                hold_status = parsed_hold_status.upper()
+
+            hold_student_filter: str | None = None
+            if args.get("studentCode") is not None:
+                if not isinstance(args.get("studentCode"), str):
+                    return _validation_error_outcome("studentCode must be a string.")
+                hold_student_filter = args["studentCode"].strip() or None
+
+            counter_holds = await bc.list_staff_holds(
+                raw_token,
+                counter_id=scoped_cid,
+                student_code=hold_student_filter,
+                status=hold_status,
+                language=language,
+            )
             links.append({"label": "Staff Terminal", "to": "/staff"})
+            return ToolOutcome(output=_annotate_ict_timestamps({"holds": counter_holds}), links=links)
+
+        if tool_name == "lookup_student_lending":
+            raw_student_code = args.get("studentCode")
+            if raw_student_code is not None and not isinstance(raw_student_code, str):
+                return _validation_error_outcome("studentCode must be a string.")
+            student_code = _parse_non_empty_str(raw_student_code)
+
+            raw_loan_qr = args.get("loanQr")
+            if raw_loan_qr is not None and not isinstance(raw_loan_qr, str):
+                return _validation_error_outcome("loanQr must be a string.")
+            loan_qr = _parse_non_empty_str(raw_loan_qr)
+
+            if not student_code and not loan_qr:
+                return _validation_error_outcome("At least one of studentCode or loanQr is required.")
+            if student_code and loan_qr:
+                return _validation_error_outcome("Provide either studentCode or loanQr, not both.")
+
+            if student_code is not None and not is_valid_student_code(student_code):
+                return _validation_error_outcome(
+                    "Invalid studentCode: provide an exact HUST student code (e.g. 20235768)."
+                )
+
+            canonical_loan_qr: str | None = None
+            embedded_qr_student: str | None = None
+            if loan_qr is not None:
+                parsed_qr = parse_canonical_hold_qr(loan_qr)
+                if parsed_qr is None:
+                    return _validation_error_outcome(
+                        "Invalid loanQr: provide ONLY a full student-bound hold QR URI "
+                        "(e.g. powerlink://hold/PL-0004/20235768) or use exact studentCode. "
+                        "Bare PL-xxxx pickup codes and legacy powerlink:hold:* formats are rejected."
+                    )
+                canonical_loan_qr, _, embedded_qr_student = parsed_qr
+
+            raw_counter_id = args.get("counterId")
+            lookup_counter_id: int | None = None
+            if raw_counter_id is not None:
+                lookup_counter_id = _parse_positive_int(raw_counter_id)
+                if lookup_counter_id is None:
+                    return _validation_error_outcome("counterId must be a positive integer.")
+
+            raw_counter_code = args.get("counterCode")
+            lookup_counter_code: str | None = None
+            if raw_counter_code is not None:
+                lookup_counter_code = _parse_non_empty_str(raw_counter_code)
+                if lookup_counter_code is None:
+                    return _validation_error_outcome("counterCode must be a non-empty string.")
+
+            scoped_cid, _, scope_err = await _resolve_staff_counter_scope(
+                bc,
+                principal=principal,
+                requested_counter_id=lookup_counter_id,
+                requested_counter_code=lookup_counter_code,
+                language=language,
+                require_counter=False,
+            )
+            if scope_err is not None:
+                return scope_err
+
+            if student_code is not None:
+                # Staff uses narrow cross-counter lookup so returns/swaps at another counter work.
+                loans_coro = (
+                    bc.lookup_staff_loans_narrow(
+                        raw_token,
+                        student_code=student_code,
+                        language=language,
+                    )
+                    if principal.role == "ROLE_STAFF"
+                    else bc.list_staff_loans(
+                        raw_token,
+                        counter_id=scoped_cid,
+                        student_code=student_code,
+                        language=language,
+                    )
+                )
+                loans, holds = await asyncio.gather(
+                    loans_coro,
+                    bc.lookup_active_holds_for_staff(
+                        student_code,
+                        raw_token=raw_token,
+                        counter_id=scoped_cid,
+                        language=language,
+                    ),
+                )
+                resolved_student_code: str | None = student_code
+            elif canonical_loan_qr is not None:
+                loans = await bc.lookup_staff_loans_narrow(
+                    raw_token,
+                    loan_qr=canonical_loan_qr,
+                    language=language,
+                )
+                resolved_student_code = (
+                    _parse_non_empty_str(loans[0].get("studentCode")) if loans else None
+                ) or embedded_qr_student
+                holds = (
+                    await bc.lookup_active_holds_for_staff(
+                        resolved_student_code,
+                        raw_token=raw_token,
+                        counter_id=scoped_cid,
+                        language=language,
+                    )
+                    if resolved_student_code
+                    else []
+                )
+            else:
+                return _validation_error_outcome("At least one of studentCode or loanQr is required.")
+
+            links.append({"label": "Staff Terminal", "to": "/staff"})
+            lookup_payload: dict[str, Any] = {
+                "studentCode": resolved_student_code,
+                "activeHolds": holds,
+                "loans": loans,
+            }
+            if canonical_loan_qr is not None:
+                lookup_payload["loanQr"] = canonical_loan_qr
             return ToolOutcome(
-                output=_annotate_ict_timestamps(
-                    {"studentCode": student_code, "activeHolds": holds, "loans": loans}
-                ),
+                output=_annotate_ict_timestamps(lookup_payload),
                 links=links,
             )
 
@@ -1667,73 +1905,19 @@ async def execute_tool_call(
             if validation_err is not None:
                 return _validation_error_outcome(validation_err)
 
-            requested_ccode = validated_args.get("counterCode")
-            if (
-                principal.role == "ROLE_STAFF"
-                and principal.counter_code
-                and requested_ccode
-                and requested_ccode.upper() != principal.counter_code.upper()
-            ):
-                return ToolOutcome(
-                    output={
-                        "error": True,
-                        "code": "FORBIDDEN_COUNTER_SCOPE",
-                        "detail": (
-                            f"Staff account is assigned to counter {principal.counter_code} "
-                            f"and cannot mutate counter {requested_ccode}."
-                        ),
-                    },
-                    is_error=True,
-                )
-
-            effective_ccode = (
-                principal.counter_code
-                if (
-                    principal.role == "ROLE_STAFF"
-                    and principal.counter_code
-                    and not validated_args.get("counterId")
-                )
-                else (requested_ccode or principal.counter_code)
-            )
-            counter_obj, is_unambiguous = await _resolve_counter(
+            cid, ccode, scope_err = await _resolve_staff_counter_scope(
                 bc,
-                counter_id=validated_args.get("counterId"),
-                counter_code=effective_ccode,
-                building_code=None,
+                principal=principal,
+                requested_counter_id=validated_args.get("counterId"),
+                requested_counter_code=validated_args.get("counterCode"),
                 language=language,
+                require_counter=True,
             )
-            if not counter_obj:
-                return ToolOutcome(
-                    output={
-                        "error": True,
-                        "code": "RESOURCE_NOT_FOUND",
-                        "detail": "Counter could not be resolved.",
-                    },
-                    is_error=True,
-                )
-            if not is_unambiguous:
-                return _validation_error_outcome("Please specify an exact counterId or counterCode.")
-
-            cid = _parse_positive_int(counter_obj.get("id"))
-            if cid is None:
+            if scope_err is not None:
+                return scope_err
+            if cid is None or not ccode:
                 return _validation_error_outcome("Resolved counter id is invalid.")
-            ccode = str(counter_obj.get("code") or f"#{cid}")
-            if (
-                principal.role == "ROLE_STAFF"
-                and principal.counter_code
-                and ccode.upper() != principal.counter_code.upper()
-            ):
-                return ToolOutcome(
-                    output={
-                        "error": True,
-                        "code": "FORBIDDEN_COUNTER_SCOPE",
-                        "detail": (
-                            f"Staff account is assigned to counter {principal.counter_code} "
-                            f"and cannot mutate counter {ccode}."
-                        ),
-                    },
-                    is_error=True,
-                )
+
             params = {**validated_args, "counterId": cid, "counterCode": ccode}
             summary = f"Staff {tool_name} at counter {ccode}"
             return ToolOutcome(
@@ -1828,6 +2012,113 @@ def _validation_error_outcome(detail: str) -> ToolOutcome:
     )
 
 
+def _forbidden_tool_scope_outcome(detail: str) -> ToolOutcome:
+    return ToolOutcome(
+        output={"error": True, "code": "FORBIDDEN_TOOL_SCOPE", "detail": detail},
+        is_error=True,
+    )
+
+
+def _max_restock_delta() -> int:
+    raw = int(getattr(settings, "HUST_POWER_MAX_RESTOCK_DELTA", 50))
+    return max(1, min(500, raw))
+
+
+async def _resolve_staff_counter_scope(
+    bc: BackendClient,
+    *,
+    principal: AiPrincipal,
+    requested_counter_id: int | None,
+    requested_counter_code: str | None,
+    language: str,
+    require_counter: bool,
+) -> tuple[int | None, str | None, ToolOutcome | None]:
+    """Enforce ROLE_STAFF single-counter scoping; allow ROLE_ADMIN across counters."""
+    if principal.role == "ROLE_STAFF":
+        assigned_code = _parse_non_empty_str(principal.counter_code)
+        if not assigned_code:
+            return (
+                None,
+                None,
+                _forbidden_tool_scope_outcome("Staff account does not have an assigned counter."),
+            )
+        if requested_counter_code and requested_counter_code.upper() != assigned_code.upper():
+            return (
+                None,
+                None,
+                _forbidden_tool_scope_outcome(
+                    f"Staff account is assigned to counter {assigned_code} "
+                    f"and cannot access counter {requested_counter_code}."
+                ),
+            )
+        assigned_obj, _ = await _resolve_counter(
+            bc,
+            counter_id=None,
+            counter_code=assigned_code,
+            building_code=None,
+            language=language,
+        )
+        assigned_id = _parse_positive_int(assigned_obj.get("id")) if assigned_obj else None
+        if assigned_id is None:
+            return (
+                None,
+                None,
+                _forbidden_tool_scope_outcome(f"Assigned counter {assigned_code} could not be resolved."),
+            )
+        if requested_counter_id is not None and requested_counter_id != assigned_id:
+            return (
+                None,
+                None,
+                _forbidden_tool_scope_outcome(
+                    f"Staff account is assigned to counter {assigned_code} (id={assigned_id}) "
+                    f"and cannot access counterId={requested_counter_id}."
+                ),
+            )
+        resolved_code = str(assigned_obj.get("code") or assigned_code) if assigned_obj else assigned_code
+        return assigned_id, resolved_code, None
+
+    if requested_counter_id is None and requested_counter_code is None:
+        if require_counter:
+            return (
+                None,
+                None,
+                _validation_error_outcome("Please specify an exact counterId or counterCode."),
+            )
+        return None, None, None
+
+    counter_obj, is_unambiguous = await _resolve_counter(
+        bc,
+        counter_id=requested_counter_id,
+        counter_code=requested_counter_code,
+        building_code=None,
+        language=language,
+    )
+    if not counter_obj:
+        return (
+            None,
+            None,
+            ToolOutcome(
+                output={
+                    "error": True,
+                    "code": "RESOURCE_NOT_FOUND",
+                    "detail": "Counter could not be resolved.",
+                },
+                is_error=True,
+            ),
+        )
+    if not is_unambiguous:
+        return (
+            None,
+            None,
+            _validation_error_outcome("Please specify an exact counterId or counterCode."),
+        )
+    cid = _parse_positive_int(counter_obj.get("id"))
+    if cid is None:
+        return None, None, _validation_error_outcome("Resolved counter id is invalid.")
+    ccode = str(counter_obj.get("code") or f"#{cid}")
+    return cid, ccode, None
+
+
 def _raise_validation_error(detail: str, language: str, field: str | None = None) -> NoReturn:
     title, _ = localized_error_text("VALIDATION_ERROR", language, "Validation error", detail)
     violations = [{"field": field, "message": detail}] if field else None
@@ -1841,8 +2132,9 @@ def _raise_validation_error(detail: str, language: str, field: str | None = None
     )
 
 
-_VALID_REPORT_STATUSES = frozenset({"OPEN", "RESOLVED", "DISMISSED"})
-_VALID_DESK_STATUS_ACTIONS = frozenset({"AVAILABLE", "MAINTENANCE", "NO_CHANGE"})
+_VALID_REPORT_STATUSES = frozenset({"RESOLVED", "DISMISSED"})
+_VALID_HOLD_STATUSES = frozenset({"HELD", "CONVERTED", "EXPIRED", "CANCELLED"})
+_VALID_DESK_STATUS_ACTIONS = frozenset({"KEEP", "SET_AVAILABLE", "SET_MAINTENANCE"})
 _VALID_SHIFT_CODES = frozenset({"CA_1", "CA_2", "CA_3", "CA_4", "SELF_STUDY"})
 _VALID_DESK_REPORT_STATUSES = frozenset({"AVAILABLE", "IN_USE", "MAINTENANCE"})
 
@@ -1993,14 +2285,15 @@ def _validate_staff_mutation_args(
         return cleaned, None
 
     if tool_name == "staff_restock":
+        max_delta = _max_restock_delta()
         raw_bat = args.get("addedBatteries")
         raw_cord = args.get("addedExtensionCords")
         bat_val = _parse_non_negative_int(raw_bat) if raw_bat is not None else 0
         cord_val = _parse_non_negative_int(raw_cord) if raw_cord is not None else 0
-        if raw_bat is not None and (bat_val is None or bat_val > 500):
-            return {}, "addedBatteries must be an integer between 0 and 500."
-        if raw_cord is not None and (cord_val is None or cord_val > 500):
-            return {}, "addedExtensionCords must be an integer between 0 and 500."
+        if raw_bat is not None and (bat_val is None or bat_val > max_delta):
+            return {}, f"addedBatteries must be an integer between 0 and {max_delta}."
+        if raw_cord is not None and (cord_val is None or cord_val > max_delta):
+            return {}, f"addedExtensionCords must be an integer between 0 and {max_delta}."
         if (bat_val or 0) == 0 and (cord_val or 0) == 0:
             return {}, "At least one of addedBatteries or addedExtensionCords must be > 0."
         if raw_bat is not None:
@@ -2024,14 +2317,14 @@ def _validate_admin_mutation_args(
         if report_id is None:
             return {}, "reportId (> 0) is required for triage_admin_report."
         if status_val not in _VALID_REPORT_STATUSES:
-            return {}, "status must be one of OPEN, RESOLVED, DISMISSED for triage_admin_report."
+            return {}, "status must be RESOLVED or DISMISSED for triage_admin_report."
         cleaned["reportId"] = report_id
         cleaned["status"] = status_val
         if args.get("deskStatusAction") is not None:
             dsa = _parse_non_empty_str(args.get("deskStatusAction"))
             dsa_upper = dsa.upper() if dsa else ""
             if dsa_upper not in _VALID_DESK_STATUS_ACTIONS:
-                return {}, "deskStatusAction must be AVAILABLE, MAINTENANCE, or NO_CHANGE."
+                return {}, "deskStatusAction must be KEEP, SET_AVAILABLE, or SET_MAINTENANCE."
             cleaned["deskStatusAction"] = dsa_upper
         if args.get("resolutionNote") is not None:
             if not isinstance(args.get("resolutionNote"), str):
@@ -2128,22 +2421,61 @@ async def execute_confirmed_action(
     raw_token = principal.raw_token or ""
     links: list[dict[str, str]] = []
 
-    if tool_name in STAFF_MUTATION_TOOLS and principal.role == "ROLE_STAFF" and principal.counter_code:
-        param_ccode = _parse_non_empty_str(params.get("counterCode"))
-        if param_ccode and param_ccode.upper() != principal.counter_code.upper():
+    if tool_name in STAFF_MUTATION_TOOLS and principal.role == "ROLE_STAFF":
+        assigned_code = _parse_non_empty_str(principal.counter_code)
+        if not assigned_code:
             title, detail = localized_error_text(
-                "FORBIDDEN_STUDENT_SCOPE",
+                "FORBIDDEN_COUNTER_SCOPE",
                 language,
-                "Forbidden",
-                f"Staff account is assigned to counter {principal.counter_code}.",
+                "Counter scope forbidden",
+                "Staff account does not have an assigned counter.",
             )
             raise ApiProblemError(
                 403,
-                "FORBIDDEN_STUDENT_SCOPE",
+                "FORBIDDEN_COUNTER_SCOPE",
                 title,
                 detail,
-                slug="forbidden-student-scope",
+                slug="forbidden-counter-scope",
             )
+        param_ccode = _parse_non_empty_str(params.get("counterCode"))
+        if param_ccode and param_ccode.upper() != assigned_code.upper():
+            title, detail = localized_error_text(
+                "FORBIDDEN_COUNTER_SCOPE",
+                language,
+                "Counter scope forbidden",
+                f"Staff account is assigned to counter {assigned_code}.",
+            )
+            raise ApiProblemError(
+                403,
+                "FORBIDDEN_COUNTER_SCOPE",
+                title,
+                detail,
+                slug="forbidden-counter-scope",
+            )
+        if hasattr(bc, "list_counters"):
+            assigned_obj, _ = await _resolve_counter(
+                bc,
+                counter_id=None,
+                counter_code=assigned_code,
+                building_code=None,
+                language=language,
+            )
+            assigned_id = _parse_positive_int(assigned_obj.get("id")) if assigned_obj else None
+            param_cid = _parse_positive_int(params.get("counterId"))
+            if assigned_id is None or (param_cid is not None and param_cid != assigned_id):
+                title, detail = localized_error_text(
+                    "FORBIDDEN_COUNTER_SCOPE",
+                    language,
+                    "Counter scope forbidden",
+                    f"Staff account is assigned to counter {assigned_code}.",
+                )
+                raise ApiProblemError(
+                    403,
+                    "FORBIDDEN_COUNTER_SCOPE",
+                    title,
+                    detail,
+                    slug="forbidden-counter-scope",
+                )
 
     if tool_name == "create_hold_5m":
         counter_id = _parse_positive_int(params.get("counterId"))

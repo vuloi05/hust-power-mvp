@@ -4,6 +4,7 @@ import type {
   AdminBuildingPatchRequest,
   AdminBuildingsResponse,
   AdminBuildingView,
+  AdminLendingSettingsView,
   AdminOverviewResponse,
   AdminReportPatchRequest,
   AdminReportsResponse,
@@ -14,6 +15,8 @@ import type {
   AdminUserView,
   AuthProvidersResponse,
   AuthResponse,
+  BatteryUnitDto,
+  BatteryUnitStatus,
   BuildingSummary,
   CounterSummary,
   CurrentShiftsResponse,
@@ -36,6 +39,7 @@ import type {
   ReportTriageStatus,
   ResetPasswordRequest,
   ResetPasswordResponse,
+  ReturnedUnitStatus,
   RoomMapDetail,
   RoomsEnvelopeResponse,
   RoomsQueryParams,
@@ -43,8 +47,10 @@ import type {
   RoomSummary,
   SetupPasswordRequest,
   ShiftCode,
+  StaffHoldView,
+  StaffLendingSettingsView,
+  StaffLoanLookupView,
   StaffLoginResponse,
-  StudentSessionResponse,
 } from './types';
 
 export const STUDENT_CODE_REGEX = /^(20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$/;
@@ -258,20 +264,6 @@ export function refreshAuthSession(
 ): Promise<AuthResponse> {
   return client.request<AuthResponse>('/v1/auth/refresh', {
     method: 'POST',
-    signal,
-  });
-}
-
-export function createStudentSession(
-  studentCode: string,
-  client: ApiClient = apiClient,
-  signal?: AbortSignal,
-): Promise<StudentSessionResponse> {
-  const normalized = studentCode.trim();
-  return client.request<StudentSessionResponse>('/v1/auth/student-session', {
-    method: 'POST',
-    body: { studentCode: normalized },
-    studentCode: normalized,
     signal,
   });
 }
@@ -579,6 +571,21 @@ export async function getStaffLoans(
   }
 }
 
+export function lookupStaffLoans(
+  query: { readonly studentCode?: string; readonly loanQr?: string },
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<readonly StaffLoanLookupView[]> {
+  return client.request<readonly StaffLoanLookupView[]>('/v1/staff/loans/lookup', {
+    staffAuth: true,
+    query: {
+      studentCode: query.studentCode?.trim() || undefined,
+      loanQr: query.loanQr?.trim() || undefined,
+    },
+    signal,
+  });
+}
+
 export function staffCheckoutLoan(
   payload: {
     readonly studentCodeOrQr: string;
@@ -599,7 +606,12 @@ export function staffCheckoutLoan(
 
 export function staffReturnLoan(
   loanId: number,
-  payload: { readonly counterId: number; readonly conditionNote?: string },
+  payload: {
+    readonly counterId: number;
+    readonly conditionNote?: string;
+    readonly returnedUnitStatus?: ReturnedUnitStatus;
+    readonly returnedChargePercent?: number;
+  },
   client: ApiClient = apiClient,
   signal?: AbortSignal,
 ): Promise<LoanResponse> {
@@ -613,12 +625,130 @@ export function staffReturnLoan(
 
 export function staffSwapLoan(
   loanId: number,
-  payload: { readonly counterId: number },
+  payload: {
+    readonly counterId: number;
+    readonly returnedUnitStatus?: ReturnedUnitStatus;
+    readonly returnedChargePercent?: number;
+  },
   client: ApiClient = apiClient,
   signal?: AbortSignal,
 ): Promise<LoanResponse> {
   return client.request<LoanResponse>(`/v1/staff/loans/${loanId}/swap`, {
     method: 'POST',
+    staffAuth: true,
+    body: payload,
+    signal,
+  });
+}
+
+export async function getStaffHolds(
+  params: {
+    readonly counterId?: number;
+    readonly studentCode?: string;
+    readonly status?: string;
+  } = {},
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<readonly StaffHoldView[] | null> {
+  try {
+    const res = await client.request<readonly StaffHoldView[]>('/v1/staff/holds', {
+      staffAuth: true,
+      query: {
+        counterId: params.counterId,
+        studentCode: params.studentCode?.trim() || undefined,
+        status: params.status,
+      },
+      signal,
+    });
+    return Array.isArray(res) ? res : null;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function getStaffCounterUnits(
+  counterId: number,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<readonly BatteryUnitDto[] | null> {
+  try {
+    const res = await client.request<readonly BatteryUnitDto[]>(
+      `/v1/staff/counters/${counterId}/units`,
+      {
+        staffAuth: true,
+        signal,
+      },
+    );
+    return Array.isArray(res) ? res : null;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export function patchStaffCounterUnit(
+  counterId: number,
+  unitId: number,
+  payload: { readonly status: BatteryUnitStatus; readonly chargePercent?: number },
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<BatteryUnitDto> {
+  return client.request<BatteryUnitDto>(`/v1/staff/counters/${counterId}/units/${unitId}`, {
+    method: 'PATCH',
+    staffAuth: true,
+    body: payload,
+    signal,
+  });
+}
+
+export async function getStaffLendingSettings(
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<StaffLendingSettingsView | null> {
+  try {
+    const res = await client.request<StaffLendingSettingsView>('/v1/staff/lending-settings', {
+      staffAuth: true,
+      signal,
+    });
+    return res && typeof res.allowWalkInUnregisteredCheckout === 'boolean' ? res : null;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function getAdminLendingSettings(
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<AdminLendingSettingsView | null> {
+  try {
+    const res = await client.request<AdminLendingSettingsView>('/v1/admin/lending-settings', {
+      staffAuth: true,
+      signal,
+    });
+    return res && typeof res.allowWalkInUnregisteredCheckout === 'boolean' ? res : null;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export function patchAdminLendingSettings(
+  payload: { readonly allowWalkInUnregisteredCheckout: boolean },
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<AdminLendingSettingsView> {
+  return client.request<AdminLendingSettingsView>('/v1/admin/lending-settings', {
+    method: 'PATCH',
     staffAuth: true,
     body: payload,
     signal,

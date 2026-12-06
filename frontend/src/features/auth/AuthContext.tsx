@@ -11,7 +11,6 @@ import {
 import {
   createApiClient,
   forgotPassword as forgotPasswordEndpoint,
-  getAuthMe,
   getAuthProviders,
   isAbortError,
   login,
@@ -225,7 +224,10 @@ export function AuthProvider({ children, client }: AuthProviderProps) {
 
     async function hydrateSession() {
       try {
-        const res = await getAuthMe(authClient, controller.signal);
+        const res = await authClient.request<{ readonly user: AuthUser }>('/v1/auth/me', {
+          signal: controller.signal,
+          skipAuthRefresh: true,
+        });
         if (controller.signal.aborted) {
           return;
         }

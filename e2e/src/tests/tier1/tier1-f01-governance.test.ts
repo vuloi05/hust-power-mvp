@@ -47,18 +47,29 @@ await describe("Tier 1 Feature #01 — Rules, Skills & Governance Upgrade", asyn
     );
   });
 
-  await it("returns RFC 9457 ProblemDetail with violations array on validation error", async () => {
-    const res = await client.createStudentSession("x");
+  await it("returns RFC 9457 ProblemDetail with violations array on validation error and rejects removed student-session", async () => {
+    const [res, removedRes] = await Promise.all([
+      client.login({ username: "", password: "" }),
+      client.request("POST", "/api/v1/auth/student-session", {
+        body: { studentCode: "20235768" },
+      }),
+    ]);
     const problem = assertProblemDetailSchema(
       res,
       400,
       "VALIDATION_ERROR",
-      "POST /api/v1/auth/student-session",
+      "POST /api/v1/auth/login",
     );
     assert.ok(Array.isArray(problem.violations), "Expected ProblemDetail.violations array");
     assert.ok(problem.violations.length >= 1, "Expected at least one validation violation");
     const first = problem.violations[0];
     assert.ok(first && first.field.length > 0 && first.message.length > 0);
+    assertProblemDetailSchema(
+      removedRes,
+      404,
+      "RESOURCE_NOT_FOUND",
+      "POST /api/v1/auth/student-session removed",
+    );
   });
 
   await it("returns RFC 9457 ProblemDetail on /auth/login 401 and /admin/** 401/403 RBAC errors", async () => {

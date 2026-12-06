@@ -44,7 +44,6 @@ public final class TokenService {
     private static final String JWT_TYP = "JWT";
     private static final String PROD_PROFILE = "prod";
     private static final int SECRET_KEY_BYTES = 32;
-    private static final long DEFAULT_STUDENT_TTL_MINUTES = 240L;
     private static final long DEFAULT_STAFF_TTL_MINUTES = 480L;
     private static final long SECONDS_PER_MINUTE = 60L;
     private static final long SECONDS_PER_DAY = 86_400L;
@@ -53,7 +52,6 @@ public final class TokenService {
 
     private final byte[] signingKey;
     private final String jwtIssuer;
-    private final long studentTtlMinutes;
     private final long staffTtlMinutes;
     private final long accessTtlMinutes;
     private final long refreshTtlDays;
@@ -82,9 +80,6 @@ public final class TokenService {
         validateProdSecret(properties.authSecret(), environment);
         this.signingKey = initializeKey(properties.authSecret());
         this.jwtIssuer = properties.effectiveJwtIssuer();
-        this.studentTtlMinutes = properties.studentTokenTtlMinutes() > 0L
-                ? properties.studentTokenTtlMinutes()
-                : DEFAULT_STUDENT_TTL_MINUTES;
         this.staffTtlMinutes = properties.staffTokenTtlMinutes() > 0L
                 ? properties.staffTokenTtlMinutes()
                 : DEFAULT_STAFF_TTL_MINUTES;
@@ -95,10 +90,7 @@ public final class TokenService {
         this.encodedJwtHeader = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(jsonMapper.writeValueAsBytes(new JwtHeader(JWT_ALG_HS256, JWT_TYP)));
 
-        long maxTtlMinutes = Math.max(
-                Math.max(this.studentTtlMinutes, this.staffTtlMinutes),
-                this.accessTtlMinutes
-        );
+        long maxTtlMinutes = Math.max(this.staffTtlMinutes, this.accessTtlMinutes);
         this.revokedTokenIds = Caffeine.newBuilder()
                 .maximumSize(MAX_REVOKED_TOKENS)
                 .expireAfterWrite(Duration.ofMinutes(maxTtlMinutes + REVOCATION_BUFFER_MINUTES))
@@ -107,26 +99,6 @@ public final class TokenService {
                 .maximumSize(MAX_REVOKED_TOKENS)
                 .expireAfterWrite(Duration.ofMinutes(maxTtlMinutes + REVOCATION_BUFFER_MINUTES))
                 .build();
-    }
-
-    public IssuedToken issueStudentToken(String studentCode) {
-        return issueStudentToken(studentCode, 1L);
-    }
-
-    public IssuedToken issueStudentToken(String studentCode, long tokenVersion) {
-        long version = Math.max(1L, tokenVersion);
-        return issueToken(
-                studentCode,
-                ROLE_STUDENT,
-                null,
-                studentCode,
-                studentCode,
-                version,
-                false,
-                TOKEN_TYPE_ACCESS,
-                studentTtlMinutes * SECONDS_PER_MINUTE,
-                AUTH_METHOD_STUDENT_SESSION
-        );
     }
 
     public IssuedToken issueStaffToken(String username, String counterCode) {

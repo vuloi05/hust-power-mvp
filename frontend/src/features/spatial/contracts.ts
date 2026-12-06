@@ -17,10 +17,34 @@ export type SpatialRendererReason =
   | 'webgl-error'
   | 'user-selected';
 
+export type CampusPolygon = readonly (readonly [number, number])[];
+
+export interface CampusBuildingPart {
+  readonly id: string;
+  readonly kind:
+    | 'podium'
+    | 'tower'
+    | 'wing'
+    | 'portico'
+    | 'roof-core'
+    | 'canopy'
+    | 'louvre'
+    | 'plinth';
+  readonly polygon: CampusPolygon;
+  readonly yStart: number;
+  readonly yEnd: number;
+  readonly floors: number;
+  readonly material: 'masonry' | 'glass' | 'accent' | 'stone' | 'parapet' | 'cladding';
+}
+
 export interface CampusBuildingItem extends BuildingSummary {
   readonly lendingCounterCode?: string;
   readonly nearestActiveBuildingCode?: string;
   readonly nearestActiveDistanceMeters?: number;
+  readonly rotationY?: number;
+  readonly roofStyle?: 'flat' | 'sloped' | 'stepped';
+  readonly footprintPolygon?: CampusPolygon;
+  readonly parts?: readonly CampusBuildingPart[];
 }
 
 export interface RoomFloorItem {

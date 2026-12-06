@@ -58,8 +58,8 @@ await describe("Tier 2 Feature #09 — Reverse-Proxy Error Forwarding & Payload 
 
   await it("rejects empty body or JSON array payload on object POST endpoints with 400", async () => {
     const { studentCode, token } = sharedStudent;
-    const [emptySession, arrayHold, arrayCheckIn] = await Promise.all([
-      client.request("POST", "/api/v1/auth/student-session", {
+    const [emptyLogin, arrayHold, arrayCheckIn] = await Promise.all([
+      client.request("POST", "/api/v1/auth/login", {
         target: "base",
         headers: { "Content-Type": "application/json" },
         body: "",
@@ -78,7 +78,7 @@ await describe("Tier 2 Feature #09 — Reverse-Proxy Error Forwarding & Payload 
       }),
     ]);
 
-    assertProblemDetailSchema(emptySession, 400, "VALIDATION_ERROR", "empty student-session");
+    assertProblemDetailSchema(emptyLogin, 400, "VALIDATION_ERROR", "empty login JSON");
     assertProblemDetailSchema(arrayHold, 400, "VALIDATION_ERROR", "array holds");
     assertProblemDetailSchema(arrayCheckIn, 400, "VALIDATION_ERROR", "array check-in");
   });

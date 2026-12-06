@@ -28,6 +28,7 @@ public class DeskMutationRepository {
     private static final String PARAM_STATUS = "status";
     private static final String PARAM_SESSION_ID = "sessionId";
     private static final String PARAM_ROOM_CODE_KEY = "roomCode";
+    private static final long DEFAULT_REPORT_TTL_SECONDS = 3600L;
 
     private static final String COL_ID = "id";
     private static final String COL_DESK_ID = "desk_id";
@@ -489,7 +490,8 @@ public class DeskMutationRepository {
                        d.has_outlet,
                        d.status,
                        d.total_ports,
-                       d.free_ports
+                       d.free_ports,
+                       d.crowd_override_status
                 FROM desks d
                 JOIN rooms r ON r.id = d.room_id
                 WHERE d.id = :deskId
@@ -505,7 +507,8 @@ public class DeskMutationRepository {
                         rs.getBoolean("has_outlet"),
                         DeskStatus.valueOf(rs.getString(COL_STATUS)),
                         rs.getInt("total_ports"),
-                        rs.getInt("free_ports")
+                        rs.getInt("free_ports"),
+                        rs.getString("crowd_override_status")
                 )
         ).stream().findFirst();
     }
@@ -611,6 +614,8 @@ public class DeskMutationRepository {
                     UPDATE desks
                     SET status = 'AVAILABLE',
                         free_ports = total_ports,
+                        crowd_override_status = NULL,
+                        crowd_override_expires_at = NULL,
                         last_verified_at = :now
                     WHERE id = :deskId
                     """;
@@ -618,6 +623,8 @@ public class DeskMutationRepository {
                     UPDATE desks
                     SET status = 'IN_USE',
                         free_ports = 0,
+                        crowd_override_status = NULL,
+                        crowd_override_expires_at = NULL,
                         last_verified_at = :now
                     WHERE id = :deskId
                     """;
@@ -625,6 +632,8 @@ public class DeskMutationRepository {
                     UPDATE desks
                     SET status = 'MAINTENANCE',
                         free_ports = 0,
+                        crowd_override_status = NULL,
+                        crowd_override_expires_at = NULL,
                         last_verified_at = :now
                     WHERE id = :deskId
                     """;
@@ -653,6 +662,256 @@ public class DeskMutationRepository {
         }
     }
 
+    public boolean hasOpenReportByDeskAndStudent(long deskId, String studentCode) {
+        Boolean exists = jdbcTemplate.queryForObject(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM desk_reports
+                    WHERE desk_id = :deskId
+                      AND student_code = :studentCode
+                      AND status = 'OPEN'
+                      AND consensus_active = TRUE
+                )
+                """,
+                new MapSqlParameterSource()
+                        .addValue(PARAM_DESK_ID, deskId)
+                        .addValue(PARAM_STUDENT_CODE, studentCode),
+                Boolean.class
+        );
+        return Boolean.TRUE.equals(exists);
+    }
+
+    public int countRecentDistinctOpenReporters(long deskId, ReportableDeskStatus reportedStatus, Instant since) {
+        return countRecentDistinctOpenReporters(deskId, reportedStatus, since, null);
+    }
+
+    public int countRecentDistinctOpenReporters(
+            long deskId,
+            ReportableDeskStatus reportedStatus,
+            Instant since,
+            Instant now
+    ) {
+        String sql = now == null
+                ? """
+                  SELECT COUNT(DISTINCT student_code)::INT
+                  FROM desk_reports
+                  WHERE desk_id = :deskId
+                    AND reported_status = :status
+                    AND status = 'OPEN'
+                    AND consensus_active = TRUE
+                    AND created_at >= :since
+                  """
+                : """
+                  SELECT COUNT(DISTINCT student_code)::INT
+                  FROM desk_reports
+                  WHERE desk_id = :deskId
+                    AND reported_status = :status
+                    AND status = 'OPEN'
+                    AND consensus_active = TRUE
+                    AND created_at >= :since
+                    AND (
+                        (expires_at IS NOT NULL AND expires_at > :now)
+                        OR (expires_at IS NULL AND created_at > :since)
+                    )
+                  """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_STATUS, reportedStatus.name())
+                .addValue("since", JdbcTimeConverters.toOffsetDateTime(since));
+        if (now != null) {
+            params.addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        }
+        Integer count = jdbcTemplate.queryForObject(sql, params, Integer.class);
+        return count != null ? count : 0;
+    }
+
+    public int expireStaleOpenReportsForDeskAndStudent(
+            long deskId,
+            String studentCode,
+            Instant now,
+            Instant cutoff
+    ) {
+        return jdbcTemplate.update(
+                """
+                UPDATE desk_reports
+                SET status = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN status
+                        ELSE 'DISMISSED'
+                    END,
+                    consensus_active = FALSE,
+                    resolved_at = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN resolved_at
+                        ELSE :now
+                    END,
+                    resolved_by = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN resolved_by
+                        ELSE 'system_ttl'
+                    END,
+                    resolution_note = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN resolution_note
+                        ELSE 'Expired after report window'
+                    END
+                WHERE desk_id = :deskId
+                  AND student_code = :studentCode
+                  AND status = 'OPEN'
+                  AND consensus_active = TRUE
+                  AND ((expires_at IS NOT NULL AND expires_at <= :now)
+                       OR (expires_at IS NULL AND created_at <= :cutoff))
+                """,
+                new MapSqlParameterSource()
+                        .addValue(PARAM_DESK_ID, deskId)
+                        .addValue(PARAM_STUDENT_CODE, studentCode)
+                        .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
+                        .addValue("cutoff", JdbcTimeConverters.toOffsetDateTime(cutoff))
+        );
+    }
+
+    public Optional<OpenReportRow> findOpenReportByDeskAndStudent(long deskId, String studentCode) {
+        return jdbcTemplate.query(
+                """
+                SELECT id, reported_status
+                FROM desk_reports
+                WHERE desk_id = :deskId
+                  AND student_code = :studentCode
+                  AND status = 'OPEN'
+                  AND consensus_active = TRUE
+                LIMIT 1
+                """,
+                new MapSqlParameterSource()
+                        .addValue(PARAM_DESK_ID, deskId)
+                        .addValue(PARAM_STUDENT_CODE, studentCode),
+                (rs, _) -> new OpenReportRow(
+                        rs.getLong(COL_ID),
+                        ReportableDeskStatus.valueOf(rs.getString("reported_status"))
+                )
+        ).stream().findFirst();
+    }
+
+    public int supersedeOpenReport(long reportId, Instant now) {
+        return jdbcTemplate.update(
+                """
+                UPDATE desk_reports
+                SET status = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN status
+                        ELSE 'DISMISSED'
+                    END,
+                    consensus_active = FALSE,
+                    resolved_at = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN resolved_at
+                        ELSE :now
+                    END,
+                    resolved_by = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN resolved_by
+                        ELSE 'student_supersede'
+                    END,
+                    resolution_note = CASE
+                        WHEN reported_status = 'MAINTENANCE' THEN resolution_note
+                        ELSE 'Superseded by updated report from same student'
+                    END
+                WHERE id = :reportId
+                  AND status = 'OPEN'
+                  AND consensus_active = TRUE
+                """,
+                new MapSqlParameterSource()
+                        .addValue("reportId", reportId)
+                        .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
+        );
+    }
+
+    public void applyCrowdOverrideState(
+            long deskId,
+            ReportableDeskStatus targetStatus,
+            Instant now,
+            Instant expiresAt
+    ) {
+        String deskSql = switch (targetStatus) {
+            case IN_USE -> """
+                    UPDATE desks
+                    SET status = 'IN_USE',
+                        free_ports = 0,
+                        crowd_override_status = 'IN_USE',
+                        crowd_override_expires_at = :expiresAt,
+                        last_verified_at = :now
+                    WHERE id = :deskId
+                    """;
+            case MAINTENANCE -> """
+                    UPDATE desks
+                    SET status = 'MAINTENANCE',
+                        free_ports = 0,
+                        crowd_override_status = 'MAINTENANCE',
+                        crowd_override_expires_at = :expiresAt,
+                        last_verified_at = :now
+                    WHERE id = :deskId
+                    """;
+            case AVAILABLE -> throw new IllegalArgumentException("Crowd override does not support AVAILABLE");
+        };
+        MapSqlParameterSource deskParams = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
+                .addValue("expiresAt", JdbcTimeConverters.toOffsetDateTime(expiresAt));
+        jdbcTemplate.update(deskSql, deskParams);
+
+        MapSqlParameterSource portParams = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_STATUS, targetStatus.name());
+        jdbcTemplate.update("UPDATE outlet_ports SET status = :status WHERE desk_id = :deskId", portParams);
+    }
+
+    public void clearCrowdOverrideToAvailable(long deskId, Instant now) {
+        MapSqlParameterSource deskParams = new MapSqlParameterSource()
+                .addValue(PARAM_DESK_ID, deskId)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        jdbcTemplate.update(
+                """
+                UPDATE desks
+                SET status = 'AVAILABLE',
+                    free_ports = total_ports,
+                    crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL,
+                    last_verified_at = :now
+                WHERE id = :deskId
+                  AND has_outlet = TRUE
+                """,
+                deskParams
+        );
+        jdbcTemplate.update(
+                "UPDATE outlet_ports SET status = 'AVAILABLE' WHERE desk_id = :deskId",
+                new MapSqlParameterSource(PARAM_DESK_ID, deskId)
+        );
+    }
+
+    public void clearCrowdOverrideMetadata(long deskId) {
+        jdbcTemplate.update(
+                """
+                UPDATE desks
+                SET crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL
+                WHERE id = :deskId
+                """,
+                new MapSqlParameterSource(PARAM_DESK_ID, deskId)
+        );
+    }
+
+    public void ensureCrowdOverrideExpiry(long deskId, Instant now, Instant fallbackExpiry) {
+        jdbcTemplate.update(
+                """
+                UPDATE desks
+                SET crowd_override_expires_at = CASE
+                        WHEN crowd_override_expires_at IS NULL OR crowd_override_expires_at <= :now
+                        THEN :fallbackExpiry
+                        ELSE crowd_override_expires_at
+                    END
+                WHERE id = :deskId
+                  AND crowd_override_status IS NOT NULL
+                """,
+                new MapSqlParameterSource()
+                        .addValue(PARAM_DESK_ID, deskId)
+                        .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
+                        .addValue("fallbackExpiry", JdbcTimeConverters.toOffsetDateTime(fallbackExpiry))
+        );
+    }
+
     public void touchDeskLastVerifiedAt(long deskId, Instant now) {
         String sql = """
                 UPDATE desks
@@ -672,16 +931,35 @@ public class DeskMutationRepository {
             String note,
             Instant createdAt
     ) {
+        insertDeskReport(
+                deskId,
+                studentCode,
+                reportedStatus,
+                note,
+                createdAt,
+                createdAt.plusSeconds(DEFAULT_REPORT_TTL_SECONDS)
+        );
+    }
+
+    public void insertDeskReport(
+            long deskId,
+            String studentCode,
+            ReportableDeskStatus reportedStatus,
+            String note,
+            Instant createdAt,
+            Instant expiresAt
+    ) {
         String sql = """
-                INSERT INTO desk_reports (desk_id, student_code, reported_status, note, created_at)
-                VALUES (:deskId, :studentCode, :status, :note, :createdAt)
+                INSERT INTO desk_reports (desk_id, student_code, reported_status, note, created_at, expires_at)
+                VALUES (:deskId, :studentCode, :status, :note, :createdAt, :expiresAt)
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue(PARAM_DESK_ID, deskId)
                 .addValue(PARAM_STUDENT_CODE, studentCode)
                 .addValue(PARAM_STATUS, reportedStatus.name())
                 .addValue("note", note)
-                .addValue("createdAt", JdbcTimeConverters.toOffsetDateTime(createdAt));
+                .addValue("createdAt", JdbcTimeConverters.toOffsetDateTime(createdAt))
+                .addValue("expiresAt", JdbcTimeConverters.toOffsetDateTime(expiresAt));
         jdbcTemplate.update(sql, params);
     }
 
@@ -803,8 +1081,20 @@ public class DeskMutationRepository {
             boolean hasOutlet,
             DeskStatus status,
             int totalPorts,
-            int freePorts
+            int freePorts,
+            String crowdOverrideStatus
     ) {
+        public DeskLockState(
+                long deskId,
+                String roomCode,
+                String deskCode,
+                boolean hasOutlet,
+                DeskStatus status,
+                int totalPorts,
+                int freePorts
+        ) {
+            this(deskId, roomCode, deskCode, hasOutlet, status, totalPorts, freePorts, null);
+        }
     }
 
     public record DeskPortResetTarget(long deskId, int portCount) {
@@ -819,5 +1109,8 @@ public class DeskMutationRepository {
             Instant checkedInAt,
             Instant autoResetAt
     ) {
+    }
+
+    public record OpenReportRow(long id, ReportableDeskStatus reportedStatus) {
     }
 }

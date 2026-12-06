@@ -154,17 +154,52 @@ class StubBackendClient:
     ) -> list[dict[str, Any]]:
         return []
 
+    async def lookup_staff_loans_narrow(
+        self,
+        raw_token: str,
+        *,
+        student_code: str | None = None,
+        loan_qr: str | None = None,
+        language: str = "vi",
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def list_staff_holds(
+        self,
+        raw_token: str,
+        *,
+        counter_id=None,
+        student_code=None,
+        status: str | None = "HELD",
+        language: str = "vi",
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def lookup_active_holds_for_staff(
+        self,
+        student_code: str,
+        *,
+        raw_token: str = "",
+        counter_id=None,
+        language: str = "vi",
+    ) -> list[dict[str, Any]]:
+        return await self.list_staff_holds(
+            raw_token,
+            counter_id=counter_id,
+            student_code=student_code,
+            status="HELD",
+            language=language,
+        )
+
 
 async def test_health_and_admin_rbac_and_config_validation(
     monkeypatch,
     student_principal,
     admin_principal,
 ) -> None:
-    monkeypatch.setattr("app.routers.health.db_manager.ping", lambda: _async_val(True))
-    monkeypatch.setattr("app.routers.health.backend_client", StubBackendClient())
+    monkeypatch.setattr(health_router.db_manager, "ping", lambda: _async_val(True))
     stub_cfg = StubConfigService()
     monkeypatch.setattr(admin_router, "config_service", stub_cfg)
-    monkeypatch.setattr(health_router, "config_service", stub_cfg)
     empty_usage = {
         "range": "24h",
         "summary": {},
@@ -376,10 +411,8 @@ async def test_router_status_and_health_reflect_updated_ai_config(
     router = LlmRouter(groq_keys=["gsk_test_1234567890"], openrouter_keys=["sk-or-v1-abcdefghij1234"])
     runtime_state.set_llm_router(router)
     stub_cfg = StubConfigService()
-    monkeypatch.setattr("app.routers.health.db_manager.ping", lambda: _async_val(True))
-    monkeypatch.setattr("app.routers.health.backend_client", StubBackendClient())
+    monkeypatch.setattr(health_router.db_manager, "ping", lambda: _async_val(True))
     monkeypatch.setattr(admin_router, "config_service", stub_cfg)
-    monkeypatch.setattr(health_router, "config_service", stub_cfg)
     app.dependency_overrides[admin_router.require_admin] = lambda: admin_principal
 
     transport = httpx.ASGITransport(app=app)
@@ -418,12 +451,9 @@ async def test_router_status_and_health_reflect_updated_ai_config(
             r_health = await client.get("/api/v1/ai/health")
             assert r_health.status_code == 200
             h_json = r_health.json()
-            assert "timestamp" in h_json
-            health_providers = h_json["providers"]
-            assert health_providers["groq"]["model"] == "llama-3.3-70b-versatile"
-            assert health_providers["groq"]["configuredKeys"] == 1
-            assert health_providers["groq"]["healthyKeys"] == 1
-            assert health_providers["openrouter"]["model"] == "custom/or-main"
+            assert set(h_json.keys()) == {"status", "service", "timestamp"}
+            assert h_json["status"] == "UP"
+            assert h_json["service"] == "ai-service"
     finally:
         app.dependency_overrides.clear()
 
@@ -1134,7 +1164,7 @@ async def test_unknown_route_and_method_not_allowed_return_rfc9457_problem_detai
         assert body_404["status"] == 404
         assert body_404["code"] == "RESOURCE_NOT_FOUND"
         assert body_404["instance"] == "/api/v1/ai/nonexistent-endpoint"
-        assert body_404["type"].endswith("/resource-not-found")
+        assert body_404["type"] == "https://hustpower.id.vn/problems/resource-not-found"
         assert body_404["title"]
         assert body_404["detail"]
         assert body_404["timestamp"]
@@ -2461,10 +2491,8 @@ async def test_admin_config_supports_orcarouter_provider_and_models(
     )
     runtime_state.set_llm_router(router)
     stub_cfg = StubConfigService()
-    monkeypatch.setattr("app.routers.health.db_manager.ping", lambda: _async_val(True))
-    monkeypatch.setattr("app.routers.health.backend_client", StubBackendClient())
+    monkeypatch.setattr(health_router.db_manager, "ping", lambda: _async_val(True))
     monkeypatch.setattr(admin_router, "config_service", stub_cfg)
-    monkeypatch.setattr(health_router, "config_service", stub_cfg)
     app.dependency_overrides[admin_router.require_admin] = lambda: admin_principal
 
     transport = httpx.ASGITransport(app=app)
@@ -2495,7 +2523,7 @@ async def test_admin_config_supports_orcarouter_provider_and_models(
 
             r_health = await client.get("/api/v1/ai/health")
             assert r_health.status_code == 200
-            assert "orcarouter" in r_health.json()["providers"]
+            assert set(r_health.json().keys()) == {"status", "service", "timestamp"}
     finally:
         app.dependency_overrides.clear()
 
@@ -2672,9 +2700,7 @@ async def test_chat_429_cors_expose_headers_sse_no_gzip_and_health_503(
     stub_conv = StubConversationService()
     monkeypatch.setattr(chat_router, "config_service", stub_cfg)
     monkeypatch.setattr(chat_router, "conversation_service", stub_conv)
-    monkeypatch.setattr(health_router, "config_service", stub_cfg)
-    monkeypatch.setattr("app.routers.health.db_manager.ping", lambda: _async_val(False))
-    monkeypatch.setattr("app.routers.health.backend_client", StubBackendClient())
+    monkeypatch.setattr(health_router.db_manager, "ping", lambda: _async_val(False))
     monkeypatch.setattr(chat_router, "record_usage_log", lambda **_kw: _async_val(None))
     monkeypatch.setattr("app.agent.orchestrator.record_usage_log", lambda **_kw: _async_val(None))
 
@@ -2709,11 +2735,12 @@ async def test_chat_429_cors_expose_headers_sse_no_gzip_and_health_503(
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            # 1. Health returns 503 when DB is DOWN
+            # 1. Health returns 503 when DB is DOWN (status/service/timestamp only)
             r_health_down = await client.get("/api/v1/ai/health")
             assert r_health_down.status_code == 503
+            assert set(r_health_down.json().keys()) == {"status", "service", "timestamp"}
             assert r_health_down.json()["status"] == "DOWN"
-            assert r_health_down.json()["db"] == "DOWN"
+            assert r_health_down.json()["service"] == "ai-service"
 
             # 2. SSE streaming request with Accept-Encoding: gzip must NOT be gzip-compressed
             r_sse = await client.post(
@@ -2837,7 +2864,7 @@ async def test_resolve_counter_rejects_invalid_targets_and_staff_counter_binding
         client=bc,
     )
     assert staff_cross.is_error is True
-    assert staff_cross.output["code"] == "FORBIDDEN_COUNTER_SCOPE"
+    assert staff_cross.output["code"] == "FORBIDDEN_TOOL_SCOPE"
     assert staff_cross.pending_action_spec is None
 
     # execute_confirmed_action validates shiftCode, reportedStatus, and note consistently.
@@ -3047,3 +3074,684 @@ async def test_orchestrator_raw_leak_force_synthesis_stream_guard_and_switch_cou
     assert pending_multi[0]["tool"] == "create_hold_5m"
     assert "cancel_hold" not in used_multi
     assert "MULTIPLE_PENDING_ACTIONS" in msgs_multi[1]["content"]
+
+
+async def test_staff_counter_scoping_and_restock_cap_across_all_staff_tools(
+    monkeypatch,
+    staff_principal: AiPrincipal,
+    admin_principal: AiPrincipal,
+) -> None:
+    from app.config import settings as app_settings
+
+    class RecordingStaffBackend(StubBackendClient):
+        def __init__(self) -> None:
+            self.staff_calls: list[tuple[str, dict[str, Any]]] = []
+            self.narrow_lookups: list[dict[str, Any]] = []
+
+        async def list_counters(self, *, building_code=None, language: str = "vi") -> list[dict[str, Any]]:
+            return [
+                {"id": 1, "code": "D9-T1", "buildingCode": "D9", "availableBatteries": 5},
+                {"id": 3, "code": "TQB-T3", "buildingCode": "TQB", "availableBatteries": 4},
+            ]
+
+        async def list_staff_loans(
+            self,
+            raw_token: str,
+            *,
+            counter_id=None,
+            status=None,
+            student_code=None,
+            language: str = "vi",
+        ) -> list[dict[str, Any]]:
+            self.staff_calls.append(
+                ("list_staff_loans", {"counter_id": counter_id, "student_code": student_code})
+            )
+            return []
+
+        async def lookup_staff_loans_narrow(
+            self,
+            raw_token: str,
+            *,
+            student_code: str | None = None,
+            loan_qr: str | None = None,
+            language: str = "vi",
+        ) -> list[dict[str, Any]]:
+            self.narrow_lookups.append({"student_code": student_code, "loan_qr": loan_qr})
+            return []
+
+        async def list_staff_holds(
+            self,
+            raw_token: str,
+            *,
+            counter_id=None,
+            student_code=None,
+            status: str | None = "HELD",
+            language: str = "vi",
+        ) -> list[dict[str, Any]]:
+            self.staff_calls.append(
+                (
+                    "list_staff_holds",
+                    {"counter_id": counter_id, "student_code": student_code, "status": status},
+                )
+            )
+            return []
+
+        async def lookup_active_holds_for_staff(
+            self,
+            student_code: str,
+            *,
+            raw_token: str = "",
+            counter_id=None,
+            language: str = "vi",
+        ) -> list[dict[str, Any]]:
+            return await self.list_staff_holds(
+                raw_token,
+                counter_id=counter_id,
+                student_code=student_code,
+                status="HELD",
+                language=language,
+            )
+
+        async def staff_restock(self, raw_token: str, **kwargs: Any) -> dict[str, Any]:
+            self.staff_calls.append(("staff_restock", kwargs))
+            return {"counterId": kwargs["counter_id"], "availableBatteries": 10}
+
+    bc = RecordingStaffBackend()
+
+    # 1. Cross-counter counterCode ("TQB-T3") AND counterId (3) rejected across ALL 7 staff tools
+    cross_cases: list[tuple[str, dict[str, Any]]] = [
+        ("list_counter_loans", {"counterCode": "TQB-T3"}),
+        ("list_counter_loans", {"counterId": 3}),
+        ("list_counter_holds", {"counterCode": "TQB-T3"}),
+        ("list_counter_holds", {"counterId": 3}),
+        ("lookup_student_lending", {"studentCode": "20235768", "counterCode": "TQB-T3"}),
+        ("lookup_student_lending", {"studentCode": "20235768", "counterId": 3}),
+        ("staff_checkout", {"studentCodeOrQr": "20235768", "counterCode": "TQB-T3"}),
+        ("staff_checkout", {"studentCodeOrQr": "20235768", "counterId": 3}),
+        ("staff_return", {"loanId": 10, "counterCode": "TQB-T3"}),
+        ("staff_return", {"loanId": 10, "counterId": 3}),
+        ("staff_swap", {"loanId": 10, "counterCode": "TQB-T3"}),
+        ("staff_swap", {"loanId": 10, "counterId": 3}),
+        ("staff_restock", {"counterCode": "TQB-T3", "addedBatteries": 2}),
+        ("staff_restock", {"counterId": 3, "addedBatteries": 2}),
+    ]
+    for tool_name, args in cross_cases:
+        outcome = await execute_tool_call(
+            tool_name=tool_name,
+            args=args,
+            principal=staff_principal,
+            language="vi",
+            student_auto_tools_enabled=True,
+            client=bc,
+        )
+        assert outcome.is_error is True, f"Expected error for {tool_name} args={args}"
+        assert outcome.output.get("code") == "FORBIDDEN_TOOL_SCOPE", f"Bad code for {tool_name}: {outcome}"
+        assert outcome.pending_action_spec is None
+    assert bc.staff_calls == []
+
+    # 2. ROLE_STAFF without assigned counter_code is rejected on staff tools
+    unassigned_staff = AiPrincipal(
+        user_id=99,
+        username="staff_none",
+        role="ROLE_STAFF",
+        counter_code=None,
+        raw_token="tok",
+        auth_source="bearer",
+    )
+    for tool_name, args in (
+        ("list_counter_loans", {}),
+        ("list_counter_holds", {}),
+        ("lookup_student_lending", {"studentCode": "20235768"}),
+        ("staff_checkout", {"studentCodeOrQr": "20235768"}),
+    ):
+        outcome = await execute_tool_call(
+            tool_name=tool_name,
+            args=args,
+            principal=unassigned_staff,
+            language="en",
+            student_auto_tools_enabled=True,
+            client=bc,
+        )
+        assert outcome.is_error is True
+        assert outcome.output.get("code") == "FORBIDDEN_TOOL_SCOPE"
+    assert bc.staff_calls == []
+
+    # 3. Omitting counterId/counterCode for ROLE_STAFF defaults strictly to D9-T1 (id=1)
+    for tool_name, args in (
+        ("list_counter_loans", {}),
+        ("list_counter_holds", {}),
+        ("lookup_student_lending", {"studentCode": "20235768"}),
+    ):
+        ok_out = await execute_tool_call(
+            tool_name=tool_name,
+            args=args,
+            principal=staff_principal,
+            language="vi",
+            student_auto_tools_enabled=True,
+            client=bc,
+        )
+        assert ok_out.is_error is False
+    assert all(call_args["counter_id"] == 1 for _, call_args in bc.staff_calls)
+
+    # 4. ROLE_ADMIN is unrestricted across staff read tools (counterId=None or counterId=3)
+    bc.staff_calls.clear()
+    admin_holds = await execute_tool_call(
+        tool_name="list_counter_holds",
+        args={"counterCode": "TQB-T3"},
+        principal=admin_principal,
+        language="en",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert admin_holds.is_error is False
+    assert bc.staff_calls[-1] == (
+        "list_staff_holds",
+        {"counter_id": 3, "student_code": None, "status": "HELD"},
+    )
+
+    # 5. execute_confirmed_action enforces counterId + counterCode for ROLE_STAFF
+    for bad_params in (
+        {"counterId": 3, "addedBatteries": 2},
+        {"counterId": 1, "counterCode": "TQB-T3", "addedBatteries": 2},
+    ):
+        try:
+            await execute_confirmed_action(
+                tool_name="staff_restock",
+                params=bad_params,
+                principal=staff_principal,
+                language="en",
+                client=bc,
+            )
+            raise AssertionError(f"Expected 403 for {bad_params}")
+        except ApiProblemError as exc:
+            assert exc.status_code == 403
+            assert exc.code == "FORBIDDEN_COUNTER_SCOPE"
+
+    # 6. staff_restock respects HUST_POWER_MAX_RESTOCK_DELTA (default 50, configurable)
+    over_default = await execute_tool_call(
+        tool_name="staff_restock",
+        args={"addedBatteries": 51},
+        principal=staff_principal,
+        language="en",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert over_default.is_error is True
+    assert over_default.output.get("code") == "VALIDATION_ERROR"
+
+    at_default = await execute_tool_call(
+        tool_name="staff_restock",
+        args={"addedBatteries": 50},
+        principal=staff_principal,
+        language="en",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert at_default.is_error is False
+    assert at_default.pending_action_spec is not None
+
+    monkeypatch.setattr(app_settings, "HUST_POWER_MAX_RESTOCK_DELTA", 10)
+    over_custom = await execute_tool_call(
+        tool_name="staff_restock",
+        args={"addedExtensionCords": 11},
+        principal=staff_principal,
+        language="en",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert over_custom.is_error is True
+    assert over_custom.output.get("code") == "VALIDATION_ERROR"
+
+
+async def test_list_counter_holds_and_lookup_active_holds_call_backend_http_not_sql(
+    monkeypatch,
+    staff_principal: AiPrincipal,
+) -> None:
+    from app.agent.tools import ROLE_TOOL_ALLOWLIST, STAFF_READ_TOOLS
+    from app.services.backend_client import BackendClient
+
+    assert "list_counter_holds" in STAFF_READ_TOOLS
+    assert "list_counter_holds" in ROLE_TOOL_ALLOWLIST["ROLE_STAFF"]
+    assert "list_counter_holds" in ROLE_TOOL_ALLOWLIST["ROLE_ADMIN"]
+    assert "list_counter_holds" not in ROLE_TOOL_ALLOWLIST["ANONYMOUS"]
+    assert "list_counter_holds" not in ROLE_TOOL_ALLOWLIST["ROLE_STUDENT"]
+
+    scoped_staff = resolve_scoped_tools(role="ROLE_STAFF", query="danh sách giữ pin hold tại quầy")
+    assert "list_counter_holds" in {t["function"]["name"] for t in scoped_staff}
+
+    seen_requests: list[tuple[str, str, dict[str, str], str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(
+            (
+                request.method,
+                request.url.path,
+                dict(request.url.params),
+                request.headers.get("authorization"),
+            )
+        )
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "holdId": 101,
+                    "counterId": 1,
+                    "counterCode": "D9-T1",
+                    "studentCode": "20235768",
+                    "pickupCode": "PL-9001",
+                    "needExtensionCord": False,
+                    "status": "HELD",
+                }
+            ],
+        )
+
+    @asynccontextmanager
+    async def fail_if_sql(*_args: Any, **_kwargs: Any):
+        raise AssertionError("Direct SQL query on power_holds is forbidden!")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr("app.core.db.get_db_dict_cursor", fail_if_sql)
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    bc = BackendClient(http_client=http_client)
+    try:
+        holds = await bc.lookup_active_holds_for_staff(
+            "20235768",
+            raw_token=staff_principal.raw_token or "",
+            counter_id=1,
+            language="vi",
+        )
+        assert len(holds) == 1
+        assert holds[0]["pickupCode"] == "PL-9001"
+        assert seen_requests[-1] == (
+            "GET",
+            "/api/v1/staff/holds",
+            {"counterId": "1", "studentCode": "20235768", "status": "HELD"},
+            f"Bearer {staff_principal.raw_token}",
+        )
+    finally:
+        await http_client.aclose()
+
+
+async def test_triage_admin_report_desk_status_action_contract(
+    admin_principal: AiPrincipal,
+) -> None:
+    from app.agent.tools import TOOL_DEFINITIONS
+
+    schema_props = TOOL_DEFINITIONS["triage_admin_report"]["function"]["parameters"]["properties"]
+    assert schema_props["status"]["enum"] == ["RESOLVED", "DISMISSED"]
+    assert schema_props["deskStatusAction"]["enum"] == [
+        "KEEP",
+        "SET_AVAILABLE",
+        "SET_MAINTENANCE",
+    ]
+
+    class RecordingAdminBackend(StubBackendClient):
+        def __init__(self) -> None:
+            self.triage_calls: list[dict[str, Any]] = []
+
+        async def triage_admin_report(
+            self,
+            raw_token: str,
+            *,
+            report_id: int,
+            status: str,
+            desk_status_action: str | None = None,
+            resolution_note: str | None = None,
+            language: str = "vi",
+        ) -> dict[str, Any]:
+            call = {
+                "report_id": report_id,
+                "status": status,
+                "desk_status_action": desk_status_action,
+                "resolution_note": resolution_note,
+            }
+            self.triage_calls.append(call)
+            return {"reportId": report_id, "status": status, "deskStatusAction": desk_status_action}
+
+    bc = RecordingAdminBackend()
+
+    # Legacy mismatched enum strings and OPEN triage status MUST be rejected
+    for bad_args in (
+        {"reportId": 5, "status": "OPEN", "deskStatusAction": "KEEP"},
+        {"reportId": 5, "status": "RESOLVED", "deskStatusAction": "AVAILABLE"},
+        {"reportId": 5, "status": "RESOLVED", "deskStatusAction": "NO_CHANGE"},
+        {"reportId": 5, "status": "RESOLVED", "deskStatusAction": "MAINTENANCE"},
+    ):
+        bad_out = await execute_tool_call(
+            tool_name="triage_admin_report",
+            args=bad_args,
+            principal=admin_principal,
+            language="en",
+            student_auto_tools_enabled=True,
+            client=bc,
+        )
+        assert bad_out.is_error is True, f"Invalid args {bad_args} must fail validation"
+        assert bad_out.output.get("code") == "VALIDATION_ERROR"
+        assert bad_out.pending_action_spec is None
+
+    # Backend DeskStatusAction enum values execute cleanly
+    for valid_action in ("KEEP", "SET_AVAILABLE", "SET_MAINTENANCE"):
+        ok_out = await execute_tool_call(
+            tool_name="triage_admin_report",
+            args={
+                "reportId": 5,
+                "status": "RESOLVED",
+                "deskStatusAction": valid_action,
+                "resolutionNote": "Verified",
+            },
+            principal=admin_principal,
+            language="en",
+            student_auto_tools_enabled=True,
+            client=bc,
+        )
+        assert ok_out.is_error is False, f"Valid action {valid_action} failed: {ok_out}"
+        assert ok_out.pending_action_spec is not None
+        assert ok_out.pending_action_spec["params"]["deskStatusAction"] == valid_action
+
+        result, state_changed, _, _ = await execute_confirmed_action(
+            tool_name="triage_admin_report",
+            params=ok_out.pending_action_spec["params"],
+            principal=admin_principal,
+            language="en",
+            client=bc,
+        )
+        assert result["deskStatusAction"] == valid_action
+        assert state_changed == ["desk", "rooms"]
+
+    assert [c["desk_status_action"] for c in bc.triage_calls] == [
+        "KEEP",
+        "SET_AVAILABLE",
+        "SET_MAINTENANCE",
+    ]
+
+
+async def test_lookup_student_lending_supports_narrow_cross_counter_by_student_or_qr(
+    staff_principal: AiPrincipal,
+) -> None:
+    from app.agent.tools import TOOL_DEFINITIONS
+    from app.services.backend_client import BackendApiError, BackendClient
+
+    tool_fn = TOOL_DEFINITIONS["lookup_student_lending"]["function"]
+    schema_params = tool_fn["parameters"]
+    assert "loanQr" in schema_params["properties"]
+    assert "studentCode" not in schema_params.get("required", [])
+    tool_desc = tool_fn["description"].lower()
+    loan_qr_desc = schema_params["properties"]["loanQr"]["description"].lower()
+    assert "powerlink://hold/" in tool_desc
+    assert "not" in tool_desc and "pl-xxxx" in tool_desc
+    assert "powerlink://hold/" in loan_qr_desc
+    assert "not" in loan_qr_desc and "pl-xxxx" in loan_qr_desc
+
+    # 1. BackendClient.lookup_staff_loans_narrow calls GET /api/v1/staff/loans/lookup
+    #    ONLY for valid studentCode or canonical student-bound powerlink://hold/<PL-xxxx>/<studentCode>
+    http_requests: list[tuple[str, str, dict[str, str]]] = []
+
+    def http_handler(request: httpx.Request) -> httpx.Response:
+        http_requests.append((request.method, request.url.path, dict(request.url.params)))
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "loanId": 77,
+                    "studentCode": "20235768",
+                    "counterId": 2,
+                    "counterCode": "TC-T1",
+                    "batterySerial": "BAT-TC-01",
+                    "status": "ACTIVE",
+                    "checkedOutAt": "2026-12-05T02:00:00Z",
+                    "dueAt": "2026-12-05T04:00:00Z",
+                    "hasExtensionCord": False,
+                }
+            ],
+        )
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(http_handler))
+    real_bc = BackendClient(http_client=mock_http)
+    try:
+        rows_by_qr = await real_bc.lookup_staff_loans_narrow(
+            staff_principal.raw_token or "",
+            loan_qr="powerlink://hold/PL-0077/20235768",
+            language="vi",
+        )
+        assert len(rows_by_qr) == 1
+        assert rows_by_qr[0]["counterCode"] == "TC-T1"
+        assert http_requests[-1] == (
+            "GET",
+            "/api/v1/staff/loans/lookup",
+            {"loanQr": "powerlink://hold/PL-0077/20235768"},
+        )
+
+        rows_by_student = await real_bc.lookup_staff_loans_narrow(
+            staff_principal.raw_token or "",
+            student_code="20235768",
+            language="vi",
+        )
+        assert len(rows_by_student) == 1
+        assert http_requests[-1] == (
+            "GET",
+            "/api/v1/staff/loans/lookup",
+            {"studentCode": "20235768"},
+        )
+
+        before_rejected = len(http_requests)
+        for bad_qr in (
+            "PL-0077",
+            "powerlink:hold:1:PL-0077",
+            "powerlink:hold:PL-0077",
+            "powerlink://hold/PL-0077/123",
+        ):
+            try:
+                await real_bc.lookup_staff_loans_narrow(
+                    staff_principal.raw_token or "",
+                    loan_qr=bad_qr,
+                    language="vi",
+                )
+                raise AssertionError(f"Expected BackendApiError(400) for {bad_qr}")
+            except BackendApiError as exc:
+                assert exc.status_code == 400
+                assert exc.code == "VALIDATION_ERROR"
+        assert len(http_requests) == before_rejected
+    finally:
+        await mock_http.aclose()
+
+    # 2. Tool behavior for ROLE_STAFF (assigned D9-T1 id=1)
+    class CrossCounterStubBackend(StubBackendClient):
+        def __init__(self) -> None:
+            self.narrow_calls: list[dict[str, Any]] = []
+            self.hold_calls: list[dict[str, Any]] = []
+            self.loan_list_calls: list[dict[str, Any]] = []
+            self.canned_loans: list[dict[str, Any]] = []
+            self.canned_holds: list[dict[str, Any]] = []
+
+        async def list_counters(self, *, building_code=None, language: str = "vi") -> list[dict[str, Any]]:
+            return [
+                {"id": 1, "code": "D9-T1", "buildingCode": "D9", "availableBatteries": 5},
+                {"id": 2, "code": "TC-T1", "buildingCode": "TC", "availableBatteries": 4},
+            ]
+
+        async def list_staff_loans(self, raw_token: str, **kwargs: Any) -> list[dict[str, Any]]:
+            self.loan_list_calls.append(kwargs)
+            return []
+
+        async def lookup_staff_loans_narrow(
+            self,
+            raw_token: str,
+            *,
+            student_code: str | None = None,
+            loan_qr: str | None = None,
+            language: str = "vi",
+        ) -> list[dict[str, Any]]:
+            self.narrow_calls.append({"student_code": student_code, "loan_qr": loan_qr})
+            return list(self.canned_loans)
+
+        async def lookup_active_holds_for_staff(
+            self,
+            student_code: str,
+            *,
+            raw_token: str = "",
+            counter_id: int | None = None,
+            language: str = "vi",
+        ) -> list[dict[str, Any]]:
+            self.hold_calls.append({"student_code": student_code, "counter_id": counter_id})
+            return list(self.canned_holds)
+
+    bc = CrossCounterStubBackend()
+
+    # Missing both studentCode and loanQr -> VALIDATION_ERROR
+    missing_out = await execute_tool_call(
+        tool_name="lookup_student_lending",
+        args={},
+        principal=staff_principal,
+        language="en",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert missing_out.is_error is True
+    assert missing_out.output.get("code") == "VALIDATION_ERROR"
+
+    # Passing both studentCode and loanQr -> VALIDATION_ERROR (must match backend XOR contract)
+    both_out = await execute_tool_call(
+        tool_name="lookup_student_lending",
+        args={"studentCode": "20235768", "loanQr": "powerlink://hold/PL-0077/20235768"},
+        principal=staff_principal,
+        language="en",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert both_out.is_error is True
+    assert both_out.output.get("code") == "VALIDATION_ERROR"
+    assert bc.narrow_calls == []
+
+    # Reject bare pickup codes, legacy powerlink:hold:*, and non-student-bound forms BEFORE backend call
+    for bad_qr in (
+        "PL-0066",
+        "pl-0077",
+        "powerlink:hold:66:PL-0066",
+        "powerlink:hold:PL-0066",
+        "77",
+        "BAT-TC-01",
+        "%",
+        "powerlink://hold/PL-0009/123",
+        "powerlink://hold/PL-0009/" + ("A" * 160),
+    ):
+        rejected_qr_out = await execute_tool_call(
+            tool_name="lookup_student_lending",
+            args={"loanQr": bad_qr},
+            principal=staff_principal,
+            language="en",
+            student_auto_tools_enabled=True,
+            client=bc,
+        )
+        assert rejected_qr_out.is_error is True, f"Expected VALIDATION_ERROR for loanQr={bad_qr!r}"
+        assert rejected_qr_out.output.get("code") == "VALIDATION_ERROR"
+        assert "powerlink://hold/" in rejected_qr_out.output.get("detail", "")
+    assert bc.narrow_calls == []
+    assert bc.hold_calls == []
+
+    # Reject invalid studentCode format BEFORE backend call
+    for bad_student in ("abc", "2023%"):
+        rejected_student_out = await execute_tool_call(
+            tool_name="lookup_student_lending",
+            args={"studentCode": bad_student},
+            principal=staff_principal,
+            language="en",
+            student_auto_tools_enabled=True,
+            client=bc,
+        )
+        assert rejected_student_out.is_error is True, f"Expected VALIDATION_ERROR for {bad_student!r}"
+        assert rejected_student_out.output.get("code") == "VALIDATION_ERROR"
+    assert bc.narrow_calls == []
+
+    # Cross-counter lookup by studentCode finds TC-T1 loan while holds remain scoped to D9-T1 (id=1)
+    bc.canned_loans = [
+        {
+            "loanId": 77,
+            "studentCode": "20235768",
+            "counterId": 2,
+            "counterCode": "TC-T1",
+            "batterySerial": "BAT-TC-01",
+            "status": "ACTIVE",
+        }
+    ]
+    bc.canned_holds = [{"holdId": 9, "counterId": 1, "counterCode": "D9-T1", "pickupCode": "PL-0009"}]
+    by_student = await execute_tool_call(
+        tool_name="lookup_student_lending",
+        args={"studentCode": "20235768"},
+        principal=staff_principal,
+        language="vi",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert by_student.is_error is False
+    assert by_student.output["loans"][0]["counterCode"] == "TC-T1"
+    assert by_student.output["activeHolds"][0]["counterCode"] == "D9-T1"
+    assert bc.narrow_calls[-1] == {"student_code": "20235768", "loan_qr": None}
+    assert bc.hold_calls[-1] == {"student_code": "20235768", "counter_id": 1}
+    assert bc.loan_list_calls == []
+
+    # Lookup by canonical powerlink://hold/PL-0009/20235768 resolves studentCode even when loans=[]
+    bc.canned_loans = []
+    bc.hold_calls.clear()
+    by_canonical_qr = await execute_tool_call(
+        tool_name="lookup_student_lending",
+        args={"loanQr": "powerlink://hold/PL-0009/20235768"},
+        principal=staff_principal,
+        language="vi",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert by_canonical_qr.is_error is False
+    assert by_canonical_qr.output["studentCode"] == "20235768"
+    assert len(by_canonical_qr.output["activeHolds"]) == 1
+    assert bc.narrow_calls[-1] == {"student_code": None, "loan_qr": "powerlink://hold/PL-0009/20235768"}
+    assert bc.hold_calls[-1] == {"student_code": "20235768", "counter_id": 1}
+
+    # Lookup by canonical student-bound hold QR (case-insensitive + trailing slash) normalizes & returns loan
+    bc.canned_loans = [
+        {
+            "loanId": 77,
+            "studentCode": "20235768",
+            "counterId": 2,
+            "counterCode": "TC-T1",
+            "batterySerial": "BAT-TC-01",
+            "status": "ACTIVE",
+        }
+    ]
+    by_canonical_qr_hit = await execute_tool_call(
+        tool_name="lookup_student_lending",
+        args={"loanQr": "POWERLINK://HOLD/pl-0077/20235768/"},
+        principal=staff_principal,
+        language="vi",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert by_canonical_qr_hit.is_error is False
+    assert by_canonical_qr_hit.output["studentCode"] == "20235768"
+    assert by_canonical_qr_hit.output["loans"][0]["counterCode"] == "TC-T1"
+    assert bc.narrow_calls[-1] == {"student_code": None, "loan_qr": "powerlink://hold/PL-0077/20235768"}
+    assert bc.hold_calls[-1] == {"student_code": "20235768", "counter_id": 1}
+
+    # list_counter_loans & list_counter_holds stay strictly counter-scoped
+    cross_loans = await execute_tool_call(
+        tool_name="list_counter_loans",
+        args={"counterCode": "TC-T1"},
+        principal=staff_principal,
+        language="vi",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert cross_loans.is_error is True
+    assert cross_loans.output["code"] == "FORBIDDEN_TOOL_SCOPE"
+
+    cross_holds = await execute_tool_call(
+        tool_name="list_counter_holds",
+        args={"counterId": 2},
+        principal=staff_principal,
+        language="vi",
+        student_auto_tools_enabled=True,
+        client=bc,
+    )
+    assert cross_holds.is_error is True
+    assert cross_holds.output["code"] == "FORBIDDEN_TOOL_SCOPE"
+

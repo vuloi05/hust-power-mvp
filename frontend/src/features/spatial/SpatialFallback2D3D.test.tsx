@@ -176,7 +176,13 @@ describe('SpatialFallback2D3D', () => {
     });
 
     expect(container.querySelectorAll('.pl-iso-prism')).toHaveLength(14);
-    expect(container.querySelectorAll('.pl-iso-street')).toHaveLength(5);
+    const streetWrappers = Array.from(container.querySelectorAll('.pl-iso-street'));
+    expect(streetWrappers).toHaveLength(5);
+    for (const wrapper of streetWrappers) {
+      expect(wrapper.querySelectorAll('.pl-iso-street-seg').length).toBeGreaterThanOrEqual(1);
+    }
+    const b1Prism = container.querySelector('.pl-iso-prism[data-building-code="B1"]') as HTMLElement;
+    expect(b1Prism.style.transform).toContain('rotateZ(');
     expect(container.querySelectorAll('.pl-iso-gate')).toHaveLength(3);
     expect(container.querySelector('[data-landmark-id="c1-plaza"]')).not.toBeNull();
     expect(container.querySelector('[data-landmark-id="ho-tien"]')).not.toBeNull();
@@ -235,6 +241,8 @@ describe('SpatialFallback2D3D', () => {
 
     expect(container.querySelector('.pl-bp-campus-viewport')).not.toBeNull();
     expect(container.querySelectorAll('[data-street-id]')).toHaveLength(5);
+    expect(container.querySelectorAll('polyline').length).toBeGreaterThanOrEqual(15);
+    expect(container.querySelector('[data-landmark-id="tqb-plaza"]')).not.toBeNull();
     expect(container.querySelectorAll('[data-gate-id]')).toHaveLength(3);
     expect(container.querySelectorAll('.pl-bp-building-btn')).toHaveLength(14);
     expect(container.querySelectorAll('.pl-bp-building-btn.is-active')).toHaveLength(4);
@@ -253,6 +261,12 @@ describe('SpatialFallback2D3D', () => {
     }
     fireEvent.click(container.querySelector('.pl-bp-building-btn[data-building-code="TQB"]')!);
     expect(onSelectBuilding).toHaveBeenCalledWith('TQB');
+    const d35Btn = container.querySelector('.pl-bp-building-btn[data-building-code="D3-5"]') as HTMLButtonElement;
+    expect(d35Btn.classList.contains('is-compact')).toBe(true);
+    expect(d35Btn.classList.contains('is-connector')).toBe(true);
+    expect(d35Btn.style.top).not.toBe(
+      container.querySelector<HTMLButtonElement>('.pl-bp-building-btn[data-building-code="D3"]')?.style.top,
+    );
     expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 

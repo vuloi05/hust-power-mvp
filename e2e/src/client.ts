@@ -4,6 +4,8 @@ import type {
   AdminBuildingPatchRequest,
   AdminBuildingView,
   AdminBuildingsResponse,
+  AdminLendingSettingsPatchRequest,
+  AdminLendingSettingsView,
   AdminOverviewResponse,
   AdminReportPatchRequest,
   AdminReportView,
@@ -23,6 +25,8 @@ import type {
   AiUsageAnalyticsResponse,
   AuthProvidersResponse,
   AuthResponse,
+  BatteryUnitDto,
+  BatteryUnitStatus,
   BuildingSummary,
   CounterSummary,
   DeskCheckInRequest,
@@ -59,12 +63,14 @@ import type {
   ShiftStatusResponse,
   StaffCheckoutRequest,
   StaffLoansQueryParams,
+  StaffHoldView,
+  StaffLendingSettingsView,
+  StaffLoanLookupView,
   StaffLoginRequest,
   StaffLoginResponse,
   StaffRestockRequest,
   StaffReturnRequest,
   StaffSwapRequest,
-  StudentSessionResponse,
 } from "./types.js";
 
 export type TargetKind = "api" | "base" | "ai";
@@ -462,16 +468,6 @@ export class HttpClient {
     });
   }
 
-  createStudentSession(
-    studentCode: string,
-    options: RequestOptions = {},
-  ): Promise<HttpResult<StudentSessionResponse>> {
-    return this.request<StudentSessionResponse>("POST", "/api/v1/auth/student-session", {
-      ...options,
-      body: { studentCode },
-    });
-  }
-
   staffLogin(
     payload: StaffLoginRequest = {
       username: this.config.staffUsername,
@@ -725,6 +721,21 @@ export class HttpClient {
     });
   }
 
+  lookupStaffLoans(
+    staffToken: string,
+    params: { studentCode?: string; loanQr?: string },
+    options: RequestOptions = {},
+  ): Promise<HttpResult<StaffLoanLookupView[]>> {
+    const qs = buildQueryString({
+      studentCode: params.studentCode,
+      loanQr: params.loanQr,
+    });
+    return this.request<StaffLoanLookupView[]>("GET", `/api/v1/staff/loans/lookup${qs}`, {
+      ...(staffToken ? { bearerToken: staffToken } : {}),
+      ...options,
+    });
+  }
+
   staffCheckout(
     staffToken: string,
     payload: StaffCheckoutRequest,
@@ -778,6 +789,79 @@ export class HttpClient {
         body: payload,
       },
     );
+  }
+
+  getStaffHolds(
+    staffToken: string,
+    params: { counterId?: number; studentCode?: string; status?: string } = {},
+    options: RequestOptions = {},
+  ): Promise<HttpResult<StaffHoldView[]>> {
+    const qs = buildQueryString(params);
+    return this.request<StaffHoldView[]>("GET", `/api/v1/staff/holds${qs}`, {
+      ...(staffToken ? { bearerToken: staffToken } : {}),
+      ...options,
+    });
+  }
+
+  getStaffCounterUnits(
+    staffToken: string,
+    counterId: number,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<BatteryUnitDto[]>> {
+    return this.request<BatteryUnitDto[]>("GET", `/api/v1/staff/counters/${counterId}/units`, {
+      ...(staffToken ? { bearerToken: staffToken } : {}),
+      ...options,
+    });
+  }
+
+  patchStaffCounterUnit(
+    staffToken: string,
+    counterId: number,
+    unitId: number,
+    payload: { status: BatteryUnitStatus; chargePercent?: number },
+    options: RequestOptions = {},
+  ): Promise<HttpResult<BatteryUnitDto>> {
+    return this.request<BatteryUnitDto>(
+      "PATCH",
+      `/api/v1/staff/counters/${counterId}/units/${unitId}`,
+      {
+        ...(staffToken ? { bearerToken: staffToken } : {}),
+        ...options,
+        body: payload,
+      },
+    );
+  }
+
+  getStaffLendingSettings(
+    staffToken: string,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<StaffLendingSettingsView>> {
+    return this.request<StaffLendingSettingsView>("GET", "/api/v1/staff/lending-settings", {
+      ...(staffToken ? { bearerToken: staffToken } : {}),
+      ...options,
+    });
+  }
+
+  adminGetLendingSettings(
+    adminToken: string,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<AdminLendingSettingsView>> {
+    return this.request<AdminLendingSettingsView>("GET", "/api/v1/admin/lending-settings", {
+      ...(adminToken ? { bearerToken: adminToken } : {}),
+      ...options,
+    });
+  }
+
+  adminPatchLendingSettings(
+    adminToken: string,
+    payload: AdminLendingSettingsPatchRequest,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<AdminLendingSettingsView>> {
+    return this.request<AdminLendingSettingsView>("PATCH", "/api/v1/admin/lending-settings", {
+      ...(adminToken ? { bearerToken: adminToken } : {}),
+      ...options,
+      body: payload,
+    });
   }
 
   adminGetOverview(

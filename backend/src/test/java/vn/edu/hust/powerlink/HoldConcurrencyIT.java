@@ -10,6 +10,7 @@ import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -35,10 +36,12 @@ import org.springframework.test.web.servlet.client.RestTestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
 import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -76,10 +79,14 @@ class HoldConcurrencyIT {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Autowired
+    private AppUserRepository appUserRepository;
+
     @AfterEach
     void restoreLendingSeedBaseline() {
         jdbcTemplate.update("DELETE FROM power_loans WHERE student_code LIKE '2026%'");
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '2026%'");
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2026%");
 
         // Restore original counter capacities and battery units for D9-T1, TC-T1, D4-T1, TQB-T3.
         restoreCounter("D9-T1", 6, 5);
@@ -137,11 +144,10 @@ class HoldConcurrencyIT {
     @Test
     void twentyConcurrentHoldRequestsForSingleStudentYieldOneCreatedAndCleanStockRollback()
             throws IOException, InterruptedException {
-        Integer totalAvailBefore = jdbcTemplate.queryForObject(
+        int totalAvailBefore = Objects.requireNonNull(jdbcTemplate.queryForObject(
                 "SELECT SUM(available_batteries) FROM lending_counters",
                 Integer.class
-        );
-        assertThat(totalAvailBefore).isNotNull();
+        ), "Missing total available batteries before test");
 
         List<Long> stockedCounterIds = jdbcTemplate.queryForList(
                 "SELECT id FROM lending_counters WHERE available_batteries > 0 ORDER BY id ASC",
@@ -225,12 +231,11 @@ class HoldConcurrencyIT {
     void concurrentCreateHoldAndWalkInStaffCheckoutForSameStudentYieldExactlyOneActiveArtifact()
             throws IOException, InterruptedException {
         Long d9CounterId = findCounterId("D9-T1");
-        Integer availBefore = jdbcTemplate.queryForObject(
+        int availBefore = Objects.requireNonNull(jdbcTemplate.queryForObject(
                 "SELECT available_batteries FROM lending_counters WHERE id = ?",
                 Integer.class,
                 d9CounterId
-        );
-        assertThat(availBefore).isNotNull();
+        ), "Missing available_batteries before test");
         String staffToken = issueStaffToken();
         List<HttpRequest> requests = List.of(
                 buildCreateHoldRequest(d9CounterId, SINGLE_STUDENT),
@@ -256,23 +261,21 @@ class HoldConcurrencyIT {
                 .as("Expected (1 created, 1 conflict) or (2 created via hold->convert) but got %s", results)
                 .isTrue();
 
-        Integer heldCount = jdbcTemplate.queryForObject(
+        int heldCount = Objects.requireNonNull(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM power_holds WHERE student_code = ? AND status = 'HELD'",
                 Integer.class,
                 SINGLE_STUDENT
-        );
-        Integer activeLoans = jdbcTemplate.queryForObject(
+        ), "Missing heldCount");
+        int activeLoans = Objects.requireNonNull(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM power_loans WHERE student_code = ? AND status IN ('ACTIVE', 'OVERDUE')",
                 Integer.class,
                 SINGLE_STUDENT
-        );
+        ), "Missing activeLoans");
         Integer availAfter = jdbcTemplate.queryForObject(
                 "SELECT available_batteries FROM lending_counters WHERE id = ?",
                 Integer.class,
                 d9CounterId
         );
-        assertThat(heldCount).isNotNull();
-        assertThat(activeLoans).isNotNull();
         assertThat(heldCount + activeLoans).isEqualTo(1);
         assertThat(availAfter).isEqualTo(availBefore - 1);
     }
@@ -351,7 +354,7 @@ class HoldConcurrencyIT {
                 "needExtensionCord", false,
                 "laptopBatteryPercent", 15
         ));
-        String token = tokenService.issueStudentToken(studentCode).token();
+        String token = TestStudentAuthHelper.ensureStudentAndIssueToken(appUserRepository, tokenService, studentCode);
         return HttpRequest.newBuilder()
                 .uri(URI.create("http://localhost:" + port + "/api/v1/holds"))
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
@@ -362,6 +365,7 @@ class HoldConcurrencyIT {
     }
 
     private HttpRequest buildStaffCheckoutRequest(long counterId, String studentCode, String staffToken) {
+        TestStudentAuthHelper.ensureStudentAndIssueToken(appUserRepository, tokenService, studentCode);
         String body = jsonMapper.writeValueAsString(Map.of(
                 "studentCodeOrQr", studentCode,
                 "counterId", counterId,

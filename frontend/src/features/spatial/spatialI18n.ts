@@ -45,6 +45,7 @@ export interface SpatialExtraCopy {
     readonly retry3d: string;
     readonly webglDisabledReason: string;
     readonly keyboardHint: string;
+    readonly zoomModifierHint: string;
     readonly campusQuickSelectLabel: string;
     readonly buildingQuickSelectLabel: string;
     readonly roomQuickSelectLabel: string;
@@ -105,6 +106,7 @@ const SPATIAL_COPY: Record<LanguageCode, SpatialExtraCopy> = {
       retry3d: 'Thử lại chế độ 3D',
       webglDisabledReason: 'Trình duyệt không hỗ trợ WebGL nên nút 3D đang tắt',
       keyboardHint: 'Phím tắt: Tab di chuyển · Enter/Space chọn · Escape quay lại cấp trước',
+      zoomModifierHint: 'Giữ Ctrl + cuộn chuột để thu phóng',
       campusQuickSelectLabel: 'Chọn nhanh 14 tòa nhà Bách khoa',
       buildingQuickSelectLabel: 'Chọn tầng và phòng học bằng bàn phím',
       roomQuickSelectLabel: 'Chọn bàn học và ổ cắm trong phòng bằng bàn phím',
@@ -163,6 +165,7 @@ const SPATIAL_COPY: Record<LanguageCode, SpatialExtraCopy> = {
       retry3d: 'Retry 3D View',
       webglDisabledReason: '3D mode unavailable because WebGL is disabled on this browser',
       keyboardHint: 'Keyboard: Tab to navigate · Enter/Space to select · Escape to step back',
+      zoomModifierHint: 'Hold Ctrl + scroll to zoom',
       campusQuickSelectLabel: 'Quick select across 14 HUST buildings',
       buildingQuickSelectLabel: 'Keyboard floor and room selector',
       roomQuickSelectLabel: 'Keyboard desk and outlet selector',
@@ -221,6 +224,7 @@ const SPATIAL_COPY: Record<LanguageCode, SpatialExtraCopy> = {
       retry3d: '3D表示を再試行',
       webglDisabledReason: 'WebGL が無効なため 3D モードは選択できません',
       keyboardHint: 'キーボード: Tab で移動 · Enter/Space で選択 · Escape で前の階層へ戻る',
+      zoomModifierHint: 'Ctrl + スクロールで拡大縮小',
       campusQuickSelectLabel: 'HUST 14棟クイック選択',
       buildingQuickSelectLabel: 'フロア・教室キーボード選択',
       roomQuickSelectLabel: '座席・電源キーボード選択',

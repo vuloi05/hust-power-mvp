@@ -816,4 +816,39 @@ describe('Outlet Map components', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('R14 fail-first (B3): disables DeskInspectorDrawer check-in and displays localized reason when outside shift check-in windows', () => {
+    const closedShifts: CurrentShiftsResponse = {
+      ...SAMPLE_SHIFTS,
+      checkInOpen: false,
+      activeCheckInShiftCode: null,
+    };
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <MotionShell>
+          <DeskInspectorDrawer
+            desk={SAMPLE_DESK}
+            roomCode="D9-306"
+            activeUserDeskId={null}
+            shiftsData={closedShifts}
+            onClose={vi.fn()}
+            onCheckIn={vi.fn().mockResolvedValue(undefined)}
+            onLeaveDesk={vi.fn().mockResolvedValue(undefined)}
+            onReport={vi.fn().mockResolvedValue(undefined)}
+            onJumpToLending={vi.fn()}
+            isCheckingIn={false}
+            isLeaving={false}
+            isReporting={false}
+            reportSuccess={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    const checkInBtn = screen.getByRole('button', { name: 'Check in to this desk' }) as HTMLButtonElement;
+    expect(checkInBtn.disabled).toBe(true);
+    expect(screen.getByRole('status').textContent).toMatch(/outside|shift window|06:45|21:30/i);
+  });
 });

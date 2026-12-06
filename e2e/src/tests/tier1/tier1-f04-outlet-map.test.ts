@@ -8,7 +8,9 @@ import {
 } from "../../client.js";
 import { loadConfig } from "../../config.js";
 import {
+  assertProblemDetailSchema,
   findAvailableDesk,
+  obtainAdminToken,
   obtainSharedStudent,
 } from "./_helpers.js";
 
@@ -158,37 +160,75 @@ await describe("Tier 1 Feature #04 — Outlet Map API, Filtering & Anti-Phantom-
     }
   });
 
-  await it("supports crowd-sourced desk status report and restores state cleanly", async () => {
-    const { studentCode, token } = await obtainSharedStudent(client, "A1");
-    const { desk } = await findAvailableDesk(client, "D9-501");
+  await it("requires 2 distinct student consensus to flip desk status and enforces 1 open report per student (B3)", async () => {
+    const [{ studentCode, token }, reporter2, adminToken, { desk }] = await Promise.all([
+      obtainSharedStudent(client, "A1"),
+      obtainSharedStudent(client, "B1"),
+      obtainAdminToken(client),
+      findAvailableDesk(client, "D9-501"),
+    ]);
 
     try {
-      const maintRes = await client.reportDesk(
+      // 1st student report stays OPEN without mutating live AVAILABLE desk status.
+      const firstMaint = await client.reportDesk(
         desk.id,
         {
           studentCode,
           reportedStatus: "MAINTENANCE",
-          note: "Outlet loose during E2E test",
+          note: "First loose socket observation",
         },
         { bearerToken: token },
       );
-      assert.equal(maintRes.status, 200);
-      assert.equal(maintRes.json?.status, "MAINTENANCE");
-      assert.equal(maintRes.json?.freePorts, 0);
-      assert.ok(maintRes.json?.lastVerifiedAt);
-    } finally {
-      const restoreRes = await client.reportDesk(
+      assert.equal(firstMaint.status, 200);
+      assert.equal(firstMaint.json?.status, "AVAILABLE");
+
+      // Same student submitting another OPEN report on the same desk gets 409 deduplication.
+      const dupReport = await client.reportDesk(
         desk.id,
         {
           studentCode,
-          reportedStatus: "AVAILABLE",
-          note: "Restored after E2E test",
+          reportedStatus: "MAINTENANCE",
+          note: "Duplicate click from same student",
         },
         { bearerToken: token },
       );
-      assert.equal(restoreRes.status, 200);
-      assert.equal(restoreRes.json?.status, "AVAILABLE");
-      assert.ok((restoreRes.json?.freePorts ?? 0) >= 1);
+      assertProblemDetailSchema(
+        dupReport,
+        409,
+        "INVALID_STATE_TRANSITION",
+        "duplicate OPEN report from same student",
+      );
+
+      // 2nd distinct student triggers 2-reporter consensus -> MAINTENANCE.
+      const secondMaint = await client.reportDesk(
+        desk.id,
+        {
+          studentCode: reporter2.studentCode,
+          reportedStatus: "MAINTENANCE",
+          note: "Second distinct reporter confirmation",
+        },
+        { bearerToken: reporter2.token },
+      );
+      assert.equal(secondMaint.status, 200);
+      assert.equal(secondMaint.json?.status, "MAINTENANCE");
+      assert.equal(secondMaint.json?.freePorts, 0);
+      assert.ok(secondMaint.json?.lastVerifiedAt);
+    } finally {
+      const openReports = await client.adminGetReports(adminToken, "OPEN");
+      assert.equal(openReports.status, 200);
+      const matching = (openReports.json?.reports ?? []).filter((r) => r.deskId === desk.id);
+      for (const report of matching) {
+        const triage = await client.adminTriageReport(adminToken, report.id, {
+          status: "RESOLVED",
+          deskStatusAction: "SET_AVAILABLE",
+          resolutionNote: "Restored after tier1-f04 consensus verification",
+        });
+        assert.equal(triage.status, 200);
+      }
+      const restored = await client.getRoomMap("D9-501");
+      assert.equal(restored.status, 200);
+      const refreshedDesk = restored.json?.desks.find((d) => d.id === desk.id);
+      assert.equal(refreshedDesk?.status, "AVAILABLE");
     }
   });
 });

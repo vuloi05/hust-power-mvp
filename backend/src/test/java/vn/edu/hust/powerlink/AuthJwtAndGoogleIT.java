@@ -7,12 +7,14 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,8 @@ import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.CacheNames;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 import vn.edu.hust.powerlink.security.BearerAuthFilter;
+import vn.edu.hust.powerlink.security.TestJwtHelper;
+import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -73,6 +77,12 @@ class AuthJwtAndGoogleIT {
 
     @Autowired
     private CacheManager cacheManager;
+
+    @Autowired
+    private TokenService tokenService;
+
+    @Autowired
+    private Clock clock;
 
     @AfterEach
     void cleanupCreatedUsers() {
@@ -138,8 +148,10 @@ class AuthJwtAndGoogleIT {
         String accessToken = jsonMapper.readTree(regRes.getResponseBody()).get("token").asString();
         assertThat(accessToken.split("\\.")).hasSize(3);
 
-        List<String> setCookies = regRes.getResponseHeaders().get(HttpHeaders.SET_COOKIE);
-        assertThat(setCookies).isNotNull();
+        List<String> setCookies = Objects.requireNonNull(
+                regRes.getResponseHeaders().get(HttpHeaders.SET_COOKIE),
+                "Missing Set-Cookie headers");
+        assertThat(setCookies).isNotEmpty();
         assertThat(setCookies.stream().anyMatch(c -> c.startsWith(BearerAuthFilter.SESSION_COOKIE_NAME + "=")))
                 .isTrue();
         assertThat(setCookies.stream().anyMatch(c -> c.startsWith(BearerAuthFilter.REFRESH_COOKIE_NAME + "=")))
@@ -335,7 +347,7 @@ class AuthJwtAndGoogleIT {
         // Attempting Google sign-in with an admin email must be rejected with 403
         restTestClient.post().uri("/api/v1/auth/google")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("sandboxEmail", "admin@hustpower.edu.vn", "sandboxName", "Fake Admin"))
+                .body(Map.of("sandboxEmail", "admin@hustpower.id.vn", "sandboxName", "Fake Admin"))
                 .exchange()
                 .expectStatus().isForbidden()
                 .expectBody()
@@ -514,17 +526,26 @@ class AuthJwtAndGoogleIT {
         );
         assertThat(studentVersion).isNotNull().isGreaterThanOrEqualTo(2L);
 
-        EntityExchangeResult<byte[]> studentSessionRes = restTestClient.post().uri("/api/v1/auth/student-session")
+        // Removed student-session endpoint must stay rejected; re-login with real credentials succeeds.
+        restTestClient.post().uri("/api/v1/auth/student-session")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("studentCode", "20235768"))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
+
+        EntityExchangeResult<byte[]> reloginRes = restTestClient.post().uri("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("username", "20235768", "password", securityProperties.studentBootstrapPassword()))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
                 .returnResult();
-        String studentSessionToken = jsonMapper.readTree(studentSessionRes.getResponseBody()).get("token").asString();
+        String freshAccountToken = jsonMapper.readTree(reloginRes.getResponseBody()).get("token").asString();
 
         restTestClient.get().uri("/api/v1/auth/me")
-                .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentSessionToken)
+                .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + freshAccountToken)
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -736,24 +757,27 @@ class AuthJwtAndGoogleIT {
         String googleUsername = googleJson.get("user").get("username").asString();
         String googleToken = googleJson.get("token").asString();
 
-        EntityExchangeResult<byte[]> studentSessionRes = restTestClient.post().uri("/api/v1/auth/student-session")
+        String forgedStudentSessionJwt = TestJwtHelper.forgeLegacyStudentSessionJwt(
+                tokenService, clock, jsonMapper, googleUsername
+        );
+
+        // /student-session endpoint is removed (404) and legacy student_session JWTs are rejected (401).
+        restTestClient.post().uri("/api/v1/auth/student-session")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("studentCode", googleUsername))
                 .exchange()
-                .expectStatus().isOk()
+                .expectStatus().isNotFound()
                 .expectBody()
-                .returnResult();
-        String studentSessionToken = jsonMapper.readTree(studentSessionRes.getResponseBody()).get("token").asString();
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
 
-        // /student-session token must NEVER be allowed to invoke /setup-password
         restTestClient.post().uri("/api/v1/auth/setup-password")
-                .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentSessionToken)
+                .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + forgedStudentSessionJwt)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("newPassword", "HijackedPass@2026"))
                 .exchange()
-                .expectStatus().isForbidden()
+                .expectStatus().isUnauthorized()
                 .expectBody()
-                .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
 
         // Genuine Google session completes first-time setup-password
         EntityExchangeResult<byte[]> setupRes = restTestClient.post().uri("/api/v1/auth/setup-password")
@@ -1040,7 +1064,7 @@ class AuthJwtAndGoogleIT {
         String adminPassword = securityProperties.adminBootstrapPassword();
         EntityExchangeResult<byte[]> adminEmailRes = restTestClient.post().uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("username", "admin@hustpower.edu.vn", "password", adminPassword))
+                .body(Map.of("username", "admin@hustpower.id.vn", "password", adminPassword))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -1051,7 +1075,7 @@ class AuthJwtAndGoogleIT {
 
         restTestClient.post().uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("username", "ADMIN@HUSTPOWER.EDU.VN", "password", adminPassword))
+                .body(Map.of("username", "ADMIN@HUSTPOWER.ID.VN", "password", adminPassword))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()

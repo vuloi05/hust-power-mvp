@@ -2,8 +2,10 @@ package vn.edu.hust.powerlink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +26,7 @@ import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.CacheNames;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 import vn.edu.hust.powerlink.security.BearerAuthFilter;
+import vn.edu.hust.powerlink.security.TestJwtHelper;
 import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 
@@ -31,7 +34,10 @@ import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 @AutoConfigureRestTestClient
 @ActiveProfiles("test")
 @Import(PostgresTestcontainersConfig.class)
-@TestPropertySource(properties = "powerlink.rate-limit.enabled=false")
+@TestPropertySource(properties = {
+    "powerlink.rate-limit.enabled=false",
+    "powerlink.time.fixed-instant=2026-12-03T03:00:00Z"
+})
 class AuthRbacIT {
 
     @Autowired
@@ -51,6 +57,9 @@ class AuthRbacIT {
 
     @Autowired
     private PowerlinkSecurityProperties securityProperties;
+
+    @Autowired
+    private Clock clock;
 
     @AfterEach
     void cleanupStudentSessions() {
@@ -94,8 +103,10 @@ class AuthRbacIT {
                 .jsonPath("$.user.studentCode").isEqualTo("20235768")
                 .returnResult();
 
-        List<String> setCookies = loginResult.getResponseHeaders().get(HttpHeaders.SET_COOKIE);
-        assertThat(setCookies).isNotNull().isNotEmpty();
+        List<String> setCookies = Objects.requireNonNull(
+                loginResult.getResponseHeaders().get(HttpHeaders.SET_COOKIE),
+                "Missing Set-Cookie headers");
+        assertThat(setCookies).isNotEmpty();
         String sessionSetCookie = setCookies.stream()
                 .filter(c -> c.startsWith(BearerAuthFilter.SESSION_COOKIE_NAME + "="))
                 .findFirst()
@@ -169,8 +180,10 @@ class AuthRbacIT {
                 .expectStatus().isOk()
                 .expectBody()
                 .returnResult();
-        List<String> setCookies = firstLogin.getResponseHeaders().get(HttpHeaders.SET_COOKIE);
-        assertThat(setCookies).isNotNull().isNotEmpty();
+        List<String> setCookies = Objects.requireNonNull(
+                firstLogin.getResponseHeaders().get(HttpHeaders.SET_COOKIE),
+                "Missing Set-Cookie headers");
+        assertThat(setCookies).isNotEmpty();
         String sessionCookie = setCookies.stream()
                 .filter(c -> c.startsWith(BearerAuthFilter.SESSION_COOKIE_NAME + "="))
                 .findFirst()
@@ -294,11 +307,13 @@ class AuthRbacIT {
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("studentCode", privilegedUsername))
                     .exchange()
-                    .expectStatus().isForbidden()
+                    .expectStatus().isNotFound()
                     .expectBody()
-                    .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+                    .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
 
-            String forgedStudentRoleToken = tokenService.issueStudentToken(privilegedUsername).token();
+            String forgedStudentRoleToken = TestJwtHelper.forgeLegacyStudentSessionJwt(
+                    tokenService, clock, jsonMapper, privilegedUsername
+            );
             restTestClient.get().uri("/api/v1/auth/me")
                     .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + forgedStudentRoleToken)
                     .exchange()
@@ -327,9 +342,9 @@ class AuthRbacIT {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("studentCode", "20239991"))
                 .exchange()
-                .expectStatus().isForbidden()
+                .expectStatus().isNotFound()
                 .expectBody()
-                .jsonPath("$.code").isEqualTo("FORBIDDEN_STUDENT_SCOPE");
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
     }
 
     private String loginAndGetToken(

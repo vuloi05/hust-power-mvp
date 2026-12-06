@@ -1,7 +1,11 @@
 import type { ThreeEvent } from '@react-three/fiber';
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import type { SpatialThemePalette } from './campusTheme';
+import {
+  getBuildingArchitecturalPalette,
+  rgbColor,
+  type SpatialThemePalette,
+} from './campusTheme';
 import type {
   CampusBuildingItem,
   CounterFloorItem,
@@ -24,28 +28,89 @@ export interface BuildingCutaway3DProps {
   readonly onInvalidate?: () => void;
 }
 
+export interface CutawayFloorDimensions {
+  readonly width: number;
+  readonly depth: number;
+  readonly offsetZ: number;
+  readonly isTowerFloor: boolean;
+}
+
 const FLOOR_SPACING_Y = 2.4;
 const FLOOR_CUTAWAY_GAP = 1.1;
+const DOCK_SLOT_COUNT = 5;
+const MINI_DESK_OFFSETS: readonly (readonly [number, number])[] = [
+  [-0.24, -0.22],
+  [0.24, -0.22],
+  [-0.24, 0.22],
+  [0.24, 0.22],
+];
+
 const BuildingInvalidateContext = createContext<(() => void) | undefined>(undefined);
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function computeCutawayFloorDimensions(
+  buildingCode: string,
+  floorNumber: number,
+  slabW: number,
+  slabD: number,
+): CutawayFloorDimensions {
+  const code = buildingCode.trim().toUpperCase();
+  if (code === 'TQB' && floorNumber >= 6) {
+    return {
+      width: round2(slabW * 0.62),
+      depth: round2(slabD * 0.58),
+      offsetZ: round2(slabD * 0.04),
+      isTowerFloor: true,
+    };
+  }
+  if (code === 'D8' && floorNumber >= 4) {
+    return {
+      width: round2(slabW * 0.88),
+      depth: round2(slabD * 0.8),
+      offsetZ: 0,
+      isTowerFloor: true,
+    };
+  }
+  return {
+    width: round2(slabW),
+    depth: round2(slabD),
+    offsetZ: 0,
+    isTowerFloor: false,
+  };
+}
+
+function getPodiumTransitionFloor(buildingCode: string): number | null {
+  const code = buildingCode.trim().toUpperCase();
+  if (code === 'TQB') {
+    return 5;
+  }
+  if (code === 'D8') {
+    return 3;
+  }
+  return null;
+}
 
 function CutawaySignPlate({
   title,
   subtitle,
   position,
+  rotation = [0, 0, 0],
   bgColor,
   fgColor,
   borderColor,
-  width = 2.4,
-  height = 0.72,
+  geometry,
 }: {
   readonly title: string;
   readonly subtitle: string | null;
   readonly position: readonly [number, number, number];
+  readonly rotation?: readonly [number, number, number];
   readonly bgColor: THREE.Color;
   readonly fgColor: THREE.Color;
   readonly borderColor: THREE.Color;
-  readonly width?: number;
-  readonly height?: number;
+  readonly geometry: THREE.PlaneGeometry;
 }) {
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
   const invalidate = useContext(BuildingInvalidateContext);
@@ -73,8 +138,7 @@ function CutawaySignPlate({
   }, [bgStyle, borderStyle, fgStyle, invalidate, subtitle, title]);
 
   return (
-    <mesh position={position}>
-      <planeGeometry args={[width, height]} />
+    <mesh position={position} rotation={rotation} geometry={geometry}>
       <meshBasicMaterial ref={matRef} transparent opacity={0.96} side={THREE.DoubleSide} />
     </mesh>
   );
@@ -91,10 +155,263 @@ export function BuildingCutaway3D({
   palette,
   onInvalidate,
 }: BuildingCutaway3DProps) {
+  const buildingCode = building?.code ?? 'D9';
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
     [palette.isDark],
   );
+  const archPalette = useMemo(
+    () => getBuildingArchitecturalPalette(buildingCode, palette.isDark),
+    [buildingCode, palette.isDark],
+  );
+
+  const floorCount = Math.max(1, Math.min(12, building?.floors ?? 5));
+  const slabW = Math.min(22, Math.max(12, building?.footprintW ?? 16));
+  const slabD = Math.min(14, Math.max(8, building?.footprintD ?? 9));
+  const hasCutawayGap =
+    selectedFloorNumber !== null && selectedFloorNumber < floorCount;
+  const totalStructureHeight =
+    floorCount * FLOOR_SPACING_Y + (hasCutawayGap ? FLOOR_CUTAWAY_GAP : 0) + 0.8;
+
+  const podiumTransitionFloor = getPodiumTransitionFloor(buildingCode);
+  const hasSteppedTower =
+    podiumTransitionFloor !== null && floorCount > podiumTransitionFloor;
+  const towerDims = computeCutawayFloorDimensions(
+    buildingCode,
+    floorCount,
+    slabW,
+    slabD,
+  );
+  const podiumHeight =
+    podiumTransitionFloor !== null
+      ? podiumTransitionFloor * FLOOR_SPACING_Y +
+        (selectedFloorNumber !== null && podiumTransitionFloor > selectedFloorNumber
+          ? FLOOR_CUTAWAY_GAP
+          : 0)
+      : totalStructureHeight;
+
+  const resources = useMemo(() => {
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const floorLabelGeo = new THREE.PlaneGeometry(2.4, 0.92);
+    const counterLabelGeo = new THREE.PlaneGeometry(2.15, 0.7);
+    const roomLabelGeo = new THREE.PlaneGeometry(2.05, 0.64);
+    const counterBaseGeo = new THREE.BoxGeometry(2.85, 0.84, 1.28);
+    const counterKickGeo = new THREE.BoxGeometry(2.74, 0.12, 1.18);
+    const counterTopGeo = new THREE.BoxGeometry(3.04, 0.09, 1.44);
+    const dockCabinetGeo = new THREE.BoxGeometry(1.42, 1.38, 0.62);
+    const dockBayGeo = new THREE.BoxGeometry(1.22, 0.78, 0.08);
+    const dockSlotGeo = new THREE.BoxGeometry(0.18, 0.28, 0.12);
+    const batteryUnitGeo = new THREE.BoxGeometry(0.14, 0.24, 0.16);
+    const dockHeaderLedGeo = new THREE.BoxGeometry(1.16, 0.06, 0.08);
+    const mullionPostGeo = new THREE.BoxGeometry(0.08, 0.68, 0.08);
+    const miniDeskTopGeo = new THREE.BoxGeometry(0.38, 0.06, 0.28);
+    const miniDeskBaseGeo = new THREE.BoxGeometry(0.32, 0.2, 0.22);
+
+    const courtyardMat = new THREE.MeshStandardMaterial({
+      color: archPalette.stone,
+      map: textures.plazaStoneTex,
+      roughness: 0.9,
+    });
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: archPalette.stone,
+      roughness: 0.82,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: archPalette.trim,
+      roughness: 0.48,
+    });
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: archPalette.wall,
+      roughness: 0.74,
+    });
+    const parapetMat = new THREE.MeshStandardMaterial({
+      color: archPalette.parapet,
+      roughness: 0.64,
+    });
+    const stairCoreMat = new THREE.MeshStandardMaterial({
+      color: archPalette.stone,
+      roughness: 0.78,
+      transparent: true,
+      opacity: 0.84,
+    });
+    const rearGlassMat = new THREE.MeshStandardMaterial({
+      color: archPalette.glass,
+      map: textures.glassCurtainFacadeTex,
+      transparent: true,
+      opacity: 0.36,
+      roughness: 0.22,
+    });
+    const balustradeGlassMat = new THREE.MeshStandardMaterial({
+      color: archPalette.glass,
+      transparent: true,
+      opacity: 0.3,
+      roughness: 0.18,
+    });
+    const slabMat = new THREE.MeshStandardMaterial({
+      color: palette.isDark ? rgbColor(78, 96, 124) : rgbColor(244, 242, 236),
+      map: textures.terrazzoFloorTex,
+      roughness: 0.74,
+    });
+    const selectedSlabMat = new THREE.MeshStandardMaterial({
+      color: archPalette.wall.clone().lerp(palette.brandPrimary, 0.18),
+      map: textures.terrazzoFloorTex,
+      roughness: 0.68,
+    });
+    const selectedRimMat = new THREE.MeshStandardMaterial({
+      color: palette.brandPrimary,
+      roughness: 0.42,
+    });
+    const woodMat = new THREE.MeshStandardMaterial({
+      color: palette.isDark ? rgbColor(178, 138, 98) : rgbColor(232, 198, 152),
+      map: textures.woodDeskTex,
+      roughness: 0.56,
+    });
+    const statusReadyMat = new THREE.MeshStandardMaterial({
+      color: palette.powerbankReady,
+      roughness: 0.42,
+    });
+    const statusMaintMat = new THREE.MeshStandardMaterial({
+      color: palette.maintenance,
+      roughness: 0.46,
+    });
+    const statusFreeMat = new THREE.MeshStandardMaterial({
+      color: palette.outletAvailable,
+      roughness: 0.45,
+    });
+    const statusBusyMat = new THREE.MeshStandardMaterial({
+      color: palette.outletInUse,
+      roughness: 0.48,
+    });
+    const roomFreeGlassMat = new THREE.MeshStandardMaterial({
+      color: palette.outletAvailable,
+      transparent: true,
+      opacity: 0.24,
+      roughness: 0.34,
+    });
+    const roomBusyGlassMat = new THREE.MeshStandardMaterial({
+      color: palette.outletInUse,
+      transparent: true,
+      opacity: 0.24,
+      roughness: 0.34,
+    });
+    const dockBayMat = new THREE.MeshStandardMaterial({
+      color: palette.isDark ? palette.bgCanvas : palette.borderStrong,
+      roughness: 0.65,
+    });
+    const dockActiveGlowMat = new THREE.MeshStandardMaterial({
+      color: palette.powerbankReady,
+      emissive: palette.powerbankReady,
+      emissiveIntensity: 0.72,
+      roughness: 0.25,
+    });
+    const dockIdleMat = new THREE.MeshStandardMaterial({
+      color: palette.borderControl,
+      roughness: 0.68,
+    });
+    const dockEmptyGlowMat = new THREE.MeshStandardMaterial({
+      color: palette.maintenance,
+      emissive: palette.maintenance,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+    });
+
+    const geometries: THREE.BufferGeometry[] = [
+      unitBoxGeo,
+      floorLabelGeo,
+      counterLabelGeo,
+      roomLabelGeo,
+      counterBaseGeo,
+      counterKickGeo,
+      counterTopGeo,
+      dockCabinetGeo,
+      dockBayGeo,
+      dockSlotGeo,
+      batteryUnitGeo,
+      dockHeaderLedGeo,
+      mullionPostGeo,
+      miniDeskTopGeo,
+      miniDeskBaseGeo,
+    ];
+
+    const materials: THREE.Material[] = [
+      courtyardMat,
+      plinthMat,
+      trimMat,
+      wallMat,
+      parapetMat,
+      stairCoreMat,
+      rearGlassMat,
+      balustradeGlassMat,
+      slabMat,
+      selectedSlabMat,
+      selectedRimMat,
+      woodMat,
+      statusReadyMat,
+      statusMaintMat,
+      statusFreeMat,
+      statusBusyMat,
+      roomFreeGlassMat,
+      roomBusyGlassMat,
+      dockBayMat,
+      dockActiveGlowMat,
+      dockIdleMat,
+      dockEmptyGlowMat,
+    ];
+
+    return {
+      unitBoxGeo,
+      floorLabelGeo,
+      counterLabelGeo,
+      roomLabelGeo,
+      counterBaseGeo,
+      counterKickGeo,
+      counterTopGeo,
+      dockCabinetGeo,
+      dockBayGeo,
+      dockSlotGeo,
+      batteryUnitGeo,
+      dockHeaderLedGeo,
+      mullionPostGeo,
+      miniDeskTopGeo,
+      miniDeskBaseGeo,
+      courtyardMat,
+      plinthMat,
+      trimMat,
+      wallMat,
+      parapetMat,
+      stairCoreMat,
+      rearGlassMat,
+      balustradeGlassMat,
+      slabMat,
+      selectedSlabMat,
+      selectedRimMat,
+      woodMat,
+      statusReadyMat,
+      statusMaintMat,
+      statusFreeMat,
+      statusBusyMat,
+      roomFreeGlassMat,
+      roomBusyGlassMat,
+      dockBayMat,
+      dockActiveGlowMat,
+      dockIdleMat,
+      dockEmptyGlowMat,
+      dispose: () => {
+        for (const geo of geometries) {
+          geo.dispose();
+        }
+        for (const mat of materials) {
+          mat.dispose();
+        }
+      },
+    };
+  }, [archPalette, palette, textures]);
+
+  useEffect(() => {
+    return () => {
+      resources.dispose();
+    };
+  }, [resources]);
 
   useEffect(() => {
     return () => {
@@ -102,243 +419,530 @@ export function BuildingCutaway3D({
     };
   }, [textures]);
 
-  const floorCount = Math.max(1, Math.min(12, building?.floors ?? 5));
-  const slabW = Math.min(22, Math.max(12, building?.footprintW ?? 16));
-  const slabD = Math.min(14, Math.max(8, building?.footprintD ?? 9));
-  const totalStructureHeight =
-    floorCount * FLOOR_SPACING_Y + (selectedFloorNumber !== null ? FLOOR_CUTAWAY_GAP : 0) + 0.8;
-
   const floorNumbers = Array.from({ length: floorCount }, (_, index) => index + 1);
-
-  const columnOffsets: readonly (readonly [number, number])[] = [
+  const podiumColumnOffsets: readonly (readonly [number, number])[] = [
     [-slabW * 0.46, -slabD * 0.44],
     [slabW * 0.46, -slabD * 0.44],
     [-slabW * 0.46, slabD * 0.44],
     [slabW * 0.46, slabD * 0.44],
     [0, -slabD * 0.44],
   ];
+  const towerColumnOffsets: readonly (readonly [number, number])[] = hasSteppedTower
+    ? [
+        [-towerDims.width * 0.45, towerDims.offsetZ - towerDims.depth * 0.43],
+        [towerDims.width * 0.45, towerDims.offsetZ - towerDims.depth * 0.43],
+        [-towerDims.width * 0.45, towerDims.offsetZ + towerDims.depth * 0.43],
+        [towerDims.width * 0.45, towerDims.offsetZ + towerDims.depth * 0.43],
+      ]
+    : [];
+
+  const topCrownY =
+    (floorCount - 1) * FLOOR_SPACING_Y +
+    (selectedFloorNumber !== null && floorCount > selectedFloorNumber
+      ? FLOOR_CUTAWAY_GAP
+      : 0) +
+    0.35 +
+    1.85;
 
   return (
     <BuildingInvalidateContext.Provider value={onInvalidate}>
-      <group>
-      {/* Architectural Courtyard Base Plinth (No gridHelper) */}
-      <mesh position={[0, -0.05, 0]} receiveShadow>
-        <boxGeometry args={[slabW + 12, 0.1, slabD + 12]} />
-        <meshStandardMaterial
-          color={palette.bgSubtle}
-          map={textures.plazaStoneTex}
-          roughness={0.92}
-        />
-      </mesh>
-      <mesh position={[0, 0.06, 0]} receiveShadow>
-        <boxGeometry args={[slabW + 1.4, 0.12, slabD + 1.4]} />
-        <meshStandardMaterial color={palette.borderControl} roughness={0.85} />
-      </mesh>
-
-      {/* Structural Perimeter Columns */}
-      {columnOffsets.map(([cx, cz], idx) => (
+      <group name={`building-cutaway-${buildingCode}`} userData={{ buildingCode }}>
+        {/* Architectural Courtyard Base Plinth & Accent Rim (No gridHelper) */}
         <mesh
-          key={`col-${idx}`}
-          position={[cx, totalStructureHeight * 0.5, cz]}
+          position={[0, -0.05, 0]}
+          scale={[slabW + 12, 0.1, slabD + 12]}
+          geometry={resources.unitBoxGeo}
+          material={resources.courtyardMat}
+          receiveShadow
+        />
+        <mesh
+          position={[0, 0.06, 0]}
+          scale={[slabW + 1.5, 0.14, slabD + 1.5]}
+          geometry={resources.unitBoxGeo}
+          material={resources.plinthMat}
+          receiveShadow
+        />
+        <mesh
+          position={[0, 0.15, 0]}
+          scale={[slabW + 1.65, 0.05, slabD + 1.65]}
+          geometry={resources.unitBoxGeo}
+          material={resources.trimMat}
+        />
+
+        {/* Podium Structural Columns */}
+        {podiumColumnOffsets.map(([cx, cz], idx) => (
+          <mesh
+            key={`podium-col-${idx}`}
+            position={[cx, podiumHeight * 0.5, cz]}
+            scale={[0.42, podiumHeight, 0.42]}
+            geometry={resources.unitBoxGeo}
+            material={resources.parapetMat}
+            castShadow
+          />
+        ))}
+
+        {/* Tower Structural Columns when Building Steps Inward (TQB / D8) */}
+        {towerColumnOffsets.map(([cx, cz], idx) => (
+          <mesh
+            key={`tower-col-${idx}`}
+            position={[cx, totalStructureHeight * 0.5, cz]}
+            scale={[0.38, totalStructureHeight, 0.38]}
+            geometry={resources.unitBoxGeo}
+            material={resources.wallMat}
+            castShadow
+          />
+        ))}
+
+        {/* Vertical Stair & Elevator Core */}
+        <mesh
+          name="stair-core"
+          position={[
+            hasSteppedTower ? -towerDims.width * 0.43 : -slabW * 0.43,
+            totalStructureHeight * 0.5,
+            hasSteppedTower ? towerDims.offsetZ : 0,
+          ]}
+          scale={[
+            1.55,
+            totalStructureHeight,
+            (hasSteppedTower ? towerDims.depth : slabD) * 0.58,
+          ]}
+          geometry={resources.unitBoxGeo}
+          material={resources.stairCoreMat}
           castShadow
-        >
-          <boxGeometry args={[0.42, totalStructureHeight, 0.42]} />
-          <meshStandardMaterial color={palette.borderStrong} roughness={0.75} />
-        </mesh>
-      ))}
-
-      {/* Vertical Stair & Elevator Core */}
-      <mesh
-        position={[-slabW * 0.43, totalStructureHeight * 0.5, 0]}
-        castShadow
-        receiveShadow
-      >
-        <boxGeometry args={[1.6, totalStructureHeight, slabD * 0.62]} />
-        <meshStandardMaterial
-          color={palette.bgSubtle}
-          roughness={0.8}
-          transparent
-          opacity={0.78}
+          receiveShadow
         />
-      </mesh>
 
-      {/* Translucent Rear Glazed Cutaway Wall */}
-      <mesh position={[0, totalStructureHeight * 0.5, -slabD * 0.48]}>
-        <boxGeometry args={[slabW - 0.6, totalStructureHeight - 0.6, 0.14]} />
-        <meshStandardMaterial
-          color={palette.powerbankReady}
-          map={textures.glassCurtainFacadeTex}
-          transparent
-          opacity={0.28}
-          roughness={0.25}
-        />
-      </mesh>
-
-      {floorNumbers.map((floorNum) => {
-        const isSelectedFloor = floorNum === selectedFloorNumber;
-        const roomsOnFloor = buildingRooms.filter((room) => room.floorNumber === floorNum);
-        const countersOnFloor = buildingCounters.filter(
-          (counter) => counter.floorNumber === floorNum,
-        );
-
-        const cutawayOffset =
-          selectedFloorNumber !== null && floorNum > selectedFloorNumber ? FLOOR_CUTAWAY_GAP : 0;
-        const floorY = (floorNum - 1) * FLOOR_SPACING_Y + cutawayOffset + 0.35;
-
-        const handleFloorClick = (event: ThreeEvent<MouseEvent>): void => {
-          event.stopPropagation();
-          onSelectFloor(floorNum);
-        };
-
-        return (
-          <group key={floorNum} position={[0, floorY, 0]}>
-            {/* Terrazzo Floor Slab */}
-            <mesh onClick={handleFloorClick} castShadow receiveShadow>
-              <boxGeometry args={[slabW, 0.28, slabD]} />
-              <meshStandardMaterial
-                color={isSelectedFloor ? palette.brandSubtle : palette.bgSurface}
-                map={textures.terrazzoFloorTex}
-                roughness={0.74}
-              />
-            </mesh>
-
-            {/* Floor Perimeter Edge Beam */}
-            <mesh position={[0, 0.16, 0]}>
-              <boxGeometry args={[slabW + 0.2, 0.08, slabD + 0.2]} />
-              <meshStandardMaterial
-                color={isSelectedFloor ? palette.brandPrimary : palette.borderControl}
-                roughness={0.48}
-              />
-            </mesh>
-
-            {/* Floor Label Tag */}
-            <CutawaySignPlate
-              title={`T${floorNum}`}
-              subtitle={null}
-              position={[slabW * 0.5 + 0.2, 0.42, slabD * 0.38]}
-              bgColor={isSelectedFloor ? palette.brandPrimary : palette.bgSurface}
-              fgColor={isSelectedFloor ? palette.textInverse : palette.textPrimary}
-              borderColor={isSelectedFloor ? palette.brandPrimary : palette.borderControl}
-              width={1.15}
-              height={0.55}
+        {/* Translucent Rear Glazed Curtain Wall */}
+        {hasSteppedTower ? (
+          <>
+            <mesh
+              name="rear-curtain-glass-podium"
+              position={[0, podiumHeight * 0.5, -slabD * 0.48]}
+              scale={[slabW - 0.6, Math.max(1, podiumHeight - 0.5), 0.14]}
+              geometry={resources.unitBoxGeo}
+              material={resources.rearGlassMat}
             />
+            <mesh
+              name="rear-curtain-glass-tower"
+              position={[
+                0,
+                podiumHeight + (totalStructureHeight - podiumHeight) * 0.5,
+                towerDims.offsetZ - towerDims.depth * 0.48,
+              ]}
+              scale={[
+                towerDims.width - 0.5,
+                Math.max(1, totalStructureHeight - podiumHeight - 0.4),
+                0.14,
+              ]}
+              geometry={resources.unitBoxGeo}
+              material={resources.rearGlassMat}
+            />
+          </>
+        ) : (
+          <mesh
+            name="rear-curtain-glass"
+            position={[0, totalStructureHeight * 0.5, -slabD * 0.48]}
+            scale={[slabW - 0.6, totalStructureHeight - 0.6, 0.14]}
+            geometry={resources.unitBoxGeo}
+            material={resources.rearGlassMat}
+          />
+        )}
 
-            {/* 100W Power Bank Lending Counters (L-shaped desk + charging cabinet + sign) */}
-            {countersOnFloor.map((counter, idx) => {
-              const offsetX = -slabW * 0.22 + idx * 4.2;
-              const hasStock = counter.availableBatteries > 0;
-              const handleCounterClick = (event: ThreeEvent<MouseEvent>): void => {
-                event.stopPropagation();
-                if (onSelectCounter) {
-                  onSelectCounter(counter.id);
-                } else {
-                  onSelectFloor(floorNum);
-                }
-              };
-              return (
-                <group
-                  key={counter.id}
-                  position={[offsetX, 0.2, slabD * 0.22]}
-                  onClick={handleCounterClick}
-                >
-                  {/* Counter base */}
-                  <mesh position={[0, 0.45, 0]} castShadow>
-                    <boxGeometry args={[2.8, 0.9, 1.3]} />
-                    <meshStandardMaterial
-                      color={hasStock ? palette.powerbankReady : palette.maintenance}
-                      roughness={0.42}
-                    />
-                  </mesh>
-                  {/* Wood counter top */}
-                  <mesh position={[0, 0.94, 0]}>
-                    <boxGeometry args={[2.96, 0.09, 1.46]} />
-                    <meshStandardMaterial
-                      color={palette.bgSurface}
-                      map={textures.woodDeskTex}
-                      roughness={0.55}
-                    />
-                  </mesh>
-                  {/* 100W Charging dock cabinet behind counter */}
-                  <mesh position={[1.15, 0.65, -0.95]} castShadow>
-                    <boxGeometry args={[0.95, 1.3, 0.65]} />
-                    <meshStandardMaterial color={palette.borderStrong} roughness={0.5} />
-                  </mesh>
-                  <CutawaySignPlate
-                    title={counter.code}
-                    subtitle={`${counter.availableBatteries}/${counter.totalBatteries}`}
-                    position={[0, 1.48, 0.2]}
-                    bgColor={palette.bgSurface}
-                    fgColor={palette.textPrimary}
-                    borderColor={hasStock ? palette.powerbankReady : palette.maintenance}
-                    width={2.1}
-                    height={0.68}
+        {/* Rooftop Mechanical Crown & Cornice Matching Level 1 */}
+        <group
+          position={[0, topCrownY, towerDims.offsetZ]}
+          name="rooftop-crown"
+        >
+          <mesh
+            position={[0, 0, 0]}
+            scale={[towerDims.width + 0.5, 0.18, towerDims.depth + 0.5]}
+            geometry={resources.unitBoxGeo}
+            material={resources.trimMat}
+            castShadow
+          />
+          <mesh
+            position={[0, 0.16, 0]}
+            scale={[towerDims.width + 0.25, 0.16, towerDims.depth + 0.25]}
+            geometry={resources.unitBoxGeo}
+            material={resources.parapetMat}
+            castShadow
+          />
+          <mesh
+            position={[-towerDims.width * 0.12, 0.48, -towerDims.depth * 0.08]}
+            scale={[towerDims.width * 0.42, 0.52, towerDims.depth * 0.46]}
+            geometry={resources.unitBoxGeo}
+            material={resources.wallMat}
+            castShadow
+          />
+          <mesh
+            position={[towerDims.width * 0.22, 0.38, -towerDims.depth * 0.12]}
+            scale={[1.4, 0.34, 1.1]}
+            geometry={resources.unitBoxGeo}
+            material={resources.parapetMat}
+            castShadow
+          />
+        </group>
+
+        {floorNumbers.map((floorNum) => {
+          const isSelectedFloor = floorNum === selectedFloorNumber;
+          const dims = computeCutawayFloorDimensions(
+            buildingCode,
+            floorNum,
+            slabW,
+            slabD,
+          );
+          const isPodiumTransition = floorNum === podiumTransitionFloor && hasSteppedTower;
+          const roomsOnFloor = buildingRooms.filter(
+            (room) => room.floorNumber === floorNum,
+          );
+          const countersOnFloor = buildingCounters.filter(
+            (counter) => counter.floorNumber === floorNum,
+          );
+
+          const cutawayOffset =
+            selectedFloorNumber !== null && floorNum > selectedFloorNumber
+              ? FLOOR_CUTAWAY_GAP
+              : 0;
+          const floorY = (floorNum - 1) * FLOOR_SPACING_Y + cutawayOffset + 0.35;
+
+          const handleFloorClick = (event: ThreeEvent<MouseEvent>): void => {
+            event.stopPropagation();
+            onSelectFloor(floorNum);
+          };
+
+          const mullionCount = Math.max(3, Math.round(dims.width / 3.2));
+          const mullionXs = Array.from({ length: mullionCount }, (_, i) => {
+            if (mullionCount === 1) {
+              return 0;
+            }
+            return -dims.width * 0.44 + (i / (mullionCount - 1)) * (dims.width * 0.88);
+          });
+
+          return (
+            <group
+              key={floorNum}
+              position={[0, floorY, dims.offsetZ]}
+              name={`floor-${floorNum}`}
+              userData={{
+                floorNumber: floorNum,
+                floorWidth: dims.width,
+                floorDepth: dims.depth,
+                floorTier: dims.isTowerFloor ? 'tower' : 'podium',
+              }}
+            >
+              {/* Terrazzo Floor Slab */}
+              <mesh
+                onClick={handleFloorClick}
+                scale={[dims.width, 0.28, dims.depth]}
+                geometry={resources.unitBoxGeo}
+                material={isSelectedFloor ? resources.selectedSlabMat : resources.slabMat}
+                castShadow
+                receiveShadow
+              />
+
+              {/* Architectural Floor Edge Beam & Spandrel (below terrazzo top face so slab stays crisp) */}
+              <mesh
+                position={[0, -0.02, 0]}
+                scale={[dims.width + 0.24, 0.24, dims.depth + 0.24]}
+                geometry={resources.unitBoxGeo}
+                material={resources.wallMat}
+              />
+
+              {/* Crisp Crimson Perimeter Rim around Selected Floor Slab */}
+              {isSelectedFloor && (
+                <group name={`selected-floor-rim-${floorNum}`}>
+                  <mesh
+                    position={[0, 0.155, dims.depth * 0.5 + 0.04]}
+                    scale={[dims.width + 0.28, 0.06, 0.16]}
+                    geometry={resources.unitBoxGeo}
+                    material={resources.selectedRimMat}
+                  />
+                  <mesh
+                    position={[0, 0.155, -dims.depth * 0.5 - 0.04]}
+                    scale={[dims.width + 0.28, 0.06, 0.16]}
+                    geometry={resources.unitBoxGeo}
+                    material={resources.selectedRimMat}
+                  />
+                  <mesh
+                    position={[-dims.width * 0.5 - 0.04, 0.155, 0]}
+                    scale={[0.16, 0.06, dims.depth + 0.08]}
+                    geometry={resources.unitBoxGeo}
+                    material={resources.selectedRimMat}
+                  />
+                  <mesh
+                    position={[dims.width * 0.5 + 0.04, 0.155, 0]}
+                    scale={[0.16, 0.06, dims.depth + 0.08]}
+                    geometry={resources.unitBoxGeo}
+                    material={resources.selectedRimMat}
                   />
                 </group>
-              );
-            })}
+              )}
 
-            {/* Surveyed Classrooms & Study Halls on Floor */}
-            {roomsOnFloor.map((room, idx) => {
-              const count = Math.max(1, roomsOnFloor.length);
-              const span = slabW - 4.8;
-              const step = count === 1 ? 0 : span / (count - 1);
-              const roomX = (count === 1 ? 0.6 : -span * 0.5 + idx * step + 0.6);
-              const roomW = Math.min(3.4, Math.max(2.1, span / count - 0.5));
-              const hasFreePorts = (room.freePorts ?? 0) > 0;
-              const statusColor = hasFreePorts ? palette.outletAvailable : palette.outletInUse;
+              {/* Glazed Balustrade Front & Side Rims with Mullion Posts */}
+              <mesh
+                position={[0, 0.52, dims.depth * 0.5 - 0.04]}
+                scale={[dims.width - 0.16, 0.66, 0.06]}
+                geometry={resources.unitBoxGeo}
+                material={resources.balustradeGlassMat}
+              />
+              <mesh
+                position={[0, 0.86, dims.depth * 0.5 - 0.04]}
+                scale={[dims.width + 0.04, 0.06, 0.1]}
+                geometry={resources.unitBoxGeo}
+                material={resources.parapetMat}
+              />
+              <mesh
+                position={[-dims.width * 0.5 + 0.04, 0.52, 0]}
+                scale={[0.06, 0.66, dims.depth - 0.16]}
+                geometry={resources.unitBoxGeo}
+                material={resources.balustradeGlassMat}
+              />
+              <mesh
+                position={[dims.width * 0.5 - 0.04, 0.52, 0]}
+                scale={[0.06, 0.66, dims.depth - 0.16]}
+                geometry={resources.unitBoxGeo}
+                material={resources.balustradeGlassMat}
+              />
+              {mullionXs.map((mx, idx) => (
+                <mesh
+                  key={`mullion-${floorNum}-${idx}`}
+                  position={[mx, 0.52, dims.depth * 0.5 - 0.04]}
+                  geometry={resources.mullionPostGeo}
+                  material={resources.parapetMat}
+                />
+              ))}
 
-              const handleRoomClick = (event: ThreeEvent<MouseEvent>): void => {
-                event.stopPropagation();
-                onSelectRoom(room.code);
-              };
+              {/* Stepped Podium Terrace Parapet Rim */}
+              {isPodiumTransition && (
+                <mesh
+                  position={[0, 0.24, 0]}
+                  scale={[dims.width + 0.42, 0.14, dims.depth + 0.42]}
+                  geometry={resources.unitBoxGeo}
+                  material={resources.trimMat}
+                />
+              )}
 
-              return (
-                <group
-                  key={room.code}
-                  position={[roomX, 0.2, -slabD * 0.14]}
-                  onClick={handleRoomClick}
-                >
-                  {/* Translucent classroom bay enclosure */}
-                  <mesh position={[0, 0.62, 0]} castShadow>
-                    <boxGeometry args={[roomW, 1.15, slabD * 0.44]} />
-                    <meshStandardMaterial
-                      color={statusColor}
-                      transparent
-                      opacity={0.38}
-                      roughness={0.36}
+              {/* Floor Label Tag */}
+              <CutawaySignPlate
+                title={`T${floorNum}`}
+                subtitle={null}
+                position={[dims.width * 0.5 + 1.35, 0.54, dims.depth * 0.34]}
+                rotation={[0, -0.32, 0]}
+                bgColor={isSelectedFloor ? palette.brandPrimary : palette.bgSurface}
+                fgColor={isSelectedFloor ? palette.textInverse : palette.textPrimary}
+                borderColor={isSelectedFloor ? palette.brandPrimary : palette.borderControl}
+                geometry={resources.floorLabelGeo}
+              />
+
+              {/* 100W Power Bank Lending Counters with Glowing Charging Dock Slots */}
+              {countersOnFloor.map((counter, idx) => {
+                const offsetX = Math.max(
+                  -dims.width * 0.34,
+                  Math.min(dims.width * 0.34, -dims.width * 0.22 + idx * 4.2),
+                );
+                const hasStock = counter.availableBatteries > 0;
+                const litSlotCount = hasStock
+                  ? Math.min(
+                      DOCK_SLOT_COUNT,
+                      Math.max(
+                        1,
+                        Math.round(
+                          (counter.availableBatteries /
+                            Math.max(1, counter.totalBatteries)) *
+                            DOCK_SLOT_COUNT,
+                        ),
+                      ),
+                    )
+                  : 0;
+                const handleCounterClick = (event: ThreeEvent<MouseEvent>): void => {
+                  event.stopPropagation();
+                  if (onSelectCounter) {
+                    onSelectCounter(counter.id);
+                  } else {
+                    onSelectFloor(floorNum);
+                  }
+                };
+                return (
+                  <group
+                    key={counter.id}
+                    position={[offsetX, 0.2, dims.depth * 0.2]}
+                    onClick={handleCounterClick}
+                    name={`lending-counter-${counter.code}`}
+                    userData={{ counterCode: counter.code }}
+                  >
+                    {/* Kick plinth */}
+                    <mesh
+                      position={[0, 0.06, 0]}
+                      geometry={resources.counterKickGeo}
+                      material={resources.parapetMat}
                     />
-                  </mesh>
-                  {/* Mini interior study desks */}
-                  <mesh position={[-roomW * 0.22, 0.26, 0]}>
-                    <boxGeometry args={[roomW * 0.34, 0.28, slabD * 0.28]} />
-                    <meshStandardMaterial color={palette.bgSurface} map={textures.woodDeskTex} roughness={0.6} />
-                  </mesh>
-                  <mesh position={[roomW * 0.22, 0.26, 0]}>
-                    <boxGeometry args={[roomW * 0.34, 0.28, slabD * 0.28]} />
-                    <meshStandardMaterial color={palette.bgSurface} map={textures.woodDeskTex} roughness={0.6} />
-                  </mesh>
-                  {/* Status door lintel */}
-                  <mesh position={[0, 1.24, 0]}>
-                    <boxGeometry args={[roomW * 0.92, 0.14, slabD * 0.4]} />
-                    <meshStandardMaterial color={statusColor} roughness={0.5} />
-                  </mesh>
-                  <CutawaySignPlate
-                    title={room.code}
-                    subtitle={`${room.freePorts ?? 0}/${room.totalPorts ?? 0}`}
-                    position={[0, 1.66, slabD * 0.24]}
-                    bgColor={palette.bgSurface}
-                    fgColor={palette.textPrimary}
-                    borderColor={statusColor}
-                    width={Math.max(1.9, roomW * 0.85)}
-                    height={0.64}
-                  />
-                </group>
-              );
-            })}
-          </group>
-        );
-      })}
-    </group>
+                    {/* Counter front body */}
+                    <mesh
+                      position={[0, 0.5, 0]}
+                      geometry={resources.counterBaseGeo}
+                      material={
+                        hasStock ? resources.statusReadyMat : resources.statusMaintMat
+                      }
+                      castShadow
+                    />
+                    {/* Warm oak counter top */}
+                    <mesh
+                      position={[0, 0.96, 0]}
+                      geometry={resources.counterTopGeo}
+                      material={resources.woodMat}
+                    />
+                    {/* 100W Charging dock cabinet + recessed charging bay */}
+                    <group position={[1.08, 0.69, -0.92]}>
+                      <mesh
+                        geometry={resources.dockCabinetGeo}
+                        material={resources.parapetMat}
+                        castShadow
+                      />
+                      <mesh
+                        position={[0, 0.04, 0.3]}
+                        geometry={resources.dockBayGeo}
+                        material={resources.dockBayMat}
+                      />
+                      <mesh
+                        position={[0, 0.52, 0.3]}
+                        geometry={resources.dockHeaderLedGeo}
+                        material={
+                          hasStock ? resources.dockActiveGlowMat : resources.dockEmptyGlowMat
+                        }
+                      />
+                      {Array.from({ length: DOCK_SLOT_COUNT }, (_, slotIdx) => {
+                        const slotX = (slotIdx - (DOCK_SLOT_COUNT - 1) * 0.5) * 0.23;
+                        const isLit = slotIdx < litSlotCount;
+                        return (
+                          <group
+                            key={`dock-slot-${counter.id}-${slotIdx}`}
+                            position={[slotX, 0.04, 0.34]}
+                          >
+                            <mesh
+                              geometry={resources.dockSlotGeo}
+                              material={
+                                isLit
+                                  ? resources.dockActiveGlowMat
+                                  : hasStock
+                                    ? resources.dockIdleMat
+                                    : resources.dockEmptyGlowMat
+                              }
+                            />
+                            {isLit && (
+                              <mesh
+                                position={[0, 0, 0.06]}
+                                geometry={resources.batteryUnitGeo}
+                                material={resources.dockActiveGlowMat}
+                              />
+                            )}
+                          </group>
+                        );
+                      })}
+                    </group>
+                    <CutawaySignPlate
+                      title={counter.code}
+                      subtitle={`${counter.availableBatteries}/${counter.totalBatteries}`}
+                      position={[0, 1.54, 0.2]}
+                      bgColor={palette.bgSurface}
+                      fgColor={palette.textPrimary}
+                      borderColor={hasStock ? palette.powerbankReady : palette.maintenance}
+                      geometry={resources.counterLabelGeo}
+                    />
+                  </group>
+                );
+              })}
+
+              {/* Surveyed Classrooms & Study Halls with Partitions & Mini Desk Rows */}
+              {roomsOnFloor.map((room, idx) => {
+                const count = Math.max(1, roomsOnFloor.length);
+                const span = Math.max(4, dims.width - 4.2);
+                const step = count === 1 ? 0 : span / (count - 1);
+                const roomX = count === 1 ? 0.5 : -span * 0.5 + idx * step + 0.5;
+                const roomW = Math.min(3.4, Math.max(2.0, span / count - 0.5));
+                const roomD = Math.max(2.2, dims.depth * 0.42);
+                const hasFreePorts = (room.freePorts ?? 0) > 0;
+                const statusColor = hasFreePorts
+                  ? palette.outletAvailable
+                  : palette.outletInUse;
+
+                const handleRoomClick = (event: ThreeEvent<MouseEvent>): void => {
+                  event.stopPropagation();
+                  onSelectRoom(room.code);
+                };
+
+                return (
+                  <group
+                    key={room.code}
+                    position={[roomX, 0.2, -dims.depth * 0.13]}
+                    onClick={handleRoomClick}
+                  >
+                    {/* Translucent classroom bay enclosure */}
+                    <mesh
+                      position={[0, 0.62, 0]}
+                      scale={[roomW, 1.15, roomD]}
+                      geometry={resources.unitBoxGeo}
+                      material={
+                        hasFreePorts
+                          ? resources.roomFreeGlassMat
+                          : resources.roomBusyGlassMat
+                      }
+                      castShadow
+                    />
+                    {/* Interior architectural partition side strips */}
+                    <mesh
+                      position={[-roomW * 0.48, 0.42, 0]}
+                      scale={[0.08, 0.78, roomD]}
+                      geometry={resources.unitBoxGeo}
+                      material={resources.wallMat}
+                    />
+                    <mesh
+                      position={[roomW * 0.48, 0.42, 0]}
+                      scale={[0.08, 0.78, roomD]}
+                      geometry={resources.unitBoxGeo}
+                      material={resources.wallMat}
+                    />
+                    {/* Miniature interior study desk rows */}
+                    {MINI_DESK_OFFSETS.map(([dxFactor, dzFactor], deskIdx) => (
+                      <group
+                        key={`mini-desk-${room.code}-${deskIdx}`}
+                        position={[roomW * dxFactor, 0.14, roomD * dzFactor]}
+                      >
+                        <mesh
+                          geometry={resources.miniDeskBaseGeo}
+                          material={resources.parapetMat}
+                        />
+                        <mesh
+                          position={[0, 0.13, 0]}
+                          geometry={resources.miniDeskTopGeo}
+                          material={resources.woodMat}
+                        />
+                      </group>
+                    ))}
+                    {/* Status door lintel */}
+                    <mesh
+                      position={[0, 1.24, 0]}
+                      scale={[roomW * 0.92, 0.14, roomD * 0.92]}
+                      geometry={resources.unitBoxGeo}
+                      material={
+                        hasFreePorts ? resources.statusFreeMat : resources.statusBusyMat
+                      }
+                    />
+                    <CutawaySignPlate
+                      title={room.code}
+                      subtitle={`${room.freePorts ?? 0}/${room.totalPorts ?? 0}`}
+                      position={[0, 1.66, roomD * 0.54]}
+                      bgColor={palette.bgSurface}
+                      fgColor={palette.textPrimary}
+                      borderColor={statusColor}
+                      geometry={resources.roomLabelGeo}
+                    />
+                  </group>
+                );
+              })}
+            </group>
+          );
+        })}
+      </group>
     </BuildingInvalidateContext.Provider>
   );
 }

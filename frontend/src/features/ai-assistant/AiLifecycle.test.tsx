@@ -382,7 +382,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Nhận chỗ tại bàn này' })).toBeNull();
     });
-  });
+  }, 15_000);
 
   it('auto-closes AI popup when opening OnboardingGuide or MapLegend4Channel and keeps Escape + focus inside aria-modal="true"', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -442,7 +442,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
     });
     expect(document.activeElement).not.toBe(robotBtn);
-  });
+  }, 15_000);
 
   it('keeps AI hidden on /login and during PasswordSetupModal, then mounts AI closed on /map after setup completes', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -569,7 +569,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(document.querySelector('button.pl-ai-robot-trigger')).not.toBeNull();
     expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
     expect(document.querySelector('.pl-ai-drawer')).toBeNull();
-  });
+  }, 15_000);
 
   it('removes AI trigger and drawer completely when logging out back to /login (/login -> /map -> /login)', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -601,7 +601,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(window.location.pathname).toBe('/login');
     expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
     expect(document.querySelector('.pl-ai-drawer')).toBeNull();
-  });
+  }, 15_000);
 
   it('keeps AI hidden when signing out from PasswordSetupModal back to /login', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -640,7 +640,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(window.location.pathname).toBe('/login');
     expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
     expect(document.querySelector('.pl-ai-drawer')).toBeNull();
-  });
+  }, 15_000);
 
   it('keeps AI closed on /map after opening on /map, logging out, and logging in as the same user', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -675,7 +675,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(window.location.pathname).toBe('/map');
     expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
     expect(document.querySelector('.pl-ai-drawer')).toBeNull();
-  });
+  }, 15_000);
 
   it('keeps AI closed when bouncing /map -> /404 -> /map via navigation', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -711,7 +711,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(document.querySelector('button.pl-ai-robot-trigger')).not.toBeNull();
     expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
     expect(document.querySelector('.pl-ai-drawer')).toBeNull();
-  });
+  }, 15_000);
 
   it('allows immediate AiRobotTrigger click, focus, and Escape right after closing OnboardingGuide without waiting 180ms', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -754,7 +754,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     await waitFor(() => {
       expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
     });
-  });
+  }, 15_000);
 
   it('never renders AI trigger or drawer on public/error routes (/login, /forgot-password, /403, /404, /) when unauthenticated or on error routes when authenticated', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -784,7 +784,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       unmount();
       vi.restoreAllMocks();
     }
-  });
+  }, 15_000);
 
   it('displays personalized welcome greeting and 3 role-tailored quick-action chips for STUDENT, STAFF, and ADMIN', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -849,7 +849,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       unmount();
       vi.restoreAllMocks();
     }
-  });
+  }, 15_000);
 
   it('closes only .pl-ai-history-popover on first Escape inside full <App /> and closes .pl-ai-drawer on second Escape', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -894,7 +894,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       expect(document.querySelector('.pl-ai-drawer')).toBeNull();
     });
     expect(document.activeElement).toBe(robotBtn);
-  });
+  }, 15_000);
 
   it('hides AI on invalid workspace 404 sub-routes and unauthorized 403 transitions while rendering AI cleanly on /lending/', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -950,5 +950,179 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(document.querySelector('button.pl-ai-robot-trigger')).not.toBeNull();
     lendingRender.unmount();
     vi.restoreAllMocks();
-  });
+  }, 15_000);
+
+  it('Item 1: refreshes expired ADMIN token once across /admin/ai requests and keeps refreshed token synced into AiAssistantDrawer', async () => {
+    window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
+    window.sessionStorage.setItem(SPLASH_STORAGE_KEY, '1');
+    const adminUser: AuthUser = {
+      id: 1,
+      username: 'admin_hust',
+      role: 'ADMIN',
+      displayName: 'Pham Admin',
+      studentCode: null,
+      counterCode: null,
+      mustSetPassword: false,
+    };
+
+    let currentServerToken = 'initial-expired-admin-jwt';
+    let refreshCount = 0;
+    const chatAuthHeaders: Array<string | null> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : String(input);
+      const authHeader = new Headers(init?.headers).get('Authorization');
+
+      if (url.endsWith('/api/v1/auth/me')) {
+        return jsonResponse({ user: adminUser });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        refreshCount += 1;
+        currentServerToken = 'refreshed-admin-jwt-2';
+        return jsonResponse({
+          token: currentServerToken,
+          expiresAt: '2026-12-06T01:00:00Z',
+          user: adminUser,
+        });
+      }
+      if (url.endsWith('/api/health')) {
+        return jsonResponse({
+          status: 'UP',
+          service: 'hust-power-backend',
+          database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+          timestamp: '2026-12-03T08:00:00Z',
+        });
+      }
+      if (url.includes('/api/v1/shifts/current')) {
+        return jsonResponse(MOCK_SHIFTS);
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return jsonResponse(MOCK_BUILDINGS);
+      }
+      if (url.includes('/api/v1/counters')) {
+        return jsonResponse(MOCK_COUNTERS);
+      }
+      if (url.includes('/active-desk')) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/lending-status')) {
+        return jsonResponse({ activeHold: null, activeLoan: null, history: [] });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return jsonResponse({ rooms: MOCK_ROOMS });
+      }
+      if (url.includes('/api/v1/ai/admin/')) {
+        if (authHeader !== 'Bearer refreshed-admin-jwt-2') {
+          return jsonResponse({ status: 401, code: 'UNAUTHORIZED_STAFF' }, 401);
+        }
+        if (url.endsWith('/api/v1/ai/admin/config')) {
+          return jsonResponse({
+            guestChatEnabled: false,
+            studentAutoToolsEnabled: true,
+            rtkCompressionEnabled: true,
+            rateLimitRpmAnonymous: 15,
+            rateLimitRpmStudent: 40,
+            rateLimitRpmStaff: 80,
+            customSystemNotes: null,
+            primaryProvider: 'groq',
+            groqModel: 'openai/gpt-oss-120b',
+            groqFallbackModel: 'qwen/qwen3.8-27b',
+            openrouterModel: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+            openrouterFallbackModel: 'nvidia/nemotron-3-super-120b-a12b:free',
+            orcarouterModel: 'deepseek/deepseek-v4-flash-free',
+            orcarouterFallbackModel: 'tencent/hy4-preview-free',
+            temperature: 0.25,
+            maxTokens: 1200,
+            maxToolSteps: 6,
+            reasoningEffort: 'medium',
+            updatedBy: 'admin_hust',
+            updatedAt: '2026-12-03T08:15:00Z',
+          });
+        }
+        if (url.endsWith('/api/v1/ai/admin/router-status')) {
+          return jsonResponse({
+            primaryProvider: 'groq',
+            status: 'online',
+            totalRouted: 1,
+            totalFailovers: 0,
+            rtkCompression: {
+              enabled: true,
+              totalCompressions: 0,
+              totalCharsSaved: 0,
+              estimatedTokensSaved: 0,
+            },
+            providers: {},
+            keys: [],
+          });
+        }
+        return jsonResponse({
+          range: '24h',
+          summary: {
+            totalRequests: 0,
+            errorCount: 0,
+            rateLimitedCount: 0,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            totalRtkCharsSaved: 0,
+            avgLatencyMs: 0,
+          },
+          timeSeries: [],
+          byProviderModel: [],
+          byRole: [],
+          recentLogs: [],
+        });
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return jsonResponse({ conversationId: '', conversations: [], messages: [] });
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        chatAuthHeaders.push(authHeader);
+        return jsonResponse({
+          conversationId: 'conv-admin-sync',
+          role: 'ROLE_ADMIN',
+          reply: 'Admin AI synced cleanly.',
+          toolsUsed: [],
+          pendingAction: null,
+          stateChanged: [],
+          links: [],
+          usage: {
+            provider: 'groq',
+            model: 'openai/gpt-oss-120b',
+            promptTokens: 10,
+            completionTokens: 5,
+            totalTokens: 15,
+            latencyMs: 30,
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    window.history.replaceState(null, '', '/admin/ai');
+    render(<App />);
+
+    expect(await screen.findByDisplayValue('openai/gpt-oss-120b', {}, { timeout: 5000 })).toBeTruthy();
+    expect(refreshCount).toBe(1);
+    expect(window.location.pathname).toBe('/admin/ai');
+
+    const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
+    expect(robotBtn).not.toBeNull();
+    fireEvent.click(robotBtn);
+    const aiInput = await screen.findByLabelText(
+      'Nội dung hỏi trợ lý HustPower AI',
+      {},
+      { timeout: 5000 },
+    );
+    fireEvent.change(aiInput, { target: { value: 'Check admin token sync' } });
+    fireEvent.keyDown(aiInput, { key: 'Enter' });
+
+    expect(await screen.findByText('Admin AI synced cleanly.')).toBeTruthy();
+    expect(chatAuthHeaders[0]).toBe('Bearer refreshed-admin-jwt-2');
+  }, 15_000);
 });

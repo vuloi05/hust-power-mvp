@@ -17,6 +17,7 @@ import type { CameraControlSignal } from './SpatialCanvas3D';
 import { SpatialFallback2D3D } from './SpatialFallback2D3D';
 import type {
   RoomLandmarkLabels,
+  SpatialLevel,
   SpatialRendererReason,
   SpatialStageProps,
   SpatialViewMode,
@@ -92,6 +93,8 @@ export const SpatialStage = memo(function SpatialStage({
   const motionReduced = useReducedMotion() ?? false;
   const [mediaReduced, setMediaReduced] = useState<boolean>(() => readMediaReducedMotion());
   const stageRef = useRef<HTMLElement | null>(null);
+  const stageOwnedFocusRef = useRef(false);
+  const prevLevelRef = useRef<SpatialLevel>(level);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -108,6 +111,66 @@ export const SpatialStage = memo(function SpatialStage({
   }, []);
 
   const reducedMotion = motionReduced || mediaReduced;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return undefined;
+    }
+    const stageEl = stageRef.current;
+    const activeEl = document.activeElement;
+    if (stageEl && activeEl instanceof Node && stageEl.contains(activeEl)) {
+      stageOwnedFocusRef.current = true;
+    }
+    const handleFocusIn = (event: FocusEvent): void => {
+      const currentStage = stageRef.current;
+      const target = event.target;
+      if (!currentStage || !(target instanceof Node)) {
+        return;
+      }
+      if (currentStage.contains(target)) {
+        stageOwnedFocusRef.current = true;
+      } else if (
+        target !== document &&
+        target !== document.body &&
+        target !== document.documentElement
+      ) {
+        stageOwnedFocusRef.current = false;
+      }
+    };
+    document.addEventListener('focusin', handleFocusIn, true);
+    return () => {
+      document.removeEventListener('focusin', handleFocusIn, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevLevel = prevLevelRef.current;
+    prevLevelRef.current = level;
+    if (prevLevel === level || isInspectorOpen || typeof document === 'undefined') {
+      return;
+    }
+    const stageEl = stageRef.current;
+    if (!stageEl || !stageOwnedFocusRef.current) {
+      return;
+    }
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof Node &&
+      activeEl !== document.body &&
+      activeEl !== document.documentElement &&
+      stageEl.contains(activeEl)
+    ) {
+      return;
+    }
+    const crumbButtons = stageEl.querySelectorAll<HTMLButtonElement>('.pl-spatial-crumb-btn');
+    const preferredCrumb =
+      crumbButtons.length > 0 ? crumbButtons[crumbButtons.length - 1] : null;
+    if (preferredCrumb) {
+      preferredCrumb.focus({ preventScroll: true });
+    } else {
+      stageEl.focus({ preventScroll: true });
+    }
+  }, [isInspectorOpen, level]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || level === 'campus' || isInspectorOpen) {
@@ -294,6 +357,7 @@ export const SpatialStage = memo(function SpatialStage({
   return (
     <section
       ref={stageRef}
+      tabIndex={-1}
       className={`pl-spatial-stage ${className ?? ''}`.trim()}
       aria-label={t.spatial.levels[level]}
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
@@ -678,7 +742,9 @@ export const SpatialStage = memo(function SpatialStage({
         )}
       </AnimatePresence>
 
-      <p className="pl-spatial-footer-hint">{extraCopy.controls.keyboardHint}</p>
+      <p className="pl-spatial-footer-hint">
+        {extraCopy.controls.keyboardHint} · {extraCopy.controls.zoomModifierHint}
+      </p>
     </section>
   );
 });

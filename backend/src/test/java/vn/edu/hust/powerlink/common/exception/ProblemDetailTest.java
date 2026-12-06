@@ -94,7 +94,7 @@ class ProblemDetailTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.code").value("OUT_OF_STOCK"))
                 .andExpect(jsonPath("$.detail").value("Quầy hiện không còn đủ pin hoặc dây nối dài khả dụng."))
-                .andExpect(jsonPath("$.type").value("https://powerlink.hust.edu.vn/problems/out-of-stock"))
+                .andExpect(jsonPath("$.type").value("https://hustpower.id.vn/problems/out-of-stock"))
                 .andExpect(jsonPath("$.suggestedAlternatives[0].counterCode").value("TQB-T3"))
                 .andExpect(jsonPath("$.suggestedAlternatives[0].availableBatteries").value(7));
 
@@ -192,6 +192,9 @@ class ProblemDetailTest {
                 "MAIL_DELIVERY_FAILED",
                 "DUPLICATE_USER",
                 "FORBIDDEN_STUDENT_SCOPE",
+                "FORBIDDEN_WALK_IN_DISABLED",
+                "CONFLICT_WRONG_COUNTER",
+                "FORBIDDEN_COUNTER_SCOPE",
                 "RESOURCE_NOT_FOUND",
                 "OUT_OF_STOCK",
                 "NO_FREE_PORTS",

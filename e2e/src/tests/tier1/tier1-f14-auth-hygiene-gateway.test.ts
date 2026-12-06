@@ -56,11 +56,16 @@ await describe("Tier 1 Feature #14 — Unified Auth Hygiene & Microservice Gatew
     assertValidJwt(adminLogin.json?.token ?? "", "access", "ROLE_ADMIN");
   });
 
-  await it("exposes GET /api/v1/ai/health via gateway with UP status, OWASP headers, and zero emoji", async () => {
+  await it("exposes GET /api/v1/ai/health via gateway with UP status, minimal schema, OWASP headers, and zero emoji", async () => {
     const res = await client.getAiHealth("base");
     assert.equal(res.status, 200, `Expected 200 on /api/v1/ai/health, got ${res.status}`);
     assert.equal(res.json?.status, "UP");
     assert.equal(res.json?.service, "ai-service");
+    const body = res.json as unknown as Record<string, unknown>;
+    assert.equal("providers" in body, false, "A6: ai/health must not expose providers");
+    assert.equal("model" in body, false, "A6: ai/health must not expose model names");
+    assert.equal("configuredKeys" in body, false, "A6: ai/health must not expose key counts");
+    assert.equal("totalKeys" in body, false, "A6: ai/health must not expose totalKeys");
     assertSecurityHeaders(res.headers, "GET /api/v1/ai/health (base)");
     assertNoEmoji(res.rawText, "GET /api/v1/ai/health");
   });

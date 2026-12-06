@@ -22,7 +22,7 @@
 
 ```json
 {
-  "type": "https://powerlink.hust.edu.vn/problems/validation-error",
+  "type": "https://hustpower.id.vn/problems/validation-error",
   "title": "Request validation failed",
   "status": 400,
   "detail": "One or more request fields or headers failed validation.",
@@ -39,7 +39,7 @@
 
 ```json
 {
-  "type": "https://powerlink.hust.edu.vn/problems/out-of-stock",
+  "type": "https://hustpower.id.vn/problems/out-of-stock",
   "title": "Counter out of 100W power banks",
   "status": 409,
   "detail": "Counter TQB-T4 currently has 0 available 100W power banks.",
@@ -63,9 +63,9 @@
 
 - **`400 Bad Request`**: `VALIDATION_ERROR` (with `violations` array for `@Valid` DTO, parameter, and `X-Student-Code` header constraint failures), `INVALID_RESET_CODE` (invalid, expired, or 5-attempt-exhausted password reset code).
 - **`401 Unauthorized`**: `INVALID_CREDENTIALS` (bad username/password or disabled account), `UNAUTHORIZED_STAFF` (missing/expired/revoked session cookie or Bearer token).
-- **`403 Forbidden`**: `FORBIDDEN_STUDENT_SCOPE` (IDOR student scope mismatch or insufficient role: e.g., `STUDENT` hitting `/api/v1/staff/**` or `/api/v1/admin/**`, `STAFF` hitting `/api/v1/admin/**`).
+- **`403 Forbidden`**: `FORBIDDEN_STUDENT_SCOPE` (IDOR student scope mismatch or insufficient role: e.g., `STUDENT` hitting `/api/v1/staff/**` or `/api/v1/admin/**`, `STAFF` hitting `/api/v1/admin/**`), `FORBIDDEN_COUNTER_SCOPE` (`ROLE_STAFF` attempting to access or mutate a counter other than `assignedCounterId`), `FORBIDDEN_WALK_IN_DISABLED` (unregistered student walk-in checkout rejected when `allowWalkInUnregisteredCheckout` is `false`).
 - **`404 Not Found`**: `RESOURCE_NOT_FOUND` (unknown desk, room, hold, loan, user, report, or counter ID).
-- **`409 Conflict`**: `OUT_OF_STOCK`, `NO_FREE_PORTS`, `ACTIVE_LIMIT_REACHED`, `HOLD_EXPIRED`, `DUPLICATE_USER`, `INVALID_STATE_TRANSITION` (including last-admin or self-disable protection).
+- **`409 Conflict`**: `OUT_OF_STOCK`, `NO_FREE_PORTS`, `ACTIVE_LIMIT_REACHED`, `HOLD_EXPIRED`, `CONFLICT_WRONG_COUNTER` (converting a `power_holds` reservation created at a different counter), `DUPLICATE_USER`, `INVALID_STATE_TRANSITION` (including last-admin or self-disable protection).
 - **`429 Too Many Requests`**: `RATE_LIMIT_EXCEEDED` (includes `Retry-After` and `X-RateLimit-Remaining`).
 - **`503 Service Unavailable`**: Database or readiness probe failure (`GET /api/health`, `GET /actuator/health`), or `MAIL_DELIVERY_FAILED` when outbound SMTP dispatch fails on `/api/v1/auth/forgot-password`.
 
@@ -131,7 +131,7 @@ All session-issuing Auth responses return `AuthResponse` (`{ token, expiresAt, u
   - Request: `{ "newPassword": "<8..100>" }`. Sets BCrypt password, flips `mustSetPassword` to `false`, upgrades `GOOGLE -> LOCAL_AND_GOOGLE`, increments `token_version`, revokes prior refresh tokens, and returns `200 AuthResponse` with rotated cookies.
 - **`POST /api/v1/auth/forgot-password`** (Public, `Cache-Control: no-store`, `BucketGroup.PASSWORD_RESET` `15`/60s per IP):
   - Request: `{ "identifier": "<username | studentCode | email>" }` (`@NotBlank @Size(max = 254)`, NUL-byte rejected).
-  - Returns uniform anti-enumeration `200 OK`: `{ "accepted": true, "expiresInMinutes": 15, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewCode": "<8-char code or null>", "message": "..." }`. `sandboxPreviewCode` is strictly `null` in `prod` and `smtp`/`disabled` modes or for non-existent/disabled accounts. Errors: `400 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `503 MAIL_DELIVERY_FAILED` (revokes issued token on SMTP failure).
+  - Returns uniform anti-enumeration `200 OK`: `{ "accepted": true, "expiresInMinutes": 15, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewCode": "<8-char code or null>", "message": "..." }`. `sandboxPreviewCode` is strictly `null` in `prod` and `smtp`/`disabled` modes, for `ROLE_STAFF`/`ROLE_ADMIN`, or for non-existent/disabled accounts. Errors: `400 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `503 MAIL_DELIVERY_FAILED` (revokes issued token on SMTP failure).
 - **`POST /api/v1/auth/reset-password`** (Public, `Cache-Control: no-store`, `BucketGroup.PASSWORD_RESET` `15`/60s per IP):
   - Request: `{ "identifier": "<max 254>", "code": "<6..128>", "newPassword": "<8..100, untrimmed>" }`.
   - Compares SHA-256 hash in constant time inside `REQUIRES_NEW` (`5`-attempt lockout -> `400 INVALID_RESET_CODE`). On success: updates `BCrypt`, clears `mustSetPassword`, upgrades `GOOGLE -> LOCAL_AND_GOOGLE`, increments `token_version`, revokes all `user_refresh_tokens` and cached access tokens, and returns `200 OK` `{ "reset": true, "message": "..." }`.
@@ -141,9 +141,8 @@ All session-issuing Auth responses return `AuthResponse` (`{ token, expiresAt, u
   - Revokes the refresh family, increments `app_users.token_version`, revokes access `jti` in Caffeine, clears `HUST_POWER_SESSION` & `HUST_POWER_REFRESH` (`Max-Age=0`), and returns `204 No Content` (`Cache-Control: no-store`).
 - **`GET /api/v1/auth/me`**:
   - Validates the JWT cookie or `Authorization: Bearer <jwt>` against live DB `app_users` (`enabled`, `role`, and `token_version`), returning `200 OK` `{ "user": AuthUserView }` (`Cache-Control: no-store`) or `401`.
-- **Legacy Compatibility Endpoints**:
-  - `POST /api/v1/auth/student-session` (`{ "studentCode": "20225678" }` -> `200 { token, studentCode, expiresAt }`, rejecting staff/disabled accounts with `403`).
-  - `POST /api/v1/auth/staff-login` (`{ "username": "staff_d9", "password": "<env-or-demo-password>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`).
+- **Legacy Compatibility Endpoint**:
+  - `POST /api/v1/auth/staff-login` (`{ "username": "staff_d9", "password": "<env-or-demo-password>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`). (Passwordless `POST /api/v1/auth/student-session` has been removed.)
 
 ### 2.3 Auth, JWT Rotation, Google OAuth2 & Forgot-Password Sequence
 
@@ -180,7 +179,7 @@ sequenceDiagram
 
 ### `GET /api/v1/shifts/current`
 
-Resolves the current HUST shift from the injected `Clock` (`Asia/Ho_Chi_Minh`) and returns all 5 selectable academic shifts (`CA_1`, `CA_2`, `CA_3`, `CA_4`, `SELF_STUDY`).
+Resolves the current HUST shift from the injected `Clock` (`Asia/Ho_Chi_Minh`) and returns all 5 selectable academic shifts (`CA_1`, `CA_2`, `CA_3`, `CA_4`, `SELF_STUDY`), together with `checkInOpen` (`boolean`) and `activeCheckInShiftCode` (`string | null`, honoring active check-in windows plus `earlyCheckInGraceMinutes`). Responses emit `Cache-Control: no-store`.
 
 - **During an Active Shift (e.g., `08:00` ICT)**:
 
@@ -203,12 +202,14 @@ Resolves the current HUST shift from the injected `Clock` (`Asia/Ho_Chi_Minh`) a
       { "id": 3, "code": "CA_3", "nameVi": "Ca 3 (Tiết 7–9)", "nameEn": "Shift 3 (Periods 7–9)", "nameJa": "3限シフト（7〜9時限）", "startTime": "12:30", "endTime": "15:00", "active": false },
       { "id": 4, "code": "CA_4", "nameVi": "Ca 4 (Tiết 10–12)", "nameEn": "Shift 4 (Periods 10–12)", "nameJa": "4限シフト（10〜12時限）", "startTime": "15:05", "endTime": "17:35", "active": false },
       { "id": 5, "code": "SELF_STUDY", "nameVi": "Giờ tự học", "nameEn": "Self-Study Window", "nameJa": "自習時間帯", "startTime": "17:45", "endTime": "21:30", "active": false }
-    ]
+    ],
+    "checkInOpen": true,
+    "activeCheckInShiftCode": "CA_1"
   }
   ```
 
 - **During `BETWEEN_SHIFTS` (e.g., `09:17` break or `22:00` overnight)**:
-  `currentShift.id` returns a synthetic stable ID (`0`), `startTime`/`endTime` reflect the active transition window, `active` is `false`, `nextShiftCode` identifies the upcoming shift, and `allShifts` preserves the 5 selectable shifts:
+  `currentShift.id` returns a synthetic stable ID (`0`), `startTime`/`endTime` reflect the active transition window, `active` is `false`, `nextShiftCode` identifies the upcoming shift, `checkInOpen` is `false` outside grace windows (or `true` with `activeCheckInShiftCode = nextShiftCode` during the pre-shift grace window), and `allShifts` preserves the 5 selectable shifts:
 
   ```json
   {
@@ -223,7 +224,9 @@ Resolves the current HUST shift from the injected `Clock` (`Asia/Ho_Chi_Minh`) a
       "active": false,
       "nextShiftCode": "CA_1"
     },
-    "allShifts": [ "...5 selectable shifts (CA_1, CA_2, CA_3, CA_4, SELF_STUDY)..." ]
+    "allShifts": [ "...5 selectable shifts (CA_1, CA_2, CA_3, CA_4, SELF_STUDY)..." ],
+    "checkInOpen": false,
+    "activeCheckInShiftCode": null
   }
   ```
 
@@ -309,14 +312,17 @@ All `/api/v1/student/**` lending routes and legacy aliases require `ROLE_STUDENT
 
 ### 5.3 Counter Staff Terminal (`STAFF` or `ADMIN`)
 
-All `/api/v1/staff/**` endpoints require `ROLE_STAFF` or `ROLE_ADMIN` (`401` if unauthenticated, `403` for `ROLE_STUDENT`), return `400` (`VALIDATION_ERROR`) on `@Valid` DTO failures, and `429` (`RATE_LIMIT_EXCEEDED`) when rate-limited:
+All `/api/v1/staff/**` endpoints require `ROLE_STAFF` (strictly scoped to `assignedCounterId` -> `403 FORBIDDEN_COUNTER_SCOPE` on mismatch, except narrow cross-counter active-loan lookup and return/swap) or `ROLE_ADMIN` (`401` if unauthenticated, `403` for `ROLE_STUDENT`), return `400` (`VALIDATION_ERROR`) on `@Valid` DTO failures, and `429` (`RATE_LIMIT_EXCEEDED`) when rate-limited:
 
-- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (filters active/overdue/returned loans; accepts comma-separated `status` values such as `ACTIVE,OVERDUE` and optional `counterId` so staff can look up a student's active loan across all counters for cross-counter return or swap).
+- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (filters active/overdue/returned loans; `ROLE_STAFF` is scoped to their assigned counter).
+- **`GET /api/v1/staff/loans/lookup?studentCode=&loanQr=`** (`Cache-Control: no-store`) -> `200 StaffLoanLookupView[]` (`loanId`, `studentCode`, `counterId`, `counterCode`, `batterySerial`, `status`, `checkedOutAt`, `dueAt`, `hasExtensionCord`; excludes `conditionNote` and `RETURNED` history). Narrow cross-counter lookup of `ACTIVE` / `OVERDUE` loans requiring **exactly one** of exact `studentCode` or `loanQr` (`powerlink://hold/<PL-...>/<studentCode>`, legacy `powerlink:hold:...`, or `PL-...` pickup code; supplying neither or both returns `400 VALIDATION_ERROR`) so receiving counter staff can complete cross-counter returns/swaps.
+- **`GET /api/v1/staff/holds?counterId=&studentCode=&status=HELD`** -> `200 StaffHoldView[]` (counter-scoped pending 5-minute holds queue; `ROLE_STAFF` is scoped to their assigned counter).
+- **`GET /api/v1/staff/counters/{counterId}/units`** & **`PATCH /api/v1/staff/counters/{counterId}/units/{unitId}`** (`{ status: "AVAILABLE" | "CHARGING" | "DAMAGED" | "MAINTENANCE", chargePercent?: 0..100 }`) -> inspects and transitions counter battery units while keeping `lending_counters.available_batteries` synced strictly with `AVAILABLE` units.
 - **`POST /api/v1/staff/loans/checkout`** (`{ studentCodeOrQr, counterId, holdId?, needExtensionCord? }`)
-  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (unknown `PL-xxxx` pickup code, never converted into a walk-in loan) | `409 Conflict` (`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` accepts canonical `powerlink://hold/<pickupCode>/<studentCode>`, legacy `POWERLINK:HOLD:<holdId>:<pickupCode>`, `PL-xxxx` pickup codes, and valid 8-digit HUST MSSV / student codes (supporting walk-in checkout even for unseeded MSSV values such as `20235776` because `power_loans.student_code` has no foreign key to `app_users`).
-- **`POST /api/v1/staff/loans/{loanId}/return`** (`{ counterId, conditionNote? }`) -> `200 LoanResponse` (`status: "RETURNED"`, stock restored atomically).
-- **`POST /api/v1/staff/loans/{loanId}/swap`** (`{ counterId }`) -> `200 LoanResponse` (atomically swaps depleted battery unit for a freshly charged 100W unit via `ORDER BY id ASC`).
-- **`POST /api/v1/staff/counters/{counterId}/restock`** (`{ addedBatteries?, addedExtensionCords? }`) -> `200 CounterSummary`.
+  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (unknown `PL-xxxx` pickup code, never converted into a walk-in loan) | `403 FORBIDDEN_COUNTER_SCOPE` (counter scope mismatch) | `403 FORBIDDEN_WALK_IN_DISABLED` (unregistered walk-in when `allowWalkInUnregisteredCheckout=false`) | `409 Conflict` (`CONFLICT_WRONG_COUNTER` / `OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` accepts canonical `powerlink://hold/<pickupCode>/<studentCode>`, legacy `POWERLINK:HOLD:<holdId>:<pickupCode>`, `PL-xxxx` pickup codes, and valid 8-digit HUST MSSV / student codes.
+- **`POST /api/v1/staff/loans/{loanId}/return`** (`{ counterId, conditionNote?, returnedUnitStatus?, returnedChargePercent? }`) -> `200 LoanResponse` (`status: "RETURNED"`). `returnedUnitStatus` defaults to `CHARGING` (`returnedChargePercent=20`, supports `CHARGING` | `DAMAGED` | `AVAILABLE`); only `AVAILABLE` increments lendable counter stock.
+- **`POST /api/v1/staff/loans/{loanId}/swap`** (`{ counterId, returnedUnitStatus?, returnedChargePercent? }`) -> `200 LoanResponse` (atomically swaps depleted battery unit for a freshly charged 100W unit via `ORDER BY id ASC`, marking returned unit `CHARGING` by default).
+- **`POST /api/v1/staff/counters/{counterId}/restock`** (`{ addedBatteries?, addedExtensionCords? }`) -> `200 CounterSummary` (bounded by `HUST_POWER_MAX_RESTOCK_DELTA`, default `50`).
 
 ### 5.4 100W Power Bank Lending State Machine (`power_holds` & `power_loans`)
 
@@ -348,12 +354,13 @@ All 8 `/api/v1/admin/**` endpoints strictly require `ROLE_ADMIN` (`401` unauthen
 - **`PATCH /api/v1/admin/users/{id}`** (`{ password?, role?, displayName?, studentCode?, counterId?, counterCode?, enabled? }`) -> `200 AdminUserView` | `409 INVALID_STATE_TRANSITION` (blocks self-disable, self-demotion, and disabling/demoting the last active admin).
 - **`GET /api/v1/admin/reports?status=OPEN|RESOLVED|DISMISSED`** -> `200 { reports: AdminReportView[] }`.
 - **`PATCH /api/v1/admin/reports/{id}`** (`{ status: "RESOLVED"|"DISMISSED", deskStatusAction?: "KEEP"|"SET_AVAILABLE"|"SET_MAINTENANCE", resolutionNote? }`) -> `200 AdminReportView`; enforces lock order `desks -> desk_sessions -> outlet_ports -> desk_reports`, preserves `NO_OUTLET` invariants, and evicts topology caches when desk status changes.
+- **`GET /api/v1/admin/lending-settings`** & **`PATCH /api/v1/admin/lending-settings`** (`{ allowWalkInUnregisteredCheckout }`) -> reads/updates singleton `lending_settings` (`id=1`) and exposes effective `maxRestockDelta`.
 
 ### 6.1 AI Microservice Endpoints (`/api/v1/ai/*`, `ai-service` Port `8000` / Host `8000`)
 
 Routed via Nginx (`proxy_buffering off` for SSE) before `/api/*`:
 
-- **`GET /api/v1/ai/health`** (Public) -> `200 { status, service: "ai-service", db, backend, providers, timestamp }`.
+- **`GET /api/v1/ai/health`** (Public) -> `200 { status, service: "ai-service", timestamp }` (status-only; zero provider names, models, or key counts exposed publicly).
 - **`POST /api/v1/ai/chat`** (Authenticated JWT/cookie required -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; `401 UNAUTHORIZED_STAFF` when unauthenticated or invalid JWT; `[TARGET]` emits `Cache-Control: no-store` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Returns JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) or SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`). Automated tests and `/browser` audits MUST use mocks/fakes (`npm run test:mock`, `pytest` fakes) and MUST NOT spam live LLM upstreams.
 - **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Authenticated users only (`401 UNAUTHORIZED_STAFF` unauthenticated, `403` IDOR, `409` replay/expired; `[TARGET]` emits `Cache-Control: no-store`). Executes confirmed mutations via `backend` using Zero-Trust token forwarding.
 - **`GET/PUT /api/v1/ai/admin/config`**, **`GET /api/v1/ai/admin/router-status`**, **`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> `ROLE_ADMIN` only (`403` otherwise).
@@ -366,7 +373,7 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql` (odd versions `V1, V3, V5...`, DDL only): consolidates all `20` tables, foreign keys, `CHECK` constraints, `27` explicit partial/unique/covering `INCLUDE` indexes, and `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` adds partial unique index `ux_power_loans_active_battery` (`28` indexes total) plus `5` time-order `CHECK` constraints (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql` (even versions `V2, V4, V6...`, DML only): consolidates initial seed data (`14` buildings, `5` `class_shifts`, `17` `rooms`, `287` `desks` with `CENTER_NO_OUTLET` `extension_cord_recommended = TRUE`, `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` with `TQB-T4 = 0/10`, `46` `battery_units` using `-07` `CHARGING` units to keep counter `AVAILABLE` counts intact, `1` `staff_users` + `13` `app_users` with `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, `rtk_stats(id=1)`).
-- Post-consolidation immutability: future DDL updates advance sequentially to `schema/V5__performance_indexes.sql` (`[TARGET]` Round 11 covering/partial indexes `idx_outlet_ports_desk_cover`, `idx_power_loans_active_counter_checkout`, `idx_power_holds_active_qr_lower`), and future data/seed updates advance to `seed/V4__*.sql`.
+- Post-consolidation immutability: DDL updates progress via odd versions (`schema/V5__performance_indexes.sql`, `schema/V7__r13_hardening.sql` adding `lending_settings`, `desks.crowd_override_*`, `desk_reports` partial deduplication unique index, and `DAMAGED` battery unit status, and `schema/V9__r14_hardening.sql` adding `bootstrap_disabled` on `app_users`/`staff_users` and `desk_reports.expires_at` + `idx_desk_reports_open_expires`), seed updates via even versions (`seed/V6__update_seed_staff_admin_emails.sql` updating seeded staff/admin domains to `*@hustpower.id.vn`, and `seed/V10__r14_bootstrap_and_report_hygiene.sql` flagging bootstrap-disabled accounts, backfilling `expires_at`, expiring stale `OPEN` reports, and repairing phantom `RESOLVED` crowd-triage desks), and production-only demo operational cleanup via `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (enabled exclusively in `application-prod.yml`).
 
 ### 7.1 Core Tables, Unified Users, Tokens, AI Tables & Spatial Columns (`schema/V1`)
 
@@ -380,7 +387,7 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
 | `desk_sessions` | `id`, `desk_id` (FK), `student_code`, `shift_id` (FK), `port_count`, `status` (`ACTIVE` \| `LEFT` \| `AUTO_RESET`), `checked_in_at`, `auto_reset_at`, `ended_at`. |
 | `desk_reports` | `id`, `desk_id` (FK), `student_code`, `reported_status`, `note`, `created_at`, plus triage columns: `status` (`OPEN` \| `RESOLVED` \| `DISMISSED`), `resolved_at`, `resolved_by`, `resolution_note`. |
 | `lending_counters` | `id`, `code` (UNIQUE), `building_id` (FK), `floor_number`, `location_note_vi/en/ja`, `available_batteries`, `total_batteries`, `available_extension_cords`, `total_extension_cords`, `wattage`, `ports_spec`, `cables_included`, `round_pin_adapter_available`, `gaming_180w_advisory`, `CHECK (available_batteries >= 0 AND available_batteries <= total_batteries)`, `CHECK (available_extension_cords >= 0 AND available_extension_cords <= total_extension_cords)`. |
-| `battery_units` | `id`, `counter_id` (FK), `serial_code` (UNIQUE), `charge_percent`, `status` (`AVAILABLE` \| `LOANED` \| `CHARGING` \| `MAINTENANCE`). |
+| `battery_units` | `id`, `counter_id` (FK), `serial_code` (UNIQUE), `charge_percent`, `status` (`AVAILABLE` \| `LOANED` \| `CHARGING` \| `MAINTENANCE` \| `DAMAGED`). |
 | `power_holds` | `id`, `counter_id` (FK), `student_code`, `pickup_code` (UNIQUE), `qr_payload`, `need_extension_cord`, `laptop_battery_percent`, `status` (`HELD` \| `CONVERTED` \| `CANCELLED` \| `EXPIRED`), `held_at`, `expires_at`. |
 | `power_loans` | `id`, `counter_id` (FK), `battery_unit_id` (FK), `hold_id` (nullable FK), `student_code`, `has_extension_cord`, `status` (`ACTIVE` \| `RETURNED` \| `OVERDUE`), `checked_out_at`, `due_at`, `returned_at`, `extension_count`, `max_extensions`, `condition_note`. |
 | `app_users` | `id`, `username` (UNIQUE), `password_hash` (nullable BCrypt for Google accounts or `!BOOTSTRAP_PENDING!`), `role` (`ROLE_STUDENT` \| `ROLE_STAFF` \| `ROLE_ADMIN`), `display_name`, `student_code` (UNIQUE), `email` (`ux_app_users_email_lower`), `auth_provider` (`LOCAL` \| `GOOGLE` \| `LOCAL_AND_GOOGLE`), `google_sub` (`ux_app_users_google_sub`), `must_set_password`, `token_version` (`>= 1`), `avatar_url`, `assigned_counter_id` (FK), `enabled`, `created_at`, `updated_at`, `chk_app_users_role_fields`. (`staff_users` preserved for legacy compatibility.) |

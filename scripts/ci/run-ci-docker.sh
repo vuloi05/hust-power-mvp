@@ -84,12 +84,15 @@ if [[ -n "${STAGED_FORBIDDEN}" ]]; then
   exit 1
 fi
 
-SECRET_MATCHES="$(git grep -I -nE '(BEGIN (RSA|EC|OPENSSH|PGP|PRIVATE) KEY|sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' || true)"
+SECRET_REGEX='(^|[^A-Za-z0-9_])(BEGIN (RSA|EC|OPENSSH|PGP|PRIVATE) KEY|sk-(orca|or-v1|proj|ant|svcacct|live|test)-[-A-Za-z0-9_]{16,}|sk-[A-Za-z0-9]{20,}|GOCSPX-[-A-Za-z0-9_]{20,}|gsk_[-A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,})'
+SECRET_MATCHES="$(git grep -I -nE "${SECRET_REGEX}" || true)"
 if [[ -n "${SECRET_MATCHES}" ]]; then
   echo "ERROR: High-confidence secret pattern detected in tracked files:" >&2
   echo "${SECRET_MATCHES}" >&2
   exit 1
 fi
+bash scripts/ci/test-secret-scan.sh
+bash scripts/ci/test-backup-restore.sh
 echo "Hygiene & secret scan OK."
 
 echo "==> [2/8] Running packages & frontend gate (ci-node)..."

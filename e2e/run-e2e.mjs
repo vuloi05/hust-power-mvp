@@ -320,15 +320,28 @@ async function main() {
       ["A2", "20239993"],
       ["B2", "20239994"],
     ];
+    const sharedPass = cfg.studentPassword || process.env["HUST_POWER_STUDENT_PASSWORD"] || "Hust@2026";
     for (const [slot, code] of sharedSlots) {
-      const stuRes = await bootstrapClient.createStudentSession(code);
-      if (stuRes.status === 200 && stuRes.json?.token) {
-        process.env[`E2E_SHARED_STU_${slot}_TOKEN`] = stuRes.json.token;
-        process.env[`E2E_SHARED_STU_${slot}_CODE`] = code;
-        if (slot === "RO") {
-          process.env["E2E_SHARED_RO_STUDENT_TOKEN"] = stuRes.json.token;
+      let stuRes = await bootstrapClient.register({
+        username: code,
+        studentCode: code,
+        displayName: `E2E Shared ${slot}`,
+        email: `${code}@sis.hust.edu.vn`,
+        password: sharedPass,
+      });
+      if (stuRes.status !== 200 && stuRes.status !== 201) {
+        stuRes = await bootstrapClient.login({ username: code, password: sharedPass });
+      }
+      if (stuRes.status === 200 || stuRes.status === 201) {
+        const tok = stuRes.json?.token;
+        if (tok) {
+          process.env[`E2E_SHARED_STU_${slot}_TOKEN`] = tok;
+          process.env[`E2E_SHARED_STU_${slot}_CODE`] = code;
+          if (slot === "RO") {
+            process.env["E2E_SHARED_RO_STUDENT_TOKEN"] = tok;
+          }
+          process.env["E2E_SHARED_TOKEN_API_URL"] = cfg.apiUrl;
         }
-        process.env["E2E_SHARED_TOKEN_API_URL"] = cfg.apiUrl;
       }
     }
     } catch {

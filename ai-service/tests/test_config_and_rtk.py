@@ -224,3 +224,46 @@ def test_settings_url_validation_blocks_ssrf_schemes_and_userinfo() -> None:
         GROQ_API_URL="https://api.groq.com/openai/v1/chat/completions",
     )
     assert valid.BACKEND_BASE_URL == "http://localhost:8080"
+
+
+def test_safe_defaults_and_max_restock_delta_bounds(monkeypatch) -> None:
+    monkeypatch.delenv("HUST_POWER_DEMO_SEED_AUTH_ENABLED", raising=False)
+    monkeypatch.delenv("HUST_POWER_MAX_RESTOCK_DELTA", raising=False)
+
+    defaults = Settings()
+    assert defaults.HUST_POWER_DEMO_SEED_AUTH_ENABLED is False
+    assert defaults.HUST_POWER_MAX_RESTOCK_DELTA == 50
+
+    assert Settings(HUST_POWER_MAX_RESTOCK_DELTA=1).HUST_POWER_MAX_RESTOCK_DELTA == 1
+    assert Settings(HUST_POWER_MAX_RESTOCK_DELTA=500).HUST_POWER_MAX_RESTOCK_DELTA == 500
+    for bad_delta in (0, -5, 501):
+        with pytest.raises(ValidationError):
+            Settings(HUST_POWER_MAX_RESTOCK_DELTA=bad_delta)
+
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_primary")
+    monkeypatch.setenv("GROQ_API_KEYS", "gsk_pool_1, gsk_pool_2")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "sk-or-pool-1,sk-or-pool-2")
+    monkeypatch.setenv("ORCAROUTER_API_KEYS", "sk-orca-pool-1, sk-orca-pool-2")
+    multi_cfg = Settings()
+    assert multi_cfg.groq_keys == ["gsk_primary", "gsk_pool_1", "gsk_pool_2"]
+    assert multi_cfg.openrouter_keys == ["sk-or-pool-1", "sk-or-pool-2"]
+    assert multi_cfg.orcarouter_keys == ["sk-orca-pool-1", "sk-orca-pool-2"]
+
+
+def test_cors_allowed_origins_defaults_and_empty_fallback(monkeypatch) -> None:
+    monkeypatch.delenv("HUST_POWER_CORS_ALLOWED_ORIGINS", raising=False)
+    defaults = Settings()
+    assert defaults.cors_allowed_origins == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+
+    empty_cfg = Settings(HUST_POWER_CORS_ALLOWED_ORIGINS="  , * , ")
+    assert empty_cfg.cors_allowed_origins == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+

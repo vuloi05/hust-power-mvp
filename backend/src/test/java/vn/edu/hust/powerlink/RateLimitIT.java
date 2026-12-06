@@ -12,18 +12,21 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
+import vn.edu.hust.powerlink.security.AppUserAccountView;
 import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.BearerAuthFilter;
 import vn.edu.hust.powerlink.security.RateLimitFilter;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
 import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -44,7 +47,8 @@ import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
     "powerlink.rate-limit.staff-login-refill-seconds=60",
     "powerlink.rate-limit.staff-write-capacity=2",
     "powerlink.rate-limit.staff-write-refill-tokens=2",
-    "powerlink.rate-limit.staff-write-refill-seconds=60"
+    "powerlink.rate-limit.staff-write-refill-seconds=60",
+    "powerlink.time.fixed-instant=2026-12-03T03:00:00Z"
 })
 @Import({PostgresTestcontainersConfig.class, RateLimitIT.WriteProbeControllerConfig.class})
 class RateLimitIT {
@@ -58,25 +62,28 @@ class RateLimitIT {
     @Autowired
     private AppUserRepository appUserRepository;
 
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @Test
     void returns429AndRejectsXForwardedForSpoofingWhenBucketExhausted() {
-        restTestClient.post().uri("/api/v1/auth/student-session")
+        restTestClient.post().uri("/api/v1/auth/refresh")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", "20225678"))
+                .body(Map.of("refreshToken", "invalid-refresh-1"))
                 .exchange()
-                .expectStatus().isOk()
+                .expectStatus().isUnauthorized()
                 .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "1");
 
-        restTestClient.post().uri("/api/v1/auth/student-session")
+        restTestClient.post().uri("/api/v1/auth/refresh")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", "20225678"))
+                .body(Map.of("refreshToken", "invalid-refresh-2"))
                 .exchange()
-                .expectStatus().isOk()
+                .expectStatus().isUnauthorized()
                 .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "0");
 
-        restTestClient.post().uri("/api/v1/auth/student-session")
+        restTestClient.post().uri("/api/v1/auth/refresh")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", "20225678"))
+                .body(Map.of("refreshToken", "invalid-refresh-3"))
                 .exchange()
                 .expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS)
                 .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "0")
@@ -86,10 +93,10 @@ class RateLimitIT {
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("RATE_LIMIT_EXCEEDED");
 
-        restTestClient.post().uri("/api/v1/auth/student-session")
+        restTestClient.post().uri("/api/v1/auth/refresh")
                 .header("X-Forwarded-For", ipv4(198, 51, 100, 77))
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", "20229999"))
+                .body(Map.of("refreshToken", "invalid-refresh-4"))
                 .exchange()
                 .expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS)
                 .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "0")
@@ -109,10 +116,8 @@ class RateLimitIT {
 
     @Test
     void enforcesWriteRateLimitForStudentBearerTokenWithoutStudentCodeHeader() {
-        long tokenVersion = appUserRepository.findAccountByUsername("20225678")
-                .map(account -> account.getTokenVersion())
-                .orElse(1L);
-        String studentToken = tokenService.issueStudentToken("20225678", tokenVersion).token();
+        AppUserAccountView studentAccount = appUserRepository.findAccountByUsername("20225678").orElseThrow();
+        String studentToken = tokenService.issueAccessToken(studentAccount).token();
 
         restTestClient.post().uri("/api/v1/desks/1/probe-write")
                 .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken)
@@ -152,7 +157,9 @@ class RateLimitIT {
                     .expectStatus().isUnauthorized();
         }
 
-        String studentToken = tokenService.issueStudentToken(targetStudent).token();
+        String studentToken = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, targetStudent
+        );
         restTestClient.post().uri("/api/v1/student/desks/999999/check-in")
                 .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken)
                 .header(StudentIdentityResolver.STUDENT_CODE_HEADER, targetStudent)
@@ -161,6 +168,7 @@ class RateLimitIT {
                 .exchange()
                 .expectStatus().isNotFound()
                 .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "1");
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, targetStudent);
     }
 
     @Test
@@ -224,21 +232,24 @@ class RateLimitIT {
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("RATE_LIMIT_EXCEEDED");
 
+        Long d9CounterId = jdbcTemplate.queryForObject(
+                "SELECT id FROM lending_counters WHERE code = 'D9-T1'", Long.class
+        );
         long staffTokenVersion = appUserRepository.findAccountByUsername("staff_d9")
                 .map(account -> account.getTokenVersion())
                 .orElse(1L);
         String staffToken = tokenService.issueStaffToken("staff_d9", "D9-T1", staffTokenVersion).token();
         for (int attempt = 1; attempt >= 0; attempt--) {
-            restTestClient.post().uri("/api/v1/staff/counters/999999/restock")
+            restTestClient.post().uri("/api/v1/staff/counters/" + d9CounterId + "/restock")
                     .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + staffToken)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("addedBatteries", 1, "addedExtensionCords", 0))
+                    .body(Map.of("addedBatteries", 0, "addedExtensionCords", 0))
                     .exchange()
-                    .expectStatus().isNotFound()
+                    .expectStatus().isOk()
                     .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, String.valueOf(attempt));
         }
 
-        restTestClient.post().uri("/api/v1/staff/counters/999999/restock")
+        restTestClient.post().uri("/api/v1/staff/counters/" + d9CounterId + "/restock")
                 .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + staffToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("addedBatteries", 1, "addedExtensionCords", 0))
@@ -250,6 +261,54 @@ class RateLimitIT {
                         v -> assertThat(Long.parseLong(v)).isGreaterThanOrEqualTo(1L))
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("RATE_LIMIT_EXCEEDED");
+    }
+
+    @Test
+    void enforcesStaffLoanLookupRateLimitWith429AndRetryAfter() {
+        long d9TokenVersion = appUserRepository.findAccountByUsername("staff_d9")
+                .map(account -> account.getTokenVersion())
+                .orElse(1L);
+        String d9StaffToken = tokenService.issueStaffToken("staff_d9", "D9-T1", d9TokenVersion).token();
+
+        long tcTokenVersion = appUserRepository.findAccountByUsername("staff_tc")
+                .map(account -> account.getTokenVersion())
+                .orElse(1L);
+        String tcStaffToken = tokenService.issueStaffToken("staff_tc", "TC-T1", tcTokenVersion).token();
+
+        for (int attempt = 19; attempt >= 0; attempt--) {
+            restTestClient.get()
+                    .uri("/api/v1/staff/loans/lookup?studentCode=20225678")
+                    .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + d9StaffToken)
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, String.valueOf(attempt));
+        }
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?studentCode=20225678")
+                .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + d9StaffToken)
+                .header("X-Forwarded-For", ipv4(198, 51, 100, 99))
+                .exchange()
+                .expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS)
+                .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "0")
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectHeader().value(HttpHeaders.RETRY_AFTER,
+                        v -> assertThat(Long.parseLong(v)).isGreaterThanOrEqualTo(1L))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RATE_LIMIT_EXCEEDED");
+
+        // Another staff user and public READ routes remain unaffected.
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?studentCode=20225678")
+                .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + tcStaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING, "19");
+
+        restTestClient.get()
+                .uri("/api/v1/counters")
+                .exchange()
+                .expectStatus().isOk();
     }
 
     private static String ipv4(int o1, int o2, int o3, int o4) {

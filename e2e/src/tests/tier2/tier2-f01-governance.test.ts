@@ -19,10 +19,10 @@ await describe("Tier 2 Feature #01 — Governance & Security Error Boundaries", 
     client = new HttpClient(loadConfig());
   });
 
-  await it("rejects malformed JSON bodies on student-session and holds with 400 ProblemDetail and no stack trace", async () => {
+  await it("rejects malformed JSON bodies on auth login and holds with 400 ProblemDetail and no stack trace", async () => {
     const { studentCode, token } = await obtainSharedStudent(client, "RO");
-    const [sessionRes, holdRes] = await Promise.all([
-      client.request("POST", "/api/v1/auth/student-session", {
+    const [loginRes, holdRes] = await Promise.all([
+      client.request("POST", "/api/v1/auth/login", {
         body: "{bad-json",
       }),
       client.request("POST", "/api/v1/holds", {
@@ -32,7 +32,7 @@ await describe("Tier 2 Feature #01 — Governance & Security Error Boundaries", 
       }),
     ]);
 
-    assertProblemDetailSchema(sessionRes, 400, "VALIDATION_ERROR", "malformed student-session");
+    assertProblemDetailSchema(loginRes, 400, "VALIDATION_ERROR", "malformed login");
     assertProblemDetailSchema(holdRes, 400, "VALIDATION_ERROR", "malformed holds");
   });
 
@@ -71,7 +71,7 @@ await describe("Tier 2 Feature #01 — Governance & Security Error Boundaries", 
     ]);
 
     const [r400, r401, r403, r404, r409] = await Promise.all([
-      client.createStudentSession("x"),
+      client.login({ username: "", password: "" }),
       client.request("GET", "/api/v1/staff/loans"),
       client.getLendingStatus(studentB.studentCode, {
         bearerToken: studentA.token,

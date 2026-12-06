@@ -10,6 +10,7 @@ import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -30,13 +31,19 @@ import org.springframework.test.context.TestPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
 @Import(PostgresTestcontainersConfig.class)
-@TestPropertySource(properties = "powerlink.rate-limit.enabled=false")
+@TestPropertySource(properties = {
+    "powerlink.rate-limit.enabled=false",
+    "powerlink.scheduler.enabled=false",
+    "powerlink.time.fixed-instant=2026-12-03T03:00:00Z"
+})
 class DeskCheckInConcurrencyIT {
 
     private static final String SINGLE_STUDENT = "20259999";
@@ -56,9 +63,13 @@ class DeskCheckInConcurrencyIT {
     @Autowired
     private TokenService tokenService;
 
+    @Autowired
+    private AppUserRepository appUserRepository;
+
     @AfterEach
     void cleanupConcurrencyState() {
         jdbcTemplate.update("DELETE FROM desk_sessions WHERE student_code LIKE '2025%'");
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2025%");
         jdbcTemplate.update("""
                 UPDATE desks d
                 SET status = 'AVAILABLE',
@@ -83,7 +94,7 @@ class DeskCheckInConcurrencyIT {
     @Test
     void fiftyConcurrentStudentsCompetingForLastPortYieldOneCreatedAndFortyNineConflicts()
             throws IOException, InterruptedException {
-        Long deskId = jdbcTemplate.queryForObject(
+        long deskId = Objects.requireNonNull(jdbcTemplate.queryForObject(
                 """
                 SELECT d.id
                 FROM desks d
@@ -91,8 +102,7 @@ class DeskCheckInConcurrencyIT {
                 WHERE r.code = 'D9-306' AND d.desk_code = 'A1'
                 """,
                 Long.class
-        );
-        assertThat(deskId).isNotNull();
+        ), "Missing D9-306 A1 desk id");
 
         // Reduce D9-306 A1 to 1 free port so 50 concurrent requests race for the final available port.
         jdbcTemplate.update("UPDATE desks SET free_ports = 1, status = 'AVAILABLE' WHERE id = ?", deskId);
@@ -193,7 +203,7 @@ class DeskCheckInConcurrencyIT {
 
     private HttpRequest buildCheckInRequest(long deskId, String studentCode) {
         String jsonBody = jsonMapper.writeValueAsString(Map.of("studentCode", studentCode, "portCount", 1));
-        String token = tokenService.issueStudentToken(studentCode).token();
+        String token = TestStudentAuthHelper.ensureStudentAndIssueToken(appUserRepository, tokenService, studentCode);
         return HttpRequest.newBuilder()
                 .uri(URI.create("http://localhost:" + port + "/api/v1/desks/" + deskId + "/check-in"))
                 .header("Content-Type", "application/json")

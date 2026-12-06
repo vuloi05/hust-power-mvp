@@ -56,7 +56,7 @@ class RateLimitFilterTest {
     @Test
     void enforcesPerStudentWriteBucketFromBearerTokenEvenAcrossDifferentIps()
             throws ServletException, IOException {
-        String studentToken = tokenService.issueStudentToken("20225678").token();
+        String studentToken = issueAccountToken("20225678");
 
         for (int attempt = 1; attempt <= 2; attempt++) {
             MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/desks/1/check-in");
@@ -91,7 +91,7 @@ class RateLimitFilterTest {
     @Test
     void avoidsDoubleConsumingWhenHeaderAndBearerTokenShareSameStudentCode()
             throws ServletException, IOException {
-        String studentToken = tokenService.issueStudentToken("20225678").token();
+        String studentToken = issueAccountToken("20225678");
 
         MockHttpServletRequest firstReq = new MockHttpServletRequest("POST", "/api/v1/holds");
         firstReq.setRemoteAddr(ipv4(10, 0, 1, 1));
@@ -149,7 +149,7 @@ class RateLimitFilterTest {
     @Test
     void ignoresMismatchedStudentCodeHeaderWhenValidStudentBearerTokenIsPresent()
             throws ServletException, IOException {
-        String token20225678 = tokenService.issueStudentToken("20225678").token();
+        String token20225678 = issueAccountToken("20225678");
 
         for (int attempt = 1; attempt <= 2; attempt++) {
             MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/holds");
@@ -162,7 +162,7 @@ class RateLimitFilterTest {
         }
 
         // Victim 20229999 bucket must remain completely untouched by attacker 20225678.
-        String token20229999 = tokenService.issueStudentToken("20229999").token();
+        String token20229999 = issueAccountToken("20229999");
         MockHttpServletRequest followUpOnVictimStudent = new MockHttpServletRequest("POST", "/api/v1/holds");
         followUpOnVictimStudent.setRemoteAddr(ipv4(10, 0, 3, 50));
         followUpOnVictimStudent.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + token20229999);
@@ -195,7 +195,7 @@ class RateLimitFilterTest {
         }
 
         // Victim 20227777 must still have full capacity (2 -> remaining 1).
-        String token20227777 = tokenService.issueStudentToken("20227777").token();
+        String token20227777 = issueAccountToken("20227777");
         MockHttpServletRequest victimReq = new MockHttpServletRequest("POST", "/api/v1/holds");
         victimReq.setRemoteAddr(ipv4(10, 0, 4, 99));
         victimReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + token20227777);
@@ -219,7 +219,7 @@ class RateLimitFilterTest {
         }
 
         // Authenticated 20225678 must still have untouched WRITE capacity (2 -> remaining 1).
-        String studentToken = tokenService.issueStudentToken("20225678").token();
+        String studentToken = issueAccountToken("20225678");
         MockHttpServletRequest authReq = new MockHttpServletRequest("POST", "/api/v1/student/desks/1/check-in");
         authReq.setRemoteAddr(ipv4(10, 0, 8, 99));
         authReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken);
@@ -271,7 +271,7 @@ class RateLimitFilterTest {
         assertThat(blockedStaffRes.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
 
         // Student 20228888's WRITE bucket must remain untouched (2 -> remaining 1).
-        String student20228888Token = tokenService.issueStudentToken("20228888").token();
+        String student20228888Token = issueAccountToken("20228888");
         MockHttpServletRequest studentReq = new MockHttpServletRequest("POST", "/api/v1/holds");
         studentReq.setRemoteAddr(ipv4(10, 0, 5, 2));
         studentReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + student20228888Token);
@@ -314,8 +314,8 @@ class RateLimitFilterTest {
                 tokenService
         );
         String natIp = ipv4(172, 18, 0, 5);
-        String burstStudentToken = tokenService.issueStudentToken("20225555").token();
-        String cleanStudentToken = tokenService.issueStudentToken("20226666").token();
+        String burstStudentToken = issueAccountToken("20225555");
+        String cleanStudentToken = issueAccountToken("20226666");
 
         for (int attempt = 1; attempt <= 2; attempt++) {
             MockHttpServletRequest burstReq = new MockHttpServletRequest("POST", "/api/v1/desks/1/check-in");
@@ -358,7 +358,7 @@ class RateLimitFilterTest {
 
     @Test
     void readsSessionCookieAndHandlesAdminAndAuthMeReadBucket() throws ServletException, IOException {
-        String studentToken = tokenService.issueStudentToken("20235768").token();
+        String studentToken = issueAccountToken("20235768");
         MockHttpServletRequest cookieReq = new MockHttpServletRequest("POST", "/api/v1/student/holds");
         cookieReq.setRemoteAddr(ipv4(10, 0, 6, 1));
         cookieReq.setCookies(new Cookie(BearerAuthFilter.SESSION_COOKIE_NAME, studentToken));
@@ -458,8 +458,241 @@ class RateLimitFilterTest {
         assertThat(loginRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("9");
     }
 
+    @Test
+    void ignoresLegacyStudentSessionTokenWhenResolvingRateLimitContext()
+            throws ServletException, IOException {
+        String legacyStudentSessionToken = TestJwtHelper.forgeLegacyStudentSessionJwt(
+                tokenService, FIXED_CLOCK, JsonMapper.builder().build(), "20225678"
+        );
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/holds");
+            req.setRemoteAddr(ipv4(10, 0, 99, attempt));
+            req.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + legacyStudentSessionToken);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            rateLimitFilter.doFilter(req, res, new MockFilterChain());
+            assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+        }
+
+        String realStudentToken = issueAccountToken("20225678");
+        MockHttpServletRequest realReq = new MockHttpServletRequest("POST", "/api/v1/holds");
+        realReq.setRemoteAddr(ipv4(10, 0, 99, 50));
+        realReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + realStudentToken);
+        MockHttpServletResponse realRes = new MockHttpServletResponse();
+        rateLimitFilter.doFilter(realReq, realRes, new MockFilterChain());
+        assertThat(realRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(realRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("1");
+    }
+
+    @Test
+    void enforcesDedicatedStaffLookupBucketByUsernameAndIpFallbackSeparatelyFromRead()
+            throws ServletException, IOException {
+        JsonMapper jsonMapper = JsonMapper.builder().build();
+        PowerlinkRateLimitProperties lookupProps = new PowerlinkRateLimitProperties(
+                true,
+                10L, 10L, 60L,
+                10L, 10L, 60L,
+                100L, 100L, 60L,
+                100L, 100L, 60L,
+                20L, 20L, 60L,
+                10L, 10L, 60L,
+                5L, 5L, 60L
+        );
+        RateLimitFilter lookupFilter = new RateLimitFilter(
+                lookupProps,
+                new ProblemResponseWriter(FIXED_CLOCK, jsonMapper),
+                tokenService
+        );
+        String staffD9Token = tokenService.issueStaffToken("staff_d9", "D9-T1").token();
+        String staffTcToken = tokenService.issueStaffToken("staff_tc", "TC-T1").token();
+        String sharedIp = ipv4(10, 0, 20, 1);
+
+        for (int attempt = 1; attempt <= 20; attempt++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/staff/loans/lookup");
+            req.setRemoteAddr(ipv4(10, 0, 20, attempt));
+            req.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + staffD9Token);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            lookupFilter.doFilter(req, res, new MockFilterChain());
+            assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+            assertThat(res.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING))
+                    .isEqualTo(Integer.toString(20 - attempt));
+        }
+
+        MockHttpServletRequest blockedReq = new MockHttpServletRequest("GET", "/api/v1/staff/loans/lookup");
+        blockedReq.setRemoteAddr(sharedIp);
+        blockedReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + staffD9Token);
+        MockHttpServletResponse blockedRes = new MockHttpServletResponse();
+        AtomicInteger blockedChainCount = new AtomicInteger();
+        lookupFilter.doFilter(blockedReq, blockedRes, new CountingFilterChain(blockedChainCount));
+
+        assertThat(blockedChainCount.get()).isZero();
+        assertThat(blockedRes.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(blockedRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("0");
+        assertThat(blockedRes.getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+        assertThat(blockedRes.getContentAsString()).contains("RATE_LIMIT_EXCEEDED");
+
+        // Another staff user on the same IP still has a full STAFF_LOOKUP bucket.
+        MockHttpServletRequest otherStaffReq = new MockHttpServletRequest("GET", "/api/v1/staff/loans/lookup");
+        otherStaffReq.setRemoteAddr(sharedIp);
+        otherStaffReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + staffTcToken);
+        MockHttpServletResponse otherStaffRes = new MockHttpServletResponse();
+        lookupFilter.doFilter(otherStaffReq, otherStaffRes, new MockFilterChain());
+        assertThat(otherStaffRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(otherStaffRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("19");
+
+        // Generic READ endpoints remain on the READ bucket (100 -> remaining 99).
+        MockHttpServletRequest readReq = new MockHttpServletRequest("GET", "/api/v1/counters");
+        readReq.setRemoteAddr(sharedIp);
+        readReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + staffD9Token);
+        MockHttpServletResponse readRes = new MockHttpServletResponse();
+        lookupFilter.doFilter(readReq, readRes, new MockFilterChain());
+        assertThat(readRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(readRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("99");
+
+        // Anonymous or non-privileged callers fall back to STAFF_LOOKUP:ip:<clientIp>.
+        String fallbackIp = ipv4(10, 0, 21, 9);
+        for (int attempt = 1; attempt <= 20; attempt++) {
+            MockHttpServletRequest anonReq = new MockHttpServletRequest("GET", "/api/v1/staff/loans/lookup");
+            anonReq.setRemoteAddr(fallbackIp);
+            MockHttpServletResponse anonRes = new MockHttpServletResponse();
+            lookupFilter.doFilter(anonReq, anonRes, new MockFilterChain());
+            assertThat(anonRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+            assertThat(anonRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING))
+                    .isEqualTo(Integer.toString(20 - attempt));
+        }
+        MockHttpServletRequest blockedAnonReq = new MockHttpServletRequest("GET", "/api/v1/staff/loans/lookup");
+        blockedAnonReq.setRemoteAddr(fallbackIp);
+        MockHttpServletResponse blockedAnonRes = new MockHttpServletResponse();
+        lookupFilter.doFilter(blockedAnonReq, blockedAnonRes, new MockFilterChain());
+        assertThat(blockedAnonRes.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(blockedAnonRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("0");
+        assertThat(blockedAnonRes.getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+    }
+
+    @Test
+    void enforcesConfiguredStaffLookupPropertiesAndStudentTokenIpFallback()
+            throws ServletException, IOException {
+        JsonMapper jsonMapper = JsonMapper.builder().build();
+        PowerlinkRateLimitProperties customProps = new PowerlinkRateLimitProperties(
+                true,
+                10L, 10L, 60L,
+                10L, 10L, 60L,
+                100L, 100L, 60L,
+                100L, 100L, 60L,
+                20L, 20L, 60L,
+                10L, 10L, 60L,
+                5L, 5L, 60L,
+                3L, 3L, 60L
+        );
+        RateLimitFilter customFilter = new RateLimitFilter(
+                customProps,
+                new ProblemResponseWriter(FIXED_CLOCK, jsonMapper),
+                tokenService
+        );
+        String studentToken = issueAccountToken("20225678");
+        String clientIp = ipv4(10, 0, 22, 5);
+
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/staff/loans/lookup");
+            req.setRemoteAddr(clientIp);
+            req.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            customFilter.doFilter(req, res, new MockFilterChain());
+            assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+            assertThat(res.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING))
+                    .isEqualTo(Integer.toString(3 - attempt));
+        }
+
+        MockHttpServletRequest headReq = new MockHttpServletRequest("HEAD", "/api/v1/staff/loans/lookup");
+        headReq.setRemoteAddr(clientIp);
+        headReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken);
+        MockHttpServletResponse headRes = new MockHttpServletResponse();
+        customFilter.doFilter(headReq, headRes, new MockFilterChain());
+        assertThat(headRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(headRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("0");
+
+        MockHttpServletRequest blockedReq = new MockHttpServletRequest("GET", "/api/v1/staff/loans/lookup");
+        blockedReq.setRemoteAddr(clientIp);
+        blockedReq.addHeader(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken);
+        MockHttpServletResponse blockedRes = new MockHttpServletResponse();
+        customFilter.doFilter(blockedReq, blockedRes, new MockFilterChain());
+        assertThat(blockedRes.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(blockedRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("0");
+        assertThat(blockedRes.getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+    }
+
+    private String issueAccountToken(String studentCode) {
+        return tokenService.issueAccessToken(new AccountStub(studentCode)).token();
+    }
+
     private static String ipv4(int o1, int o2, int o3, int o4) {
         return o1 + "." + o2 + "." + o3 + "." + o4;
+    }
+
+    private record AccountStub(String studentCode) implements AppUserAccountView {
+        @Override
+        public Long getId() {
+            return 100L;
+        }
+
+        @Override
+        public String getUsername() {
+            return studentCode;
+        }
+
+        @Override
+        public String getPasswordHash() {
+            return "$2a$10$hash";
+        }
+
+        @Override
+        public String getRole() {
+            return TokenService.ROLE_STUDENT;
+        }
+
+        @Override
+        public String getDisplayName() {
+            return "Student " + studentCode;
+        }
+
+        @Override
+        public String getStudentCode() {
+            return studentCode;
+        }
+
+        @Override
+        public String getEmail() {
+            return studentCode + "@sis.hust.edu.vn";
+        }
+
+        @Override
+        public String getAuthProvider() {
+            return AppUserEntity.PROVIDER_LOCAL;
+        }
+
+        @Override
+        public boolean isMustSetPassword() {
+            return false;
+        }
+
+        @Override
+        public long getTokenVersion() {
+            return 1L;
+        }
+
+        @Override
+        public Long getAssignedCounterId() {
+            return null;
+        }
+
+        @Override
+        public String getCounterCode() {
+            return null;
+        }
+
+        @Override
+        public boolean isEnabled() {
+            return true;
+        }
     }
 
     private static final class CountingFilterChain extends MockFilterChain {

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import { before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runCdpRoutesAudit } from "../../cdp-browser.js";
 import { TestTracker } from "../../cleanup.js";
 import {
@@ -12,7 +15,8 @@ import {
   type HttpResult,
   normalizeRoomsResponse,
 } from "../../client.js";
-import { type E2EConfig, loadConfig } from "../../config.js";
+import { type E2EConfig, loadConfig, resolveDefaultTestPassword } from "../../config.js";
+import { createMockServer, type MockServerInstance } from "../../mock-server.js";
 import type { ProblemDetail } from "../../types.js";
 import {
   assertNoCotOrToolLeak,
@@ -134,25 +138,28 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
   });
 
   await it("GAP-01: prevents rate-limit bucket poisoning and STAFF_WRITE bypass via forged X-Student-Code", async () => {
-    const victim = generateSyntheticStudentCode("T5VIC");
-    const attacker = generateSyntheticStudentCode("T5ATK");
-
-    const [victimSession, attackerSession, staffToken, d9Counter, mapRes] = await Promise.all([
-      client.createStudentSession(victim),
-      client.createStudentSession(attacker),
+    const [victimAuth, attackerAuth, staffToken, d9Counter, mapRes] = await Promise.all([
+      createAuthenticatedStudent(client, "T5VIC"),
+      createAuthenticatedStudent(client, "T5ATK"),
       obtainStaffToken(client),
       findCounterByCode(client, "D9-T1"),
       client.getRoomMap("D9-306"),
     ]);
 
-    assert.equal(victimSession.status, 200);
-    assert.equal(attackerSession.status, 200);
     assert.equal(mapRes.status, 200);
 
-    const victimToken = victimSession.json?.token ?? "";
-    const attackerToken = attackerSession.json?.token ?? "";
-    const targetDesk = mapRes.json?.desks.find((desk) => desk.hasOutlet && desk.status !== "MAINTENANCE");
-    assert.ok(victimToken.length > 0 && attackerToken.length > 0 && targetDesk, "Missing tokens or target desk");
+    const victim = victimAuth.studentCode;
+    const victimToken = victimAuth.token;
+    const attackerToken = attackerAuth.token;
+    const outletDesks = (mapRes.json?.desks ?? []).filter(
+      (desk) => desk.hasOutlet && desk.status !== "MAINTENANCE",
+    );
+    const targetDesk = outletDesks[0];
+    const secondTargetDesk = outletDesks[1];
+    assert.ok(
+      victimToken.length > 0 && attackerToken.length > 0 && targetDesk && secondTargetDesk,
+      "Missing tokens or target desks",
+    );
 
     const baselineReport = await client.reportDesk(
       targetDesk.id,
@@ -162,6 +169,19 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
     assert.equal(baselineReport.status, 200);
     const beforeRemaining = Number(baselineReport.headers.get("x-ratelimit-remaining") ?? "-1");
     assert.ok(Number.isFinite(beforeRemaining) && beforeRemaining >= 5, `Unexpected remaining=${beforeRemaining}`);
+
+    const duplicateSameDesk = await client.reportDesk(
+      targetDesk.id,
+      { studentCode: victim, reportedStatus: targetDesk.status === "IN_USE" ? "IN_USE" : "AVAILABLE" },
+      { bearerToken: victimToken },
+    );
+    assertProblemDetailSchema(
+      duplicateSameDesk,
+      409,
+      "INVALID_STATE_TRANSITION",
+      "duplicate OPEN report by same student on same desk",
+    );
+    const afterDupRemaining = Number(duplicateSameDesk.headers.get("x-ratelimit-remaining") ?? "-1");
 
     for (let i = 0; i < 3; i += 1) {
       const invalidBearerRes = await client.reportDesk(
@@ -198,16 +218,19 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
     }
 
     const followUpReport = await client.reportDesk(
-      targetDesk.id,
-      { studentCode: victim, reportedStatus: targetDesk.status === "IN_USE" ? "IN_USE" : "AVAILABLE" },
+      secondTargetDesk.id,
+      {
+        studentCode: victim,
+        reportedStatus: secondTargetDesk.status === "IN_USE" ? "IN_USE" : "AVAILABLE",
+      },
       { bearerToken: victimToken },
     );
     assert.equal(followUpReport.status, 200);
     const afterRemaining = Number(followUpReport.headers.get("x-ratelimit-remaining") ?? "-1");
     assert.equal(
       afterRemaining,
-      beforeRemaining - 1,
-      `Victim bucket should drop by exactly 1 (${beforeRemaining} -> ${beforeRemaining - 1}), got ${afterRemaining}`,
+      afterDupRemaining - 1,
+      `Victim bucket should drop by exactly 1 (${afterDupRemaining} -> ${afterDupRemaining - 1}), got ${afterRemaining}`,
     );
   });
 
@@ -405,16 +428,16 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
       assertSecurityHeaders(notAcceptableRes.headers, `406 Accept: text/html (${target})`);
       assertNoStackTraceLeak(notAcceptableRes.rawText, `406 Accept: text/html (${target})`);
 
-      const unsupportedTypeRes = await client.request("POST", "/api/v1/auth/student-session", {
+      const unsupportedTypeRes = await client.request("POST", "/api/v1/auth/login", {
         target,
         headers: { "Content-Type": "text/plain" },
-        body: "studentCode=20225678",
+        body: "username=20225678",
       });
       assertProblemDetailSchema(
         unsupportedTypeRes,
         415,
         "UNSUPPORTED_MEDIA_TYPE",
-        `Content-Type: text/plain on student-session (${target})`,
+        `Content-Type: text/plain on login (${target})`,
       );
       assertSecurityHeaders(unsupportedTypeRes.headers, `415 Content-Type: text/plain (${target})`);
       assertNoStackTraceLeak(unsupportedTypeRes.rawText, `415 Content-Type: text/plain (${target})`);
@@ -1188,10 +1211,20 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
       await client.adminPatchUser(adminToken, userId, { enabled: false });
     }
 
-    // Ephemeral student-session revocation parity between backend and ai-service
-    const ephSession = await client.createStudentSession(generateSyntheticStudentCode("T5EPH"));
-    assert.equal(ephSession.status, 200);
-    const ephToken = ephSession.json?.token ?? "";
+    // Registered student revocation parity between backend and ai-service + verify student-session removed
+    const removedStudentSession = await client.request("POST", "/api/v1/auth/student-session", {
+      target: "base",
+      body: { studentCode: "20235768" },
+    });
+    assertProblemDetailSchema(
+      removedStudentSession,
+      404,
+      "RESOURCE_NOT_FOUND",
+      "GAP-M4-05 removed student-session unauth",
+    );
+
+    const ephSession = await createAuthenticatedStudent(client, "T5EPH");
+    const ephToken = ephSession.token;
     assert.ok(ephToken.length > 0);
 
     assert.equal((await client.getMe({ target: "base", bearerToken: ephToken })).status, 200);
@@ -1401,11 +1434,13 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
     assertSecurityHeaders(res413.headers, "GAP-M4-06b 413 PAYLOAD_TOO_LARGE", true);
   });
 
-  await it("GAP-M4-04: verifies 4-viewport CDP UI symmetry on /map (STUDENT) and /staff (STAFF)", async () => {
+  await it("GAP-M4-04: verifies multi-viewport CDP UI symmetry and zero AI trigger overlap on /map (STUDENT + DeskInspector report form) and /staff (STAFF)", async () => {
     const viewports = [
       { width: 375, height: 812, mobile: true },
       { width: 768, height: 1024, mobile: false },
       { width: 1280, height: 720, mobile: false },
+      { width: 1366, height: 768, mobile: false },
+      { width: 1440, height: 900, mobile: false },
       { width: 1920, height: 1080, mobile: false },
     ] as const;
 
@@ -1429,7 +1464,7 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
         ],
       },
     );
-    assert.equal(studentMetrics.length, 4);
+    assert.equal(studentMetrics.length, viewports.length);
     for (const m of studentMetrics) {
       assert.equal(m.consoleErrorCount, 0, `Console/page errors on /map @ ${m.viewport}`);
       assert.equal(m.resolvedPathname, "/map");
@@ -1469,6 +1504,7 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
       assert.equal(m.aiTriggerVisible, true, `AI trigger missing on /map @ ${m.viewport}`);
       assert.equal(m.aiTriggerOverlapNav, false, `AI trigger overlapped nav on /map @ ${m.viewport}`);
       assert.equal(m.aiTriggerOverlapFooter, false, `AI trigger overlapped footer on /map @ ${m.viewport}`);
+      assert.equal(m.aiTriggerOverlapInteractive, false, `AI trigger overlapped interactive action on /map @ ${m.viewport}`);
       assert.ok(
         m.adjacentControlHeightDiffPx <= 2,
         `Adjacent control diff ${m.adjacentControlHeightDiffPx}px on /map @ ${m.viewport}`,
@@ -1477,6 +1513,78 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
         m.searchFormButtonHeightDiffPx <= 2,
         `Search form button height diff ${m.searchFormButtonHeightDiffPx}px on /map @ ${m.viewport}`,
       );
+    }
+
+    // Also verify DeskInspectorDrawer + expanded report desk form never overlaps .pl-ai-robot-trigger across mobile/laptop/desktop.
+    // In mock mode, serve built frontend/dist so CDP evaluates the actual DeskInspectorDrawer + workspace.css geometry.
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+    const frontendDistIndex = path.join(repoRoot, "frontend", "dist", "index.html");
+    const canServeRealFrontend = !config.mockMode || existsSync(frontendDistIndex);
+    if (canServeRealFrontend) {
+      let distMock: MockServerInstance | null = null;
+      try {
+        let auditBaseUrl = config.baseUrl;
+        let auditSessionCookieVal = studentSession.cookie.slice("HUST_POWER_SESSION=".length);
+        if (config.mockMode) {
+          const fallbackPass = resolveDefaultTestPassword();
+          distMock = await createMockServer({
+            staffPassword: config.staffPassword || fallbackPass,
+            adminPassword: config.adminPassword || fallbackPass,
+            studentPassword: config.studentPassword || fallbackPass,
+            serveFrontendDist: true,
+          });
+          auditBaseUrl = distMock.url;
+          const distClient = new HttpClient({
+            ...config,
+            baseUrl: distMock.url,
+            apiUrl: distMock.url,
+            aiUrl: distMock.url,
+          });
+          const distStudentSession = await loginWithCookie(
+            distClient,
+            config.studentUsername,
+            config.studentPassword || fallbackPass,
+          );
+          auditSessionCookieVal = distStudentSession.cookie.slice("HUST_POWER_SESSION=".length);
+        }
+
+        const deskReportMetrics = await runCdpRoutesAudit(
+          auditBaseUrl,
+          ["/map/D9/D9-306"],
+          [
+            { width: 375, height: 812, mobile: true },
+            { width: 1280, height: 720, mobile: false },
+            { width: 1366, height: 768, mobile: false },
+            { width: 1440, height: 900, mobile: false },
+            { width: 1920, height: 1080, mobile: false },
+          ],
+          config.requestTimeoutMs,
+          {
+            openFirstDeskReportOnMap: true,
+            cookies: [
+              {
+                name: "HUST_POWER_SESSION",
+                value: auditSessionCookieVal,
+                url: auditBaseUrl,
+              },
+            ],
+          },
+        );
+        assert.equal(deskReportMetrics.length, 5);
+        for (const m of deskReportMetrics) {
+          assert.equal(m.consoleErrorCount, 0, `Console/page errors on /map/D9/D9-306 report drawer @ ${m.viewport}`);
+          assert.equal(m.overflowX, false, `Overflow on /map/D9/D9-306 report drawer @ ${m.viewport}`);
+          assert.equal(
+            m.aiTriggerOverlapInteractive,
+            false,
+            `C2: AI trigger overlaps DeskInspectorDrawer report submit @ ${m.viewport}`,
+          );
+        }
+      } finally {
+        if (distMock) {
+          await distMock.close();
+        }
+      }
     }
 
     const staffMetrics = await runCdpRoutesAudit(
@@ -1494,7 +1602,7 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
         ],
       },
     );
-    assert.equal(staffMetrics.length, 4);
+    assert.equal(staffMetrics.length, viewports.length);
     for (const m of staffMetrics) {
       assert.equal(m.consoleErrorCount, 0, `Console/page errors on /staff @ ${m.viewport}`);
       assert.equal(m.resolvedPathname, "/staff");
@@ -1506,6 +1614,7 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
       assert.equal(m.aiTriggerVisible, true, `AI trigger missing on /staff @ ${m.viewport}`);
       assert.equal(m.aiTriggerOverlapNav, false, `AI trigger overlapped nav on /staff @ ${m.viewport}`);
       assert.equal(m.aiTriggerOverlapFooter, false, `AI trigger overlapped footer on /staff @ ${m.viewport}`);
+      assert.equal(m.aiTriggerOverlapInteractive, false, `AI trigger overlapped interactive action on /staff @ ${m.viewport}`);
       assert.ok(
         m.adjacentControlHeightDiffPx <= 2,
         `Adjacent control diff ${m.adjacentControlHeightDiffPx}px on /staff @ ${m.viewport}`,

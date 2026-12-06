@@ -124,7 +124,9 @@ async def test_absent_token_returns_anonymous() -> None:
     assert principal.is_authenticated is False
 
 
-async def test_student_session_jwt_respects_demo_seed_auth_flag() -> None:
+async def test_student_session_jwt_always_rejected_401(monkeypatch) -> None:
+    from app.core.security import settings as security_settings
+
     ephemeral_jwt = mint_hs256_jwt(
         sub="20239991",
         role="ROLE_STUDENT",
@@ -141,30 +143,36 @@ async def test_student_session_jwt_respects_demo_seed_auth_flag() -> None:
     async def no_db_user(_username: str):
         return None
 
-    req_ephemeral = _make_request(headers=[(b"authorization", f"Bearer {ephemeral_jwt}".encode("ascii"))])
-    principal = await verify_request_principal(
-        req_ephemeral,
-        user_lookup=no_db_user,
-        auth_secret=TEST_AUTH_SECRET,
-        jwt_issuer=TEST_JWT_ISSUER,
-        demo_seed_auth_enabled=True,
-    )
-    assert principal.role == "ROLE_STUDENT"
-    assert principal.user_id is None
-    assert principal.student_code == "20239991"
+    async def existing_db_user(username: str):
+        return {
+            "id": 91,
+            "username": username,
+            "role": "ROLE_STUDENT",
+            "display_name": "Student",
+            "student_code": username,
+            "counter_code": None,
+            "enabled": True,
+            "must_set_password": False,
+            "token_version": 1,
+        }
 
-    try:
-        await verify_request_principal(
-            req_ephemeral,
-            user_lookup=no_db_user,
-            auth_secret=TEST_AUTH_SECRET,
-            jwt_issuer=TEST_JWT_ISSUER,
-            demo_seed_auth_enabled=False,
-        )
-        raise AssertionError("Expected 401 when demo_seed_auth_enabled=False")
-    except ApiProblemError as exc:
-        assert exc.status_code == 401
-        assert exc.code == "UNAUTHORIZED_STAFF"
+    req_ephemeral = _make_request(headers=[(b"authorization", f"Bearer {ephemeral_jwt}".encode("ascii"))])
+    for demo_flag in (True, False):
+        monkeypatch.setattr(security_settings, "HUST_POWER_DEMO_SEED_AUTH_ENABLED", demo_flag)
+        for lookup_fn in (no_db_user, existing_db_user):
+            try:
+                await verify_request_principal(
+                    req_ephemeral,
+                    user_lookup=lookup_fn,
+                    auth_secret=TEST_AUTH_SECRET,
+                    jwt_issuer=TEST_JWT_ISSUER,
+                )
+                raise AssertionError(
+                    f"Expected 401 for am=student_session when demo_seed_auth_enabled={demo_flag}"
+                )
+            except ApiProblemError as exc:
+                assert exc.status_code == 401
+                assert exc.code == "UNAUTHORIZED_STAFF"
 
     req_account = _make_request(headers=[(b"authorization", f"Bearer {account_jwt}".encode("ascii"))])
     try:
@@ -173,11 +181,20 @@ async def test_student_session_jwt_respects_demo_seed_auth_flag() -> None:
             user_lookup=no_db_user,
             auth_secret=TEST_AUTH_SECRET,
             jwt_issuer=TEST_JWT_ISSUER,
-            demo_seed_auth_enabled=True,
         )
         raise AssertionError("Expected 401 for missing account row when am=account")
     except ApiProblemError as exc:
         assert exc.status_code == 401
+        assert exc.code == "UNAUTHORIZED_STAFF"
+
+    principal = await verify_request_principal(
+        req_account,
+        user_lookup=existing_db_user,
+        auth_secret=TEST_AUTH_SECRET,
+        jwt_issuer=TEST_JWT_ISSUER,
+    )
+    assert principal.role == "ROLE_STUDENT"
+    assert principal.student_code == "20239991"
 
 
 async def test_rbac_tool_isolation_blocks_staff_from_student_self_service(
@@ -552,8 +569,8 @@ async def test_execute_confirmed_action_defense_in_depth(
     assert spy.calls == ["staff_restock", "patch_admin_building"]
 
 
-async def test_revoked_ephemeral_student_session_returns_401(monkeypatch) -> None:
-    from app.services.backend_client import BackendClient
+async def test_standard_jwt_and_rejected_student_session_over_http_context(monkeypatch) -> None:
+    from app.core.security import settings as security_settings
 
     ephemeral_jwt = mint_hs256_jwt(
         sub="20299988",
@@ -561,69 +578,52 @@ async def test_revoked_ephemeral_student_session_returns_401(monkeypatch) -> Non
         student_code="20299988",
         am="student_session",
     )
+    google_jwt = mint_hs256_jwt(
+        sub="G_abc123",
+        role="ROLE_STUDENT",
+        student_code=None,
+        am="google",
+    )
 
-    async def no_db_user(_username: str):
+    async def fake_lookup(username: str):
+        if username == "G_abc123":
+            return {
+                "id": 42,
+                "username": "G_abc123",
+                "role": "ROLE_STUDENT",
+                "display_name": "Google User",
+                "student_code": None,
+                "counter_code": None,
+                "enabled": True,
+                "must_set_password": False,
+                "token_version": 1,
+            }
         return None
 
-    req = _make_request(headers=[(b"authorization", f"Bearer {ephemeral_jwt}".encode("ascii"))])
-
-    # 1. Explicit session_verifier returning False rejects with 401
+    monkeypatch.setattr(security_settings, "HUST_POWER_DEMO_SEED_AUTH_ENABLED", True)
+    req_ephemeral = _make_request(headers=[(b"authorization", f"Bearer {ephemeral_jwt}".encode("ascii"))])
     try:
         await verify_request_principal(
-            req,
-            user_lookup=no_db_user,
-            session_verifier=lambda _tok, _lang: _async_bool(False),
+            req_ephemeral,
+            user_lookup=fake_lookup,
             auth_secret=TEST_AUTH_SECRET,
             jwt_issuer=TEST_JWT_ISSUER,
-            demo_seed_auth_enabled=True,
         )
-        raise AssertionError("Expected 401 for revoked ephemeral student-session")
+        raise AssertionError("Expected 401 for am=student_session even when demo mode is enabled")
     except ApiProblemError as exc:
         assert exc.status_code == 401
         assert exc.code == "UNAUTHORIZED_STAFF"
 
-    # 2. Monkeypatched backend_client returning 401 on /api/v1/auth/me rejects, 200 allows
-    backend_status = 401
-
-    def auth_me_handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/v1/auth/me"
-        assert request.headers.get("authorization") == f"Bearer {ephemeral_jwt}"
-        if backend_status == 200:
-            return httpx.Response(200, json={"user": {"username": "20299988", "role": "STUDENT"}})
-        return httpx.Response(401, json={"code": "UNAUTHORIZED_STAFF", "detail": "Revoked"})
-
-    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(auth_me_handler))
-    monkeypatch.setattr("app.core.security.backend_client", BackendClient(http_client=mock_http))
-    try:
-        try:
-            await verify_request_principal(
-                req,
-                user_lookup=no_db_user,
-                auth_secret=TEST_AUTH_SECRET,
-                jwt_issuer=TEST_JWT_ISSUER,
-                demo_seed_auth_enabled=True,
-            )
-            raise AssertionError("Expected 401 when backend /auth/me returns 401")
-        except ApiProblemError as exc:
-            assert exc.status_code == 401
-            assert exc.code == "UNAUTHORIZED_STAFF"
-
-        backend_status = 200
-        principal = await verify_request_principal(
-            req,
-            user_lookup=no_db_user,
-            auth_secret=TEST_AUTH_SECRET,
-            jwt_issuer=TEST_JWT_ISSUER,
-            demo_seed_auth_enabled=True,
-        )
-        assert principal.role == "ROLE_STUDENT"
-        assert principal.student_code == "20299988"
-    finally:
-        await mock_http.aclose()
-
-
-async def _async_bool(val: bool) -> bool:
-    return val
+    req_google = _make_request(headers=[(b"authorization", f"Bearer {google_jwt}".encode("ascii"))])
+    principal = await verify_request_principal(
+        req_google,
+        user_lookup=fake_lookup,
+        auth_secret=TEST_AUTH_SECRET,
+        jwt_issuer=TEST_JWT_ISSUER,
+    )
+    assert principal.role == "ROLE_STUDENT"
+    assert principal.user_id == 42
+    assert principal.username == "G_abc123"
 
 
 async def test_chat_endpoint_and_orchestrator_reject_unauthenticated_even_when_guest_flag_true(
@@ -790,13 +790,7 @@ async def test_owasp_security_headers_allow_same_origin_camera(monkeypatch) -> N
     async def _always_up() -> bool:
         return True
 
-    monkeypatch.setattr("app.routers.health.db_manager.ping", _always_up)
-    monkeypatch.setattr("app.routers.health.backend_client.check_health", _always_up)
-    monkeypatch.setattr(
-        health_router,
-        "config_service",
-        type("CfgStub", (), {"get_config": lambda _self: _async_val(AiConfigView())})(),
-    )
+    monkeypatch.setattr(health_router.db_manager, "ping", _always_up)
 
     transport = httpx.ASGITransport(app=app)
     app.dependency_overrides.clear()
@@ -817,10 +811,209 @@ async def test_owasp_security_headers_allow_same_origin_camera(monkeypatch) -> N
 
     assert resp_health.status_code == 200
     assert resp_health.headers.get("content-security-policy") == "default-src 'none'; frame-ancestors 'none'"
+    health_json = resp_health.json()
+    assert set(health_json.keys()) == {"status", "service", "timestamp"}
+    assert health_json["status"] == "UP"
+    assert health_json["service"] == "ai-service"
     health_text = resp_health.text
-    assert "keyMask" not in health_text
-    assert "gsk_" not in health_text
+    for forbidden_key in (
+        "providers",
+        "model",
+        "configuredKeys",
+        "totalKeys",
+        "database",
+        "backend",
+        "keyMask",
+        "gsk_",
+    ):
+        assert forbidden_key not in health_text
+
+
+async def test_health_strips_telemetry_and_router_status_requires_admin(monkeypatch) -> None:
+    from app.routers import health as health_router
+
+    db_up = True
+
+    async def _ping() -> bool:
+        return db_up
+
+    monkeypatch.setattr(health_router.db_manager, "ping", _ping)
+    monkeypatch.setattr("app.core.security.settings.HUST_POWER_AUTH_SECRET", TEST_AUTH_SECRET)
+    monkeypatch.setattr("app.core.security.settings.HUST_POWER_JWT_ISSUER", TEST_JWT_ISSUER)
+
+    accounts: dict[str, dict[str, Any]] = {
+        "20235768": {
+            "id": 10,
+            "username": "20235768",
+            "role": "ROLE_STUDENT",
+            "display_name": "Student",
+            "student_code": "20235768",
+            "counter_code": None,
+            "enabled": True,
+            "must_set_password": False,
+            "token_version": 1,
+        },
+        "staff_d9": {
+            "id": 2,
+            "username": "staff_d9",
+            "role": "ROLE_STAFF",
+            "display_name": "Staff D9",
+            "student_code": None,
+            "counter_code": "D9-T1",
+            "enabled": True,
+            "must_set_password": False,
+            "token_version": 1,
+        },
+        "admin_hust": {
+            "id": 1,
+            "username": "admin_hust",
+            "role": "ROLE_ADMIN",
+            "display_name": "Admin",
+            "student_code": None,
+            "counter_code": None,
+            "enabled": True,
+            "must_set_password": False,
+            "token_version": 1,
+        },
+    }
+
+    async def fake_fetch(username: str) -> dict[str, Any] | None:
+        return accounts.get(username)
+
+    monkeypatch.setattr("app.core.security.fetch_app_user_by_username", fake_fetch)
+    monkeypatch.setattr(
+        admin_router,
+        "config_service",
+        type("CfgStub", (), {"get_config": lambda _s, force_refresh=False: _async_val(AiConfigView())})(),
+    )
+    runtime_state.set_llm_router(
+        LlmRouter(groq_keys=["gsk_test_1234567890"], openrouter_keys=["sk-or-v1-abcdefghij1234"])
+    )
+    app.dependency_overrides.clear()
+
+    stu_jwt = mint_hs256_jwt(sub="20235768", role="ROLE_STUDENT", student_code="20235768", ver=1)
+    staff_jwt = mint_hs256_jwt(
+        sub="staff_d9", role="ROLE_STAFF", counter_code="D9-T1", student_code=None, ver=1
+    )
+    admin_jwt = mint_hs256_jwt(sub="admin_hust", role="ROLE_ADMIN", student_code=None, ver=1)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r_up = await client.get("/api/v1/ai/health")
+        assert r_up.status_code == 200
+        assert set(r_up.json().keys()) == {"status", "service", "timestamp"}
+        assert r_up.json()["status"] == "UP"
+
+        db_up = False
+        r_down = await client.get("/api/v1/ai/health")
+        assert r_down.status_code == 503
+        assert set(r_down.json().keys()) == {"status", "service", "timestamp"}
+        assert r_down.json()["status"] == "DOWN"
+
+        assert (await client.get("/api/v1/ai/admin/router-status")).status_code == 401
+        assert (
+            await client.get("/api/v1/ai/admin/router-status", headers={"Authorization": f"Bearer {stu_jwt}"})
+        ).status_code == 403
+        assert (
+            await client.get(
+                "/api/v1/ai/admin/router-status", headers={"Authorization": f"Bearer {staff_jwt}"}
+            )
+        ).status_code == 403
+
+        r_admin = await client.get(
+            "/api/v1/ai/admin/router-status",
+            headers={"Authorization": f"Bearer {admin_jwt}"},
+        )
+        assert r_admin.status_code == 200
+        assert "providers" in r_admin.json()
+        assert "keys" in r_admin.json()
 
 
 async def _async_val(val: Any) -> Any:
     return val
+
+
+def test_localized_errors_include_r14_b4_codes_and_service_unavailable() -> None:
+    from app.core.errors import _MESSAGES, localized_error_text
+
+    required_codes = (
+        "FORBIDDEN_WALK_IN_DISABLED",
+        "CONFLICT_WRONG_COUNTER",
+        "FORBIDDEN_COUNTER_SCOPE",
+        "SERVICE_UNAVAILABLE",
+    )
+    for code in required_codes:
+        assert code in _MESSAGES, f"Missing error code in _MESSAGES: {code}"
+        for lang in ("vi", "en", "ja"):
+            assert lang in _MESSAGES[code], f"Missing lang={lang} for {code}"
+            title, detail = localized_error_text(code, lang, "FALLBACK_T", "FALLBACK_D")
+            assert title and title != "FALLBACK_T"
+            assert detail and detail != "FALLBACK_D"
+
+
+async def test_empty_auth_secret_returns_503_service_unavailable_localized(monkeypatch) -> None:
+    sample_jwt = mint_hs256_jwt(sub="admin_hust", role="ROLE_ADMIN", student_code=None, ver=1)
+
+    for blank_secret in ("", "   "):
+        for lang, expected_title_substr in (
+            ("vi", "tạm thời"),
+            ("en", "unavailable"),
+            ("ja", "利用不可"),
+        ):
+            req = _make_request(
+                headers=[
+                    (b"authorization", f"Bearer {sample_jwt}".encode("ascii")),
+                    (b"accept-language", lang.encode("ascii")),
+                ]
+            )
+            try:
+                await verify_request_principal(
+                    req,
+                    auth_secret=blank_secret,
+                    jwt_issuer=TEST_JWT_ISSUER,
+                )
+                raise AssertionError(f"Expected 503 SERVICE_UNAVAILABLE for blank secret ({lang})")
+            except ApiProblemError as exc:
+                assert exc.status_code == 503
+                assert exc.code == "SERVICE_UNAVAILABLE"
+                assert "HUST_POWER_AUTH_SECRET" in exc.detail
+                assert expected_title_substr in exc.title.lower()
+
+    # Over ASGI HTTP route, empty HUST_POWER_AUTH_SECRET with Bearer JWT returns 503 (never 401)
+    monkeypatch.setattr("app.core.security.settings.HUST_POWER_AUTH_SECRET", "")
+    app.dependency_overrides.clear()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp_admin = await client.get(
+            "/api/v1/ai/admin/config",
+            headers={"Authorization": f"Bearer {sample_jwt}", "Accept-Language": "en"},
+        )
+        assert resp_admin.status_code == 503
+        assert resp_admin.json()["code"] == "SERVICE_UNAVAILABLE"
+
+        # Without a token, anonymous caller still receives 401 UNAUTHORIZED_STAFF
+        resp_anon = await client.get("/api/v1/ai/admin/config")
+        assert resp_anon.status_code == 401
+        assert resp_anon.json()["code"] == "UNAUTHORIZED_STAFF"
+
+
+async def test_student_session_jwt_rejected_401_over_http_routes(monkeypatch) -> None:
+    monkeypatch.setattr("app.core.security.settings.HUST_POWER_AUTH_SECRET", TEST_AUTH_SECRET)
+    monkeypatch.setattr("app.core.security.settings.HUST_POWER_JWT_ISSUER", TEST_JWT_ISSUER)
+    ephemeral_jwt = mint_hs256_jwt(
+        sub="20239991",
+        role="ROLE_STUDENT",
+        student_code="20239991",
+        am="student_session",
+    )
+    app.dependency_overrides.clear()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/ai/chat",
+            headers={"Authorization": f"Bearer {ephemeral_jwt}"},
+            json={"message": "hello", "language": "vi", "stream": False},
+        )
+        assert resp.status_code == 401
+        assert resp.json()["code"] == "UNAUTHORIZED_STAFF"
+

@@ -125,6 +125,7 @@ export class TestTracker {
           const res = await client.staffReturn(staffToken, loan.loanId, {
             counterId: loan.counterId,
             conditionNote: "E2E automated cleanup",
+            returnedUnitStatus: "AVAILABLE",
           });
           if (res.status === 200) {
             summary.returnedLoans += 1;

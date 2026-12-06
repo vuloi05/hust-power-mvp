@@ -22,7 +22,7 @@
 
 ```json
 {
-  "type": "https://powerlink.hust.edu.vn/problems/validation-error",
+  "type": "https://hustpower.id.vn/problems/validation-error",
   "title": "Request validation failed",
   "status": 400,
   "detail": "One or more request fields or headers failed validation.",
@@ -39,7 +39,7 @@
 
 ```json
 {
-  "type": "https://powerlink.hust.edu.vn/problems/out-of-stock",
+  "type": "https://hustpower.id.vn/problems/out-of-stock",
   "title": "Counter out of 100W power banks",
   "status": 409,
   "detail": "Counter TQB-T4 currently has 0 available 100W power banks.",
@@ -63,9 +63,9 @@
 
 - **`400 Bad Request`**: `VALIDATION_ERROR` (kèm mảng `violations` cho lỗi ràng buộc `@Valid` trên DTO, tham số truy vấn và header `X-Student-Code`), `INVALID_RESET_CODE` (mã đặt lại mật khẩu không hợp lệ, hết hạn hoặc quá `5` lần nhập sai).
 - **`401 Unauthorized`**: `INVALID_CREDENTIALS` (sai tên đăng nhập/mật khẩu hoặc tài khoản bị vô hiệu hóa), `UNAUTHORIZED_STAFF` (thiếu/hết hạn/đã thu hồi cookie phiên hoặc Bearer token).
-- **`403 Forbidden`**: `FORBIDDEN_STUDENT_SCOPE` (lỗi IDOR lệch phạm vi sinh viên hoặc không đủ quyền vai trò, ví dụ `STUDENT` gọi `/api/v1/staff/**` hoặc `/api/v1/admin/**`, `STAFF` gọi `/api/v1/admin/**`).
+- **`403 Forbidden`**: `FORBIDDEN_STUDENT_SCOPE` (lỗi IDOR lệch phạm vi sinh viên hoặc không đủ quyền vai trò, ví dụ `STUDENT` gọi `/api/v1/staff/**` hoặc `/api/v1/admin/**`, `STAFF` gọi `/api/v1/admin/**`), `FORBIDDEN_COUNTER_SCOPE` (`ROLE_STAFF` thao tác ngoài quầy trực `assignedCounterId` được phân công), `FORBIDDEN_WALK_IN_DISABLED` (từ chối cho mượn trực tiếp đối với sinh viên chưa đăng ký khi `allowWalkInUnregisteredCheckout` là `false`).
 - **`404 Not Found`**: `RESOURCE_NOT_FOUND` (không tìm thấy mã bàn, phòng, giữ chỗ, lượt mượn, tài khoản, báo cáo hoặc quầy).
-- **`409 Conflict`**: `OUT_OF_STOCK`, `NO_FREE_PORTS`, `ACTIVE_LIMIT_REACHED`, `HOLD_EXPIRED`, `DUPLICATE_USER`, `INVALID_STATE_TRANSITION` (bao gồm quy tắc bảo vệ admin cuối cùng hoặc chống tự khóa).
+- **`409 Conflict`**: `OUT_OF_STOCK`, `NO_FREE_PORTS`, `ACTIVE_LIMIT_REACHED`, `HOLD_EXPIRED`, `CONFLICT_WRONG_COUNTER` (giao pin cho phiếu giữ chỗ `power_holds` thuộc quầy khác), `DUPLICATE_USER`, `INVALID_STATE_TRANSITION` (bao gồm quy tắc bảo vệ admin cuối cùng hoặc chống tự khóa).
 - **`429 Too Many Requests`**: `RATE_LIMIT_EXCEEDED` (kèm header `Retry-After` và `X-RateLimit-Remaining`).
 - **`503 Service Unavailable`**: Lỗi kết nối cơ sở dữ liệu hoặc đầu dò sẵn sàng (`GET /api/health`, `GET /actuator/health`), hoặc `MAIL_DELIVERY_FAILED` khi gửi SMTP thất bại tại `/api/v1/auth/forgot-password`.
 
@@ -131,7 +131,7 @@ Mọi phản hồi cấp phiên đều trả về `AuthResponse` (`{ token, expi
   - Yêu cầu: `{ "newPassword": "<8..100>" }`. Lưu mật khẩu BCrypt, đặt `mustSetPassword=false`, nâng cấp `GOOGLE -> LOCAL_AND_GOOGLE`, tăng `token_version`, thu hồi refresh token cũ và trả `200 AuthResponse` kèm cookie xoay vòng.
 - **`POST /api/v1/auth/forgot-password`** (Công khai, `Cache-Control: no-store`, `BucketGroup.PASSWORD_RESET` `15`/60s mỗi IP):
   - Yêu cầu: `{ "identifier": "<username | studentCode | email>" }` (`@NotBlank @Size(max = 254)`, từ chối NUL-byte).
-  - Trả về `200 OK` đồng nhất chống liệt kê tài khoản: `{ "accepted": true, "expiresInMinutes": 15, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewCode": "<mã 8 ký tự hoặc null>", "message": "..." }`. `sandboxPreviewCode` luôn là `null` ở `prod`, `smtp`/`disabled`, hoặc tài khoản không tồn tại/bị khóa. Lỗi: `400 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `503 MAIL_DELIVERY_FAILED` (thu hồi mã vừa phát nếu gửi SMTP lỗi).
+  - Trả về `200 OK` đồng nhất chống liệt kê tài khoản: `{ "accepted": true, "expiresInMinutes": 15, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewCode": "<mã 8 ký tự hoặc null>", "message": "..." }`. `sandboxPreviewCode` luôn là `null` ở `prod`, `smtp`/`disabled`, với `ROLE_STAFF`/`ROLE_ADMIN`, hoặc tài khoản không tồn tại/bị khóa. Lỗi: `400 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `503 MAIL_DELIVERY_FAILED` (thu hồi mã vừa phát nếu gửi SMTP lỗi).
 - **`POST /api/v1/auth/reset-password`** (Công khai, `Cache-Control: no-store`, `BucketGroup.PASSWORD_RESET` `15`/60s mỗi IP):
   - Yêu cầu: `{ "identifier": "<tối đa 254>", "code": "<6..128>", "newPassword": "<8..100, không trim>" }`.
   - So sánh SHA-256 hằng thời gian trong `REQUIRES_NEW` (khóa sau `5` lần sai -> `400 INVALID_RESET_CODE`). Khi thành công: cập nhật `BCrypt`, tắt `mustSetPassword`, nâng cấp `GOOGLE -> LOCAL_AND_GOOGLE`, tăng `token_version`, thu hồi toàn bộ `user_refresh_tokens` và access token trong bộ nhớ đệm, rồi trả `200 OK` `{ "reset": true, "message": "..." }`.
@@ -141,9 +141,8 @@ Mọi phản hồi cấp phiên đều trả về `AuthResponse` (`{ token, expi
   - Thu hồi họ refresh token, tăng `app_users.token_version`, thu hồi `jti` truy cập trong Caffeine, xóa cả hai cookie `HUST_POWER_SESSION` & `HUST_POWER_REFRESH` (`Max-Age=0`) và trả `204 No Content` (`Cache-Control: no-store`).
 - **`GET /api/v1/auth/me`**:
   - Kiểm tra cookie JWT hoặc `Authorization: Bearer <jwt>` đối chiếu trực tiếp với `app_users` (`enabled`, `role` và `token_version`), trả về `200 OK` `{ "user": AuthUserView }` (`Cache-Control: no-store`) hoặc `401`.
-- **Các Endpoint Tương thích ngược**:
-  - `POST /api/v1/auth/student-session` (`{ "studentCode": "20225678" }` -> `200 { token, studentCode, expiresAt }`, chặn tài khoản nhân viên/vô hiệu hóa với `403`).
-  - `POST /api/v1/auth/staff-login` (`{ "username": "staff_d9", "password": "<mật-khẩu-env-hoặc-demo>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`).
+- **Endpoint Tương thích ngược**:
+  - `POST /api/v1/auth/staff-login` (`{ "username": "staff_d9", "password": "<mật-khẩu-env-hoặc-demo>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`). (Endpoint không mật khẩu `POST /api/v1/auth/student-session` đã được gỡ bỏ.)
 
 ### 2.3 Tuần tự Xác thực, Xoay vòng JWT, Google OAuth2 & Quên mật khẩu
 
@@ -180,7 +179,7 @@ sequenceDiagram
 
 ### `GET /api/v1/shifts/current`
 
-Xác định ca học hiện tại từ `Clock` (`Asia/Ho_Chi_Minh`) và trả về đầy đủ 5 ca học có thể lựa chọn (`CA_1`, `CA_2`, `CA_3`, `CA_4`, `SELF_STUDY`).
+Xác định ca học hiện tại từ `Clock` (`Asia/Ho_Chi_Minh`) và trả về đầy đủ 5 ca học có thể lựa chọn (`CA_1`, `CA_2`, `CA_3`, `CA_4`, `SELF_STUDY`), kèm `checkInOpen` (`boolean`) và `activeCheckInShiftCode` (`string | null`, tính theo khung check-in hợp lệ cộng `earlyCheckInGraceMinutes`). Phản hồi luôn gắn `Cache-Control: no-store`.
 
 - **Khi đang trong ca học hoạt động (ví dụ `08:00` ICT)**:
 
@@ -203,12 +202,14 @@ Xác định ca học hiện tại từ `Clock` (`Asia/Ho_Chi_Minh`) và trả v
       { "id": 3, "code": "CA_3", "nameVi": "Ca 3 (Tiết 7–9)", "nameEn": "Shift 3 (Periods 7–9)", "nameJa": "3限シフト（7〜9時限）", "startTime": "12:30", "endTime": "15:00", "active": false },
       { "id": 4, "code": "CA_4", "nameVi": "Ca 4 (Tiết 10–12)", "nameEn": "Shift 4 (Periods 10–12)", "nameJa": "4限シフト（10〜12時限）", "startTime": "15:05", "endTime": "17:35", "active": false },
       { "id": 5, "code": "SELF_STUDY", "nameVi": "Giờ tự học", "nameEn": "Self-Study Window", "nameJa": "自習時間帯", "startTime": "17:45", "endTime": "21:30", "active": false }
-    ]
+    ],
+    "checkInOpen": true,
+    "activeCheckInShiftCode": "CA_1"
   }
   ```
 
 - **Khi đang ở khung `BETWEEN_SHIFTS` (ví dụ nghỉ giải lao `09:17` hoặc ban đêm `22:00`)**:
-  `currentShift.id` trả về ID tổng hợp ổn định (`0`), `startTime`/`endTime` phản ánh khung chuyển tiếp hiện tại, `active` có giá trị `false`, `nextShiftCode` chỉ rõ ca kế tiếp, và `allShifts` vẫn giữ nguyên 5 ca có thể lựa chọn:
+  `currentShift.id` trả về ID tổng hợp ổn định (`0`), `startTime`/`endTime` phản ánh khung chuyển tiếp hiện tại, `active` có giá trị `false`, `nextShiftCode` chỉ rõ ca kế tiếp, `checkInOpen` là `false` ngoài thời gian gia hạn (hoặc `true` kèm `activeCheckInShiftCode = nextShiftCode` trong cửa sổ gia hạn trước ca), và `allShifts` vẫn giữ nguyên 5 ca có thể lựa chọn:
 
   ```json
   {
@@ -223,7 +224,9 @@ Xác định ca học hiện tại từ `Clock` (`Asia/Ho_Chi_Minh`) và trả v
       "active": false,
       "nextShiftCode": "CA_1"
     },
-    "allShifts": [ "...5 selectable shifts (CA_1, CA_2, CA_3, CA_4, SELF_STUDY)..." ]
+    "allShifts": [ "...5 selectable shifts (CA_1, CA_2, CA_3, CA_4, SELF_STUDY)..." ],
+    "checkInOpen": false,
+    "activeCheckInShiftCode": null
   }
   ```
 
@@ -309,14 +312,17 @@ Mọi route `/api/v1/student/**` và alias tương thích ngược đều yêu c
 
 ### 5.3 Quầy trực Nhân viên (`STAFF` hoặc `ADMIN`)
 
-Mọi endpoint `/api/v1/staff/**` đều yêu cầu `ROLE_STAFF` hoặc `ROLE_ADMIN` (`401` khi chưa xác thực, `403` đối với `ROLE_STUDENT`), trả `400` (`VALIDATION_ERROR`) khi DTO `@Valid` sai, và trả `429` (`RATE_LIMIT_EXCEEDED`) khi vượt giới hạn tần suất:
+Mọi endpoint `/api/v1/staff/**` đều yêu cầu `ROLE_STAFF` (khóa chặt phạm vi vào `assignedCounterId` -> `403 FORBIDDEN_COUNTER_SCOPE` nếu sai quầy, trừ điểm cuối tra cứu hẹp chéo quầy và trả/đổi pin chéo quầy) hoặc `ROLE_ADMIN` (`401` khi chưa xác thực, `403` đối với `ROLE_STUDENT`), trả `400` (`VALIDATION_ERROR`) khi DTO `@Valid` sai, và trả `429` (`RATE_LIMIT_EXCEEDED`) khi vượt giới hạn tần suất:
 
-- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (lọc danh sách lượt mượn đang hoạt động/quá hạn/đã trả; hỗ trợ danh sách `status` phân tách bằng dấu phẩy như `ACTIVE,OVERDUE` và bỏ trống `counterId` để nhân viên quét QR/MSSV tìm lượt mượn đang mở trên toàn bộ các quầy khi trả hoặc đổi pin chéo quầy).
+- **`GET /api/v1/staff/loans?counterId=&status=&studentCode=`** -> `200 LoanResponse[]` (lọc danh sách lượt mượn đang hoạt động/quá hạn/đã trả; `ROLE_STAFF` chỉ thấy dữ liệu của quầy được gán).
+- **`GET /api/v1/staff/loans/lookup?studentCode=&loanQr=`** (`Cache-Control: no-store`) -> `200 StaffLoanLookupView[]` (`loanId`, `studentCode`, `counterId`, `counterCode`, `batterySerial`, `status`, `checkedOutAt`, `dueAt`, `hasExtensionCord`; loại bỏ `conditionNote` và lịch sử `RETURNED`). Tra cứu hẹp chéo quầy cho các lượt mượn `ACTIVE` / `OVERDUE`, yêu cầu truyền **đúng một** trong hai tham số `studentCode` chính xác hoặc `loanQr` (`powerlink://hold/<PL-...>/<studentCode>`, định dạng cũ `powerlink:hold:...` hoặc mã `PL-...`; thiếu cả hai hoặc truyền đồng thời cả hai trả `400 VALIDATION_ERROR`) để nhân viên quầy nhận xử lý trả/đổi pin chéo quầy trong khi `GET /api/v1/staff/loans` vẫn khóa phạm vi theo quầy.
+- **`GET /api/v1/staff/holds?counterId=&studentCode=&status=HELD`** -> `200 StaffHoldView[]` (danh sách giữ chỗ 5 phút đang chờ theo quầy; `ROLE_STAFF` bị giới hạn theo quầy được gán).
+- **`GET /api/v1/staff/counters/{counterId}/units`** & **`PATCH /api/v1/staff/counters/{counterId}/units/{unitId}`** (`{ status: "AVAILABLE" | "CHARGING" | "DAMAGED" | "MAINTENANCE", chargePercent?: 0..100 }`) -> tra cứu và cập nhật trạng thái từng viên pin tại quầy, giữ `lending_counters.available_batteries` khớp chính xác với số viên `AVAILABLE`.
 - **`POST /api/v1/staff/loans/checkout`** (`{ studentCodeOrQr, counterId, holdId?, needExtensionCord? }`)
-  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (mã `PL-xxxx` không khớp phiếu giữ chỗ nào, tuyệt đối không chuyển sang xuất pin khách lẻ) | `409 Conflict` (`OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` hỗ trợ chuẩn `powerlink://hold/<pickupCode>/<studentCode>`, định dạng cũ `POWERLINK:HOLD:<holdId>:<pickupCode>`, mã giữ chỗ `PL-xxxx`, và MSSV 8 chữ số / mã sinh viên hợp lệ (cho phép xuất pin khách lẻ cả với MSSV chưa seed như `20235776` vì `power_loans.student_code` không có khóa ngoại sang `app_users`).
-- **`POST /api/v1/staff/loans/{loanId}/return`** (`{ counterId, conditionNote? }`) -> `200 LoanResponse` (`status: "RETURNED"`, hoàn trả tồn kho nguyên tử).
-- **`POST /api/v1/staff/loans/{loanId}/swap`** (`{ counterId }`) -> `200 LoanResponse` (hoán đổi nguyên tử viên pin cạn lấy viên pin `100W` đầy điện theo `ORDER BY id ASC`).
-- **`POST /api/v1/staff/counters/{counterId}/restock`** (`{ addedBatteries?, addedExtensionCords? }`) -> `200 CounterSummary`.
+  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (mã `PL-xxxx` không khớp phiếu giữ chỗ nào, tuyệt đối không chuyển sang xuất pin khách lẻ) | `403 FORBIDDEN_COUNTER_SCOPE` (sai phạm vi quầy) | `403 FORBIDDEN_WALK_IN_DISABLED` (khách lẻ chưa đăng ký khi `allowWalkInUnregisteredCheckout=false`) | `409 Conflict` (`CONFLICT_WRONG_COUNTER` / `OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` hỗ trợ chuẩn `powerlink://hold/<pickupCode>/<studentCode>`, định dạng cũ `POWERLINK:HOLD:<holdId>:<pickupCode>`, mã giữ chỗ `PL-xxxx`, và MSSV 8 chữ số / mã sinh viên hợp lệ.
+- **`POST /api/v1/staff/loans/{loanId}/return`** (`{ counterId, conditionNote?, returnedUnitStatus?, returnedChargePercent? }`) -> `200 LoanResponse` (`status: "RETURNED"`). `returnedUnitStatus` mặc định là `CHARGING` (`returnedChargePercent=20`, hỗ trợ `CHARGING` | `DAMAGED` | `AVAILABLE`); chỉ `AVAILABLE` mới tăng tồn kho khả dụng.
+- **`POST /api/v1/staff/loans/{loanId}/swap`** (`{ counterId, returnedUnitStatus?, returnedChargePercent? }`) -> `200 LoanResponse` (hoán đổi nguyên tử viên pin cạn lấy viên pin `100W` đầy điện theo `ORDER BY id ASC`, pin trả về mặc định chuyển `CHARGING`).
+- **`POST /api/v1/staff/counters/{counterId}/restock`** (`{ addedBatteries?, addedExtensionCords? }`) -> `200 CounterSummary` (giới hạn bởi `HUST_POWER_MAX_RESTOCK_DELTA`, mặc định `50`).
 
 ### 5.4 Máy Trạng thái Mượn Pin 100W (`power_holds` & `power_loans`)
 
@@ -348,12 +354,13 @@ Cả 8 endpoint `/api/v1/admin/**` chỉ cho phép `ROLE_ADMIN` (`401` nếu ch�
 - **`PATCH /api/v1/admin/users/{id}`** (`{ password?, role?, displayName?, studentCode?, counterId?, counterCode?, enabled? }`) -> `200 AdminUserView` | `409 INVALID_STATE_TRANSITION` (chặn tự vô hiệu hóa, tự hạ quyền và chặn vô hiệu hóa/hạ quyền admin hoạt động cuối cùng).
 - **`GET /api/v1/admin/reports?status=OPEN|RESOLVED|DISMISSED`** -> `200 { reports: AdminReportView[] }`.
 - **`PATCH /api/v1/admin/reports/{id}`** (`{ status: "RESOLVED"|"DISMISSED", deskStatusAction?: "KEEP"|"SET_AVAILABLE"|"SET_MAINTENANCE", resolutionNote? }`) -> `200 AdminReportView`; tuân thủ thứ tự khóa `desks -> desk_sessions -> outlet_ports -> desk_reports`, bảo toàn bất biến `NO_OUTLET`, và xóa cache topology khi đổi trạng thái bàn.
+- **`GET /api/v1/admin/lending-settings`** & **`PATCH /api/v1/admin/lending-settings`** (`{ allowWalkInUnregisteredCheckout }`) -> đọc/cập nhật bảng cấu hình đơn `lending_settings` (`id=1`) và trả về `maxRestockDelta` hiện hành.
 
 ### 6.1 Endpoint Microservice AI (`/api/v1/ai/*`, `ai-service` Cổng nội bộ `8000` / Host `8000`)
 
 Được định tuyến qua Nginx (`proxy_buffering off` cho SSE) trước `/api/*`:
 
-- **`GET /api/v1/ai/health`** (Công khai) -> `200 { status, service: "ai-service", db, backend, providers, timestamp }`.
+- **`GET /api/v1/ai/health`** (Công khai) -> `200 { status, service: "ai-service", timestamp }` (chỉ trả trạng thái; không tiết lộ nhà cung cấp, model hay số lượng key).
 - **`POST /api/v1/ai/chat`** (Bắt buộc JWT/cookie đã xác thực -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; trả `401 UNAUTHORIZED_STAFF` khi chưa xác thực hoặc JWT giả mạo/hết hạn; `[TARGET]` gắn `Cache-Control: no-store` và `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Trả JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) hoặc SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`). Mọi kiểm thử tự động và `/browser` PHẢI dùng mock/fake (`npm run test:mock`, `pytest` fake) và TUYỆT ĐỐI KHÔNG spam upstream LLM thật.
 - **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Chỉ người dùng đã xác thực (`401 UNAUTHORIZED_STAFF` khi chưa đăng nhập, `403` IDOR, `409` xác nhận lặp/hết hạn; `[TARGET]` gắn `Cache-Control: no-store`). Thực thi hành động đã xác nhận qua `backend` bằng cơ chế chuyển tiếp token Zero-Trust.
 - **`GET/PUT /api/v1/ai/admin/config`**, **`GET /api/v1/ai/admin/router-status`**, **`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> Chỉ `ROLE_ADMIN` (`403` nếu khác vai trò).
@@ -366,7 +373,7 @@ Lược đồ DDL và dữ liệu mẫu DML được tách bạch theo quy ướ
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql` (phiên bản lẻ `V1, V3, V5...`, chỉ chứa DDL): hợp nhất toàn bộ `20` bảng, khóa ngoại, ràng buộc `CHECK`, `27` chỉ mục từng phần/duy nhất/bao phủ `INCLUDE` tường minh, và `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` bổ sung chỉ mục duy nhất từng phần `ux_power_loans_active_battery` (tổng `28` chỉ mục) và `5` ràng buộc `CHECK` thứ tự thời gian (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql` (phiên bản chẵn `V2, V4, V6...`, chỉ chứa DML): hợp nhất dữ liệu mẫu ban đầu (`14` tòa nhà, `5` `class_shifts`, `17` `rooms`, `287` `desks` với quy tắc `CENTER_NO_OUTLET` gắn `extension_cord_recommended = TRUE`, `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` với `TQB-T4 = 0/10`, `46` `battery_units` dùng `-07` `CHARGING` để giữ nguyên tồn kho `AVAILABLE`, `1` `staff_users` + `13` `app_users` mang sentinel `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, `rtk_stats(id=1)`).
-- Quy tắc bất biến sau hợp nhất: thay đổi DDL kế tiếp dùng `schema/V5__performance_indexes.sql` (`[TARGET]` Round 11 bổ sung các chỉ mục bao phủ/từng phần `idx_outlet_ports_desk_cover`, `idx_power_loans_active_counter_checkout`, `idx_power_holds_active_qr_lower`), dữ liệu seed kế tiếp dùng `seed/V4__*.sql`.
+- Quy tắc bất biến sau hợp nhất: thay đổi DDL tiến theo phiên bản lẻ (`schema/V5__performance_indexes.sql`, `schema/V7__r13_hardening.sql` bổ sung `lending_settings`, `desks.crowd_override_*`, chỉ mục chống trùng báo cáo `desk_reports` và trạng thái pin `DAMAGED`, cùng `schema/V9__r14_hardening.sql` bổ sung `bootstrap_disabled` trên `app_users`/`staff_users` và `desk_reports.expires_at` + `idx_desk_reports_open_expires`), dữ liệu seed theo phiên bản chẵn (`seed/V6__update_seed_staff_admin_emails.sql` chuyển email nhân viên/admin seed sang `*@hustpower.id.vn`, cùng `seed/V10__r14_bootstrap_and_report_hygiene.sql` đánh dấu tài khoản bị khóa bởi bootstrap, điền `expires_at`, hết hạn các phiếu `OPEN` quá hạn và sửa các bàn kẹt `RESOLVED` từ báo cáo cộng đồng), và dọn dữ liệu demo trong production qua `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (chỉ bật trong `application-prod.yml`).
 
 ### 7.1 Các Bảng Chính, Người dùng, Token, Bảng AI & Cột Không gian (`schema/V1`)
 
@@ -380,7 +387,7 @@ Lược đồ DDL và dữ liệu mẫu DML được tách bạch theo quy ướ
 | `desk_sessions` | `id`, `desk_id` (FK), `student_code`, `shift_id` (FK), `port_count`, `status` (`ACTIVE` \| `LEFT` \| `AUTO_RESET`), `checked_in_at`, `auto_reset_at`, `ended_at`. |
 | `desk_reports` | `id`, `desk_id` (FK), `student_code`, `reported_status`, `note`, `created_at`, cộng thêm các cột xử lý: `status` (`OPEN` \| `RESOLVED` \| `DISMISSED`), `resolved_at`, `resolved_by`, `resolution_note`. |
 | `lending_counters` | `id`, `code` (UNIQUE), `building_id` (FK), `floor_number`, `location_note_vi/en/ja`, `available_batteries`, `total_batteries`, `available_extension_cords`, `total_extension_cords`, `wattage`, `ports_spec`, `cables_included`, `round_pin_adapter_available`, `gaming_180w_advisory`, `CHECK (available_batteries >= 0 AND available_batteries <= total_batteries)`, `CHECK (available_extension_cords >= 0 AND available_extension_cords <= total_extension_cords)`. |
-| `battery_units` | `id`, `counter_id` (FK), `serial_code` (UNIQUE), `charge_percent`, `status` (`AVAILABLE` \| `LOANED` \| `CHARGING` \| `MAINTENANCE`). |
+| `battery_units` | `id`, `counter_id` (FK), `serial_code` (UNIQUE), `charge_percent`, `status` (`AVAILABLE` \| `LOANED` \| `CHARGING` \| `MAINTENANCE` \| `DAMAGED`). |
 | `power_holds` | `id`, `counter_id` (FK), `student_code`, `pickup_code` (UNIQUE), `qr_payload`, `need_extension_cord`, `laptop_battery_percent`, `status` (`HELD` \| `CONVERTED` \| `CANCELLED` \| `EXPIRED`), `held_at`, `expires_at`. |
 | `power_loans` | `id`, `counter_id` (FK), `battery_unit_id` (FK), `hold_id` (nullable FK), `student_code`, `has_extension_cord`, `status` (`ACTIVE` \| `RETURNED` \| `OVERDUE`), `checked_out_at`, `due_at`, `returned_at`, `extension_count`, `max_extensions`, `condition_note`. |
 | `app_users` | `id`, `username` (UNIQUE), `password_hash` (BCrypt, nullable cho tài khoản Google hoặc `!BOOTSTRAP_PENDING!`), `role` (`ROLE_STUDENT` \| `ROLE_STAFF` \| `ROLE_ADMIN`), `display_name`, `student_code` (UNIQUE), `email` (`ux_app_users_email_lower`), `auth_provider` (`LOCAL` \| `GOOGLE` \| `LOCAL_AND_GOOGLE`), `google_sub` (`ux_app_users_google_sub`), `must_set_password`, `token_version` (`>= 1`), `avatar_url`, `assigned_counter_id` (FK), `enabled`, `created_at`, `updated_at`, `chk_app_users_role_fields`. (Bảng `staff_users` giữ nguyên để tương thích ngược.) |

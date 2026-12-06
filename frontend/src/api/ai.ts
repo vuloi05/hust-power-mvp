@@ -1,10 +1,13 @@
 import { loadAppConfig } from '../config/env';
+import { translateProblemError, type TranslationDictionary } from '../i18n';
 import { apiClient, isAbortError, type ApiClient } from './client';
+import { getAuthMe } from './endpoints';
 import {
   ApiError,
   PROBLEM_CODES,
   isJsonContentType,
   parseApiError,
+  type AuthRefreshStatus,
   type ProblemCode,
 } from './problemDetail';
 import type {
@@ -194,6 +197,123 @@ export function getAiUsageAnalytics(
   });
 }
 
+export interface AiErrorResolution {
+  readonly message: string;
+  readonly kind: 'secret-mismatch' | 'unauthorized' | 'generic';
+}
+
+export function isAiAuthSecret503(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    Number((error as { status: unknown }).status) === 503 &&
+    'detail' in error &&
+    typeof (error as { detail?: unknown }).detail === 'string' &&
+    (error as { detail: string }).detail.includes('HUST_POWER_AUTH_SECRET')
+  );
+}
+
+function extractErrorStatus(error: unknown): number | null {
+  if (error instanceof ApiError) {
+    return error.status;
+  }
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    const parsed = Number((error as { status: unknown }).status);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function cloneAiStreamAuthError(
+  error: ApiError,
+  authRefreshStatus: AuthRefreshStatus,
+  authUnauthorizedDispatched: boolean,
+): ApiError {
+  return new ApiError({
+    status: error.status,
+    code: error.code,
+    detail: error.detail,
+    violations: error.violations,
+    suggestedAlternatives: error.suggestedAlternatives,
+    retryAfterSeconds: error.retryAfterSeconds,
+    rateLimitRemaining: error.rateLimitRemaining,
+    authRefreshStatus,
+    authUnauthorizedDispatched,
+  });
+}
+
+export async function resolveAiRequestError(params: {
+  readonly error: unknown;
+  readonly apiClient: ApiClient;
+  readonly t: TranslationDictionary;
+  readonly signal?: AbortSignal;
+  readonly onUnauthorized?: () => void;
+}): Promise<AiErrorResolution> {
+  const { error, apiClient: client, t, signal, onUnauthorized } = params;
+
+  if (isAiAuthSecret503(error)) {
+    return {
+      kind: 'secret-mismatch',
+      message: t.ai.authSecretMismatchDiagnostic,
+    };
+  }
+
+  const status = extractErrorStatus(error);
+  if (status === 401) {
+    if (error instanceof ApiError && error.authRefreshStatus === 'failed') {
+      if (!error.authUnauthorizedDispatched) {
+        onUnauthorized?.();
+      }
+      return {
+        kind: 'unauthorized',
+        message: translateProblemError(t, error),
+      };
+    }
+
+    if (error instanceof ApiError && error.authRefreshStatus === 'succeeded') {
+      return {
+        kind: 'secret-mismatch',
+        message: t.ai.authSecretMismatchDiagnostic,
+      };
+    }
+
+    try {
+      await getAuthMe(client, signal);
+      return {
+        kind: 'secret-mismatch',
+        message: t.ai.authSecretMismatchDiagnostic,
+      };
+    } catch (meError) {
+      if (isAbortError(meError) || signal?.aborted) {
+        return {
+          kind: 'generic',
+          message: translateProblemError(t, error),
+        };
+      }
+      const meStatus = extractErrorStatus(meError);
+      if (meStatus === 401) {
+        if (!(meError instanceof ApiError && meError.authUnauthorizedDispatched)) {
+          onUnauthorized?.();
+        }
+        return {
+          kind: 'unauthorized',
+          message: translateProblemError(t, meError),
+        };
+      }
+      return {
+        kind: 'generic',
+        message: translateProblemError(t, error),
+      };
+    }
+  }
+
+  return {
+    kind: 'generic',
+    message: translateProblemError(t, error),
+  };
+}
+
 export async function streamAiChat(
   options: StreamAiChatOptions,
 ): Promise<AiChatResponse | null> {
@@ -205,8 +325,9 @@ export async function streamAiChat(
   const nowFn = options.nowMs ?? (() => Date.now());
 
   async function executeStream(
-    isRetry: boolean,
+    retried: boolean,
     overrideToken?: string,
+    refreshSucceeded = false,
   ): Promise<AiChatResponse | null> {
     const headers = new Headers();
     headers.set('Accept', 'text/event-stream, application/json, application/problem+json');
@@ -240,24 +361,38 @@ export async function streamAiChat(
       const apiError = await parseApiError(response, nowFn());
       if (
         apiError.status === 401 &&
-        !isRetry &&
+        !retried &&
         !options.signal?.aborted &&
         options.refreshAuth
       ) {
-        const nextToken = await options.refreshAuth();
+        let freshToken: string | null | undefined;
+        try {
+          freshToken = await options.refreshAuth();
+        } catch {
+          freshToken = null;
+        }
         if (options.signal?.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
-        if (nextToken) {
-          return executeStream(true, nextToken);
+        const normalizedFresh = freshToken?.trim();
+        if (normalizedFresh) {
+          return executeStream(true, normalizedFresh, true);
         }
+        const dispatched = Boolean(options.onUnauthorized);
+        if (dispatched) {
+          options.onUnauthorized?.('/v1/ai/chat');
+        }
+        const failedError = cloneAiStreamAuthError(apiError, 'failed', dispatched);
+        options.onError?.(failedError);
+        throw failedError;
       }
 
-      if (!options.signal?.aborted && apiError.status === 401) {
-        options.onUnauthorized?.('/v1/ai/chat');
-      }
-      options.onError?.(apiError);
-      throw apiError;
+      const finalError =
+        apiError.status === 401
+          ? cloneAiStreamAuthError(apiError, refreshSucceeded ? 'succeeded' : 'skipped', false)
+          : apiError;
+      options.onError?.(finalError);
+      throw finalError;
     }
 
     const contentType = response.headers.get('content-type');

@@ -1,10 +1,20 @@
 export * from './contracts';
 export {
+  boxesOverlap,
+  resolveCampusLabelLayout,
+  type CampusLabelLayoutResult,
+  type PlacedCampusLabel,
+  type ProjectedBuildingAnchor,
+  type ScreenBox,
+} from './campusLabelLayout';
+export {
   HUST_CAMPUS_BOUNDS,
   HUST_DEFAULT_BUILDINGS,
   HUST_GATES,
   HUST_LANDMARKS,
   HUST_STREETS,
+  HUST_TQB_PLAZA_CENTER,
+  HUST_TQB_PLAZA_POLYGON,
   buildRoomDeskGeometry,
   findNearestPowerLinkBuilding,
   isContextualBuildingCode,

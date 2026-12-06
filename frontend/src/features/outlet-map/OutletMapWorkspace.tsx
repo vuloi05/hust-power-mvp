@@ -21,6 +21,7 @@ import type {
   ShiftCode,
 } from '../../api/types';
 import { Icon } from '../../components/Icon';
+import { useClock } from '../../config/clock';
 import { pickLocalizedName, useI18n } from '../../i18n';
 import { useLocation, useNavigate, useParams } from '../../router';
 import {
@@ -56,6 +57,106 @@ const INITIAL_FILTERS: OutletFilterState = {
 };
 
 const SPATIAL_VIEW_MODE_STORAGE_KEY = 'powerlink.spatial.viewMode';
+const SHIFT_BOUNDARY_BUFFER_MS = 250;
+const CLOCK_SKEW_MIN_BACKOFF_MS = 10_000;
+const MAX_SHIFT_TIMER_DELAY_MS = 21_600_000;
+const VISIBILITY_REFRESH_THROTTLE_MS = 1000;
+const HUST_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_BUILDING_BY_CODE = new Map<string, CampusBuildingItem>(
+  HUST_DEFAULT_BUILDINGS.map((item) => [item.code.toUpperCase(), item]),
+);
+
+export const SHIFT_RETRY_BACKOFF_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000];
+
+export function getShiftRefreshRetryDelayMs(retryAttempt: number): number | null {
+  if (
+    !Number.isInteger(retryAttempt) ||
+    retryAttempt < 0 ||
+    retryAttempt >= SHIFT_RETRY_BACKOFF_MS.length
+  ) {
+    return null;
+  }
+  return SHIFT_RETRY_BACKOFF_MS[retryAttempt] ?? null;
+}
+
+// Sorted [hour, minute] boundaries in Asia/Ho_Chi_Minh (ICT, fixed UTC+7)
+// covering every shift start/end and 15-minute early check-in grace edge.
+const HUST_SHIFT_BOUNDARIES_ICT: readonly (readonly [number, number])[] = [
+  [6, 30],
+  [6, 45],
+  [9, 5],
+  [9, 15],
+  [9, 20],
+  [11, 35],
+  [11, 50],
+  [12, 15],
+  [12, 30],
+  [14, 50],
+  [15, 0],
+  [15, 5],
+  [17, 30],
+  [17, 35],
+  [17, 45],
+  [21, 30],
+];
+
+function computeNextHustBoundaryMs(nowMs: number): number {
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const ictMs = safeNowMs + HUST_UTC_OFFSET_MS;
+  const ictDayStartMs = Math.floor(ictMs / ONE_DAY_MS) * ONE_DAY_MS;
+
+  for (const [hour, minute] of HUST_SHIFT_BOUNDARIES_ICT) {
+    const boundaryMs =
+      ictDayStartMs + (hour * 60 + minute) * 60_000 - HUST_UTC_OFFSET_MS;
+    if (boundaryMs > safeNowMs) {
+      return boundaryMs;
+    }
+  }
+
+  const [firstHour, firstMinute] = HUST_SHIFT_BOUNDARIES_ICT[0]!;
+  return (
+    ictDayStartMs +
+    ONE_DAY_MS +
+    (firstHour * 60 + firstMinute) * 60_000 -
+    HUST_UTC_OFFSET_MS
+  );
+}
+
+export function computeNextShiftBoundaryDelayMs(
+  shiftsData: CurrentShiftsResponse | null,
+  nowMs: number,
+): number {
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const rawBoundary = shiftsData?.nextBoundaryAt;
+  const parsedBoundaryMs =
+    typeof rawBoundary === 'string' && rawBoundary.trim().length > 0
+      ? Date.parse(rawBoundary)
+      : Number.NaN;
+
+  if (Number.isFinite(parsedBoundaryMs) && parsedBoundaryMs > safeNowMs) {
+    const delayMs = parsedBoundaryMs - safeNowMs + SHIFT_BOUNDARY_BUFFER_MS;
+    return Math.min(
+      MAX_SHIFT_TIMER_DELAY_MS,
+      Math.max(SHIFT_BOUNDARY_BUFFER_MS, delayMs),
+    );
+  }
+
+  // When client clock is ahead of server (nextBoundaryAt <= nowMs), enforce a safe
+  // fallback boundary + minimum backoff so clock skew never causes a 250ms loop.
+  const hasClockSkewStaleBoundary =
+    Number.isFinite(parsedBoundaryMs) && parsedBoundaryMs <= safeNowMs;
+  const fallbackBoundaryMs = computeNextHustBoundaryMs(safeNowMs);
+  const fallbackDelayMs = fallbackBoundaryMs - safeNowMs + SHIFT_BOUNDARY_BUFFER_MS;
+  const minDelayMs = hasClockSkewStaleBoundary
+    ? CLOCK_SKEW_MIN_BACKOFF_MS
+    : SHIFT_BOUNDARY_BUFFER_MS;
+
+  return Math.min(
+    MAX_SHIFT_TIMER_DELAY_MS,
+    Math.max(minDelayMs, fallbackDelayMs),
+  );
+}
 
 function readStoredSpatialViewMode(): SpatialViewMode {
   if (typeof window === 'undefined') {
@@ -106,6 +207,7 @@ export function OutletMapWorkspace({
   legendSlot,
 }: OutletMapWorkspaceProps) {
   const { language, t } = useI18n();
+  const { nowMs } = useClock();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const routeParams = useParams<{ buildingCode?: string; roomCode?: string }>();
@@ -162,12 +264,20 @@ export function OutletMapWorkspace({
   const [roomsLoadError, setRoomsLoadError] = useState<string | null>(null);
 
   const tRef = useRef(t);
+  const nowMsRef = useRef(nowMs);
   const unmountAbortRef = useRef<AbortController | null>(null);
   const checkingInRef = useRef<boolean>(false);
   const switchingDeskRef = useRef<boolean>(false);
   const reportingRef = useRef<boolean>(false);
   const lastHandledJumpSeqRef = useRef<number>(0);
   const lastHandledDeskMutationSeqRef = useRef<number>(deskMutationSeq);
+  const shiftsAbortRef = useRef<AbortController | null>(null);
+  const shiftsSeqRef = useRef<number>(0);
+  const shiftRetryTimeoutRef = useRef<number | null>(null);
+  const shiftBoundaryFallbackTimeoutRef = useRef<number | null>(null);
+  const shiftRetryAttemptRef = useRef<number>(0);
+  const shiftsDataRef = useRef<CurrentShiftsResponse | null>(shiftsData);
+  const lastShiftVisibilitySyncMsRef = useRef<number>(Number.NEGATIVE_INFINITY);
   const buildingsAbortRef = useRef<AbortController | null>(null);
   const buildingsSeqRef = useRef<number>(0);
   const roomsAbortRef = useRef<AbortController | null>(null);
@@ -177,6 +287,12 @@ export function OutletMapWorkspace({
   const buildingRoomsAbortRef = useRef<AbortController | null>(null);
   const buildingRoomsSeqRef = useRef<number>(0);
   const roomsRef = useRef<readonly RoomSummary[]>([]);
+  const filtersRef = useRef(filters);
+  const selectedShiftCodeRef = useRef(selectedShiftCode);
+  const levelRef = useRef(level);
+  const selectedBuildingCodeRef = useRef(selectedBuildingCode);
+  const roomMapRef = useRef(roomMap);
+  const selectedDeskIdRef = useRef(selectedDeskId);
   const lastSyncedMapPathRef = useRef<string | null>(
     isMapRoute && !routeParams.buildingCode && !routeParams.roomCode
       ? pathname
@@ -204,25 +320,97 @@ export function OutletMapWorkspace({
   }, [t]);
 
   useEffect(() => {
+    nowMsRef.current = nowMs;
+  }, [nowMs]);
+
+  useEffect(() => {
+    shiftsDataRef.current = shiftsData;
+  }, [shiftsData]);
+
+  useEffect(() => {
     roomsRef.current = rooms;
   }, [rooms]);
+
+  useEffect(() => {
+    filtersRef.current = filters;
+    selectedShiftCodeRef.current = selectedShiftCode;
+    levelRef.current = level;
+    selectedBuildingCodeRef.current = selectedBuildingCode;
+    roomMapRef.current = roomMap;
+    selectedDeskIdRef.current = selectedDeskId;
+  }, [
+    filters,
+    level,
+    roomMap,
+    selectedBuildingCode,
+    selectedDeskId,
+    selectedShiftCode,
+  ]);
+
+  const refreshCurrentShiftsRef = useRef<() => Promise<void>>(async () => {});
+
+  const clearShiftRetryTimer = useCallback(() => {
+    if (typeof window === 'undefined') {
+      shiftRetryTimeoutRef.current = null;
+      shiftBoundaryFallbackTimeoutRef.current = null;
+      return;
+    }
+    if (shiftRetryTimeoutRef.current !== null) {
+      window.clearTimeout(shiftRetryTimeoutRef.current);
+      shiftRetryTimeoutRef.current = null;
+    }
+    if (shiftBoundaryFallbackTimeoutRef.current !== null) {
+      window.clearTimeout(shiftBoundaryFallbackTimeoutRef.current);
+      shiftBoundaryFallbackTimeoutRef.current = null;
+    }
+  }, []);
+
+  const scheduleShiftRefreshRetry = useCallback(() => {
+    if (unmountAbortRef.current?.signal.aborted || typeof window === 'undefined') {
+      return;
+    }
+    clearShiftRetryTimer();
+    const retryDelayMs = getShiftRefreshRetryDelayMs(shiftRetryAttemptRef.current);
+    if (retryDelayMs !== null) {
+      shiftRetryAttemptRef.current += 1;
+      shiftRetryTimeoutRef.current = window.setTimeout(() => {
+        shiftRetryTimeoutRef.current = null;
+        void refreshCurrentShiftsRef.current();
+      }, retryDelayMs);
+      return;
+    }
+    if (shiftsDataRef.current !== null) {
+      const fallbackDelayMs = computeNextShiftBoundaryDelayMs(
+        shiftsDataRef.current,
+        nowMsRef.current(),
+      );
+      shiftBoundaryFallbackTimeoutRef.current = window.setTimeout(() => {
+        shiftBoundaryFallbackTimeoutRef.current = null;
+        shiftRetryAttemptRef.current = 0;
+        void refreshCurrentShiftsRef.current();
+      }, fallbackDelayMs);
+    }
+  }, [clearShiftRetryTimer]);
 
   useEffect(() => {
     const unmountController = new AbortController();
     unmountAbortRef.current = unmountController;
     return () => {
       unmountController.abort();
+      clearShiftRetryTimer();
+      shiftsAbortRef.current?.abort();
       buildingsAbortRef.current?.abort();
       roomsAbortRef.current?.abort();
       roomDetailAbortRef.current?.abort();
       buildingRoomsAbortRef.current?.abort();
     };
-  }, []);
+  }, [clearShiftRetryTimer]);
 
   const buildings = useMemo<readonly CampusBuildingItem[]>(() => {
     const baseList =
       rawBuildings.length > 0 ? rawBuildings : HUST_DEFAULT_BUILDINGS;
     return baseList.map((building) => {
+      const layoutSpec = DEFAULT_BUILDING_BY_CODE.get(building.code.toUpperCase());
       const matchingCounters = counters.filter(
         (counter) => counter.buildingCode === building.code,
       );
@@ -230,8 +418,24 @@ export function OutletMapWorkspace({
         matchingCounters.length > 0
           ? matchingCounters.map((c) => c.code).join(' / ')
           : undefined;
+      if (!layoutSpec) {
+        return {
+          ...building,
+          lendingCounterCode,
+        };
+      }
       return {
         ...building,
+        mapX: layoutSpec.mapX,
+        mapZ: layoutSpec.mapZ,
+        footprintW: layoutSpec.footprintW,
+        footprintD: layoutSpec.footprintD,
+        height: layoutSpec.height,
+        floors: layoutSpec.floors,
+        silhouetteType: layoutSpec.silhouetteType,
+        rotationY: layoutSpec.rotationY,
+        footprintPolygon: layoutSpec.footprintPolygon,
+        parts: layoutSpec.parts,
         lendingCounterCode,
       };
     });
@@ -341,6 +545,7 @@ export function OutletMapWorkspace({
   // Load initial shifts, buildings, and rooms on mount.
   useEffect(() => {
     const controller = new AbortController();
+    const initialShiftsSeq = ++shiftsSeqRef.current;
     const initialRoomsSeq = ++roomsSeqRef.current;
 
     async function loadInitial() {
@@ -351,12 +556,18 @@ export function OutletMapWorkspace({
         getRooms({}, apiClient, controller.signal),
       ]);
 
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || unmountAbortRef.current?.signal.aborted) {
         return;
       }
 
-      if (shiftRes.status === 'fulfilled') {
-        setShiftsData(shiftRes.value);
+      if (shiftsSeqRef.current === initialShiftsSeq) {
+        if (shiftRes.status === 'fulfilled') {
+          shiftRetryAttemptRef.current = 0;
+          clearShiftRetryTimer();
+          setShiftsData(shiftRes.value);
+        } else if (!isAbortError(shiftRes.reason)) {
+          scheduleShiftRefreshRetry();
+        }
       }
 
       if (buildingsRes.status === 'fulfilled') {
@@ -379,7 +590,7 @@ export function OutletMapWorkspace({
 
     void loadInitial();
     return () => controller.abort();
-  }, [apiClient, handleApiError]);
+  }, [apiClient, clearShiftRetryTimer, handleApiError, scheduleShiftRefreshRetry]);
 
   const refreshBuildings = useCallback(async () => {
     buildingsAbortRef.current?.abort();
@@ -489,6 +700,131 @@ export function OutletMapWorkspace({
     },
     [apiClient],
   );
+
+  const loadBuildingOverviewRoomsRef = useRef(loadBuildingOverviewRooms);
+  const loadRoomDetailRef = useRef(loadRoomDetail);
+
+  useEffect(() => {
+    loadBuildingOverviewRoomsRef.current = loadBuildingOverviewRooms;
+    loadRoomDetailRef.current = loadRoomDetail;
+  }, [loadBuildingOverviewRooms, loadRoomDetail]);
+
+  const refreshCurrentShifts = useCallback(async () => {
+    clearShiftRetryTimer();
+    shiftsAbortRef.current?.abort();
+    const controller = new AbortController();
+    shiftsAbortRef.current = controller;
+    const seq = ++shiftsSeqRef.current;
+
+    try {
+      const nextShifts = await getCurrentShifts(apiClient, controller.signal);
+      if (
+        controller.signal.aborted ||
+        unmountAbortRef.current?.signal.aborted ||
+        seq !== shiftsSeqRef.current
+      ) {
+        return;
+      }
+      shiftRetryAttemptRef.current = 0;
+      clearShiftRetryTimer();
+      setShiftsData(nextShifts);
+
+      const activeFilters = filtersRef.current;
+      const activeShiftCode = selectedShiftCodeRef.current;
+      const activeLevel = levelRef.current;
+      const activeRoomMap = roomMapRef.current;
+      const activeBuildingCode =
+        selectedBuildingCodeRef.current ??
+        activeRoomMap?.room.buildingCode ??
+        (activeFilters.buildingCode || null);
+      const activeDeskId = selectedDeskIdRef.current;
+
+      const syncTasks: Promise<unknown>[] = [
+        refreshBuildings(),
+        refreshFilteredRooms(activeFilters, activeShiftCode),
+      ];
+      if (
+        activeBuildingCode &&
+        (activeLevel === 'building' || selectedBuildingCodeRef.current !== null)
+      ) {
+        syncTasks.push(
+          loadBuildingOverviewRoomsRef.current(activeBuildingCode, activeShiftCode),
+        );
+      }
+      if (activeLevel === 'room' && activeRoomMap) {
+        syncTasks.push(
+          loadRoomDetailRef.current(
+            activeRoomMap.room.code,
+            activeShiftCode,
+            activeDeskId ?? undefined,
+          ),
+        );
+      }
+      await Promise.allSettled(syncTasks);
+    } catch (error) {
+      if (
+        isAbortError(error) ||
+        controller.signal.aborted ||
+        unmountAbortRef.current?.signal.aborted ||
+        seq !== shiftsSeqRef.current
+      ) {
+        return;
+      }
+      scheduleShiftRefreshRetry();
+    }
+  }, [
+    apiClient,
+    clearShiftRetryTimer,
+    refreshBuildings,
+    refreshFilteredRooms,
+    scheduleShiftRefreshRetry,
+  ]);
+
+  useEffect(() => {
+    refreshCurrentShiftsRef.current = refreshCurrentShifts;
+  }, [refreshCurrentShifts]);
+
+  // Schedule deterministic refresh right after the next shift or grace boundary.
+  useEffect(() => {
+    if (!shiftsData || typeof window === 'undefined') {
+      return undefined;
+    }
+    const delayMs = computeNextShiftBoundaryDelayMs(shiftsData, nowMs());
+    const timeoutId = window.setTimeout(() => {
+      void refreshCurrentShiftsRef.current();
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timeoutId);
+      clearShiftRetryTimer();
+    };
+  }, [clearShiftRetryTimer, nowMs, shiftsData]);
+
+  // Keep visibilitychange listener ref-stable across filter/room navigation changes.
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return undefined;
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        return;
+      }
+      const currentNowMs = nowMsRef.current();
+      if (
+        currentNowMs - lastShiftVisibilitySyncMsRef.current <
+        VISIBILITY_REFRESH_THROTTLE_MS
+      ) {
+        return;
+      }
+      lastShiftVisibilitySyncMsRef.current = currentNowMs;
+      void refreshCurrentShiftsRef.current();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   // Handle cross-tab jump from PinnedActiveBar once without replaying on tab switches.
   useEffect(() => {
@@ -913,7 +1249,6 @@ export function OutletMapWorkspace({
           deskId,
           {
             studentCode: identity.studentCode,
-            shiftCode: sanitizeShiftCode(selectedShiftCode),
             portCount,
           },
           apiClient,
@@ -954,7 +1289,6 @@ export function OutletMapWorkspace({
       apiClient,
       handleApiError,
       requireStudentIdentity,
-      selectedShiftCode,
       setActionBanner,
       setActiveDesk,
       syncWorkspaceAfterDeskMutation,
@@ -1011,7 +1345,6 @@ export function OutletMapWorkspace({
           newDeskId,
           {
             studentCode: identity.studentCode,
-            shiftCode: sanitizeShiftCode(selectedShiftCode),
             portCount,
           },
           apiClient,
@@ -1058,7 +1391,6 @@ export function OutletMapWorkspace({
       handleApiError,
       handleCheckIn,
       requireStudentIdentity,
-      selectedShiftCode,
       setActionBanner,
       setActiveDesk,
       syncWorkspaceAfterDeskMutation,
@@ -1526,6 +1858,7 @@ export function OutletMapWorkspace({
             activeUserDeskId={activeUserDeskId}
             activeDesk={activeDesk}
             activeDeskPortCount={activeDeskPortCount}
+            shiftsData={shiftsData}
             onClose={handleCloseInspector}
             onCheckIn={handleCheckIn}
             onSwitchDesk={handleSwitchDesk}

@@ -272,8 +272,12 @@ describe('SpatialStage', () => {
     const banner = screen.getByText(/Mã phòng đã nhận diện: C7-E301/);
     expect(banner.textContent).toBe('Mã phòng đã nhận diện: C7-E301');
 
-    fireEvent.click(screen.getByRole('button', { name: /Đi tới tòa D9 gần nhất/ }));
-    expect(onJumpToNearestActive).toHaveBeenCalledWith('D9');
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: new RegExp(`Đi tới tòa ${nearest.building.code} gần nhất`),
+      }),
+    );
+    expect(onJumpToNearestActive).toHaveBeenCalledWith(nearest.building.code);
   });
 
   it('resets ErrorBoundary via retrySeq when retrying 3D even if parent keeps viewMode="3d"', async () => {
@@ -728,5 +732,156 @@ describe('SpatialStage', () => {
 
     expect(await screen.findByTestId('mock-canvas-3d')).toBeTruthy();
     expect(mockCanvasState.lastProps?.onSelectCounter).toBe(onSelectCounter);
+  });
+
+  it('R17 Regression: preserves Escape drill-up when previously focused stage button unmounts across level transitions', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: true,
+      contextVersion: 2,
+      reason: 'webgl-ready',
+    });
+    const onBackToCampus = vi.fn();
+    const onBackToBuilding = vi.fn();
+    const rooms = [
+      {
+        code: 'D9-306',
+        nameVi: 'Phòng D9-306',
+        nameEn: 'Room D9-306',
+        nameJa: 'D9-306',
+        buildingCode: 'D9',
+        floorNumber: 3,
+        roomProfile: 'LECTURE_TIERED' as const,
+        capacitySeats: 120,
+        layoutWidth: 4,
+        layoutHeight: 6,
+        noiseLevel: 'MODERATE' as const,
+        hasNearWindow: true,
+        totalDesks: 24,
+        freePorts: 28,
+        totalPorts: 28,
+      },
+    ];
+    const desks = [
+      {
+        id: 1,
+        deskCode: 'A1',
+        gridX: 1,
+        gridY: 1,
+        elevationLevel: 0,
+        zone: 'WALL_OUTLET' as const,
+        hasOutlet: true,
+        status: 'AVAILABLE' as const,
+        totalPorts: 2,
+        freePorts: 2,
+        outletTypes: ['TWO_PIN' as const],
+        extensionCordRecommended: false,
+        activeHolderMasked: null,
+        lastVerifiedAt: null,
+        ports: [],
+      },
+    ];
+
+    const { rerender } = renderStage(
+      {
+        level: 'campus',
+        viewMode: '3d',
+        onBackToCampus,
+        onBackToBuilding,
+      },
+      'vi',
+    );
+
+    await screen.findByTestId('mock-canvas-3d');
+    const d9Chip = screen.getByRole('button', { name: /D9/ });
+    d9Chip.focus();
+    expect(document.activeElement).toBe(d9Chip);
+
+    // Drill down to Level 2 (D9 chip unmounts)
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'building',
+                viewMode: '3d',
+                selectedBuildingCode: 'D9',
+                selectedFloorNumber: 3,
+                buildingRooms: rooms,
+                onBackToCampus,
+                onBackToBuilding,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+
+    const roomBtn = screen.getByRole('button', { name: /D9-306/ });
+    roomBtn.focus();
+    expect(document.activeElement).toBe(roomBtn);
+
+    // Drill down to Level 3 (room button unmounts; activeElement must not strand Escape on body)
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'room',
+                viewMode: '3d',
+                selectedBuildingCode: 'D9',
+                selectedFloorNumber: 3,
+                buildingRooms: rooms,
+                selectedRoom: {
+                  code: 'D9-306',
+                  nameVi: 'Phòng D9-306',
+                  nameEn: 'Room D9-306',
+                  nameJa: 'D9-306',
+                  buildingCode: 'D9',
+                  floorNumber: 3,
+                  roomProfile: 'LECTURE_TIERED',
+                  capacitySeats: 120,
+                  layoutWidth: 4,
+                  layoutHeight: 6,
+                  noiseLevel: 'MODERATE',
+                  hasNearWindow: true,
+                },
+                desks,
+                onBackToCampus,
+                onBackToBuilding,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(onBackToBuilding).toHaveBeenCalledTimes(1);
+
+    // Drill back to Level 2 (desk controls unmount) and press Escape again to return to Campus
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'building',
+                viewMode: '3d',
+                selectedBuildingCode: 'D9',
+                selectedFloorNumber: 3,
+                buildingRooms: rooms,
+                onBackToCampus,
+                onBackToBuilding,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(onBackToCampus).toHaveBeenCalledTimes(1);
   });
 });

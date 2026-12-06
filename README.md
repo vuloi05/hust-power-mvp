@@ -31,7 +31,7 @@ flowchart LR
 | **Packages** | Root npm workspaces `@hust-power/qr-encoder` and `@hust-power/qr-decoder` (zero runtime dependencies) |
 | **Backend** | Java `25`, Spring Boot `4.2.0`, Spring Security (HS256 JWT + Google OAuth2), Flyway, Caffeine, Bucket4j |
 | **AI Service** | Python `3.12`, FastAPI, Uvicorn, `httpx`, `psycopg3`, PyJWT, `ruff`, `mypy`, `pytest` |
-| **Database** | PostgreSQL `18.7` (`SCRAM-SHA-256`), odd/even Flyway `schema/` + `seed/` migrations |
+| **Database** | PostgreSQL `18.7` (`SCRAM-SHA-256`), odd/even Flyway `schema/` + `seed/` migrations (+ `prod/` cleanup in `prod` profile) |
 | **Infra & CI** | Docker Compose (`name: hust-power`), `compose.prod.yaml` (`tls-proxy`), `compose.ci.yaml`, GitHub Actions |
 
 ## Quick Start (Docker)
@@ -43,12 +43,12 @@ cp .env.example .env
 docker compose up -d --build --wait
 ```
 
-- **Web App**: `http://localhost:3000`
-- **Backend API / Actuator**: `http://localhost:8080`
-- **AI Service**: `http://localhost:8000`
+- **Web App**: `http://127.0.0.1:3000` (or `http://localhost:3000`)
+- **Backend API / Actuator**: `http://127.0.0.1:8080`
+- **AI Service**: `http://127.0.0.1:8000`
 - **PostgreSQL**: `127.0.0.1:5432` (internal only via `expose` in `compose.prod.yaml`)
 
-## Demo Accounts
+## Demo Accounts & Fresh-Install Setup
 
 | Role | Usernames | Authorized Routes |
 | --- | --- | --- |
@@ -56,7 +56,18 @@ docker compose up -d --build --wait
 | `STAFF` | `staff_d9` (`D9-T1`), `staff_tc` (`TC-T1`), `staff_d4` (`D4-T1`), `staff_tqb3` (`TQB-T3`), `staff_tqb4` (`TQB-T4`), `counter_staff` (`D9-T1`) | `/staff`, `/staff/terminal` |
 | `ADMIN` | `admin_hust` | `/admin/overview`, `/admin/buildings`, `/admin/users`, `/admin/reports`, `/admin/ai` |
 
-> Passwords are NEVER hardcoded; they are hydrated from `.env` (`HUST_POWER_STUDENT_PASSWORD`, `HUST_POWER_STAFF_PASSWORD`, `HUST_POWER_ADMIN_PASSWORD`), gated by `HUST_POWER_DEMO_SEED_AUTH_ENABLED` locally and disabled/strict in `prod`.
+> Passwords are NEVER hardcoded; they are hydrated from `.env` (`HUST_POWER_STUDENT_PASSWORD`, `HUST_POWER_STAFF_PASSWORD`, `HUST_POWER_ADMIN_PASSWORD`) only when unset/pending, with `HUST_POWER_DEMO_SEED_AUTH_ENABLED=false`, `HUST_POWER_MAIL_MODE=disabled`, and `HUST_POWER_GOOGLE_MODE=disabled` by default.
+
+To enable all seeded demo accounts and authenticated AI features (`/admin/ai` and AI chat) on a fresh install:
+
+1. Edit `.env` before starting (or after copying `.env.example`):
+   - Set `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true`
+   - Set non-empty passwords for `HUST_POWER_STUDENT_PASSWORD`, `HUST_POWER_STAFF_PASSWORD`, and `HUST_POWER_ADMIN_PASSWORD`
+   - Set a shared non-empty `HUST_POWER_AUTH_SECRET` (`>= 32` characters, e.g. `openssl rand -hex 32`) — **required** for `/admin/ai` and authenticated AI chat so `backend` and `ai-service` share the same HS256 JWT signing key
+2. Apply the environment changes:
+   - First boot: `docker compose up -d --build --wait`
+   - If you already booted once with `.env.example` defaults: recreate containers so `backend` and `ai-service` pick up the updated `.env` and re-enable bootstrap-locked demo accounts: `docker compose up -d --force-recreate`
+3. Open `http://127.0.0.1:3000` or `http://localhost:3000` (both origins are enabled by default in `HUST_POWER_CORS_ALLOWED_ORIGINS`).
 
 ## Production Deploy & CI/CD
 

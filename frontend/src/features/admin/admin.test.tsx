@@ -1143,4 +1143,92 @@ describe('Admin Console Pages', () => {
     fireEvent.click(backdropDismiss);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('R13 fail-first (C1, C4, A4): AdminOverviewPage localizes desksWithOutlets & lending settings and AdminUsersPage uses enabledBadge instead of Live Telemetry', async () => {
+    const overview: AdminOverviewResponse = {
+      totalBuildings: 14,
+      enabledBuildings: 4,
+      currentShiftCode: 'CA_1',
+      totalDesks: 180,
+      desksWithOutlets: 112,
+      totalOutletPorts: 224,
+      freeOutletPorts: 196,
+      maintenanceDesksCount: 2,
+      activeDeskSessions: 14,
+      activeHolds: 3,
+      activeLoans: 5,
+      overdueLoans: 1,
+      openReportsCount: 1,
+      totalBatteries: 50,
+      availableBatteries: 41,
+      totalExtensionCords: 25,
+      availableExtensionCords: 20,
+      counters: SAMPLE_COUNTERS,
+    };
+
+    const overviewClient = createApiClient({
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/api/v1/admin/lending-settings')) {
+          return new Response(
+            JSON.stringify({
+              allowWalkInUnregisteredCheckout: false,
+              maxRestockDelta: 50,
+              updatedBy: 'admin_hust',
+              updatedAt: '2026-12-05T08:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify(overview), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    const ov = render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AdminOverviewPage apiClient={overviewClient} />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByText('112 / 180 desks with outlets')).toBeTruthy();
+    expect(screen.queryByText('112 / 180 Available')).toBeNull();
+    expect(screen.getByTestId('admin-walkin-toggle')).toBeTruthy();
+    ov.unmount();
+
+    const users: AdminUserView[] = [
+      {
+        id: 2,
+        username: '20235768',
+        role: 'STUDENT',
+        displayName: 'Nguyen Minh Anh',
+        studentCode: '20235768',
+        counterId: null,
+        counterCode: null,
+        enabled: true,
+        createdAt: '2026-12-01T08:00:00Z',
+      },
+    ];
+    const usersClient = createApiClient({
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ users }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(
+      <I18nProvider initialLanguage="ja">
+        <AdminUsersPage apiClient={usersClient} counters={SAMPLE_COUNTERS} />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByText('Nguyen Minh Anh')).toBeTruthy();
+    expect(screen.getByText('有効')).toBeTruthy();
+    expect(screen.queryByText('リアルタイム稼働')).toBeNull();
+  });
 });

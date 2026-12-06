@@ -15,7 +15,7 @@ import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import vn.edu.hust.powerlink.common.exception.ForbiddenScopeException;
+import vn.edu.hust.powerlink.config.PowerlinkMailProperties;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 
 class ProdSecurityGuardrailsTest {
@@ -155,53 +155,24 @@ class ProdSecurityGuardrailsTest {
     }
 
     @Test
-    void blocksStudentSessionEndpointInProdProfileAndWhenDemoSeedAuthDisabled() {
-        PowerlinkSecurityProperties enabledProps = new PowerlinkSecurityProperties(
-                "0123456789abcdef0123456789abcdef",
-                240L,
-                480L,
-                "StrongStaff#2026",
-                "https://hustpower.example.com",
-                "https://hustpower.example.com",
-                "hust-power",
-                15L,
-                7L,
-                "true",
-                "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.example.com/api/v1/auth/google/callback",
-                "StrongAdmin#2026",
-                true,
-                true
-        );
-        MockEnvironment prodEnv = new MockEnvironment();
-        prodEnv.setActiveProfiles("prod");
-        GoogleOAuthService prodGoogleService = mock(GoogleOAuthService.class);
-        when(prodGoogleService.isProdProfileActive()).thenReturn(true);
-        AuthService prodAuthService = new AuthService(
-                mock(AppUserRepository.class),
-                mock(StaffUserRepository.class),
-                new BCryptPasswordEncoder(),
-                mock(TokenService.class),
-                mock(RefreshTokenService.class),
-                prodGoogleService,
-                enabledProps,
-                FIXED_CLOCK
-        );
-        AuthController prodController = new AuthController(
-                mock(TokenService.class),
-                prodAuthService,
-                prodGoogleService,
-                enabledProps,
-                prodEnv
-        );
-        assertThatThrownBy(() -> prodController.createStudentSession(
-                new AuthController.StudentSessionRequest("20235768")
-        )).isInstanceOf(ForbiddenScopeException.class);
+    void blocksStudentSessionEndpointAndStudentSessionJwtEvenInDevWithDemoSeedEnabled()
+            throws jakarta.servlet.ServletException, java.io.IOException {
+        assertThatThrownBy(() -> AuthController.class.getDeclaredMethod(
+                "createStudentSession",
+                Class.forName("vn.edu.hust.powerlink.security.AuthController$StudentSessionRequest")
+        )).isInstanceOf(ClassNotFoundException.class);
+        assertThat(java.util.Arrays.stream(AuthController.class.getDeclaredMethods())
+                .anyMatch(m -> "createStudentSession".equals(m.getName())))
+                .isFalse();
+        assertThat(java.util.Arrays.stream(TokenService.class.getDeclaredMethods())
+                .anyMatch(m -> "issueStudentToken".equals(m.getName())))
+                .isFalse();
+        assertThat(java.util.Arrays.stream(StudentPrincipal.class.getRecordComponents())
+                .anyMatch(c -> "demoStudentSession".equals(c.getName())))
+                .isFalse();
 
-        PowerlinkSecurityProperties disabledProps = new PowerlinkSecurityProperties(
+        // Even when demoSeedAuthEnabled=true in non-prod, BearerAuthFilter must reject am="student_session".
+        PowerlinkSecurityProperties enabledNonProd = new PowerlinkSecurityProperties(
                 "0123456789abcdef0123456789abcdef",
                 240L,
                 480L,
@@ -218,33 +189,38 @@ class ProdSecurityGuardrailsTest {
                 "",
                 "http://localhost:3000/api/v1/auth/google/callback",
                 "StrongAdmin#2026",
-                false,
+                true,
                 true
         );
-        MockEnvironment devEnv = new MockEnvironment();
-        devEnv.setActiveProfiles("dev");
-        GoogleOAuthService devGoogleService = mock(GoogleOAuthService.class);
-        when(devGoogleService.isProdProfileActive()).thenReturn(false);
-        AuthService devDisabledAuthService = new AuthService(
+        TokenService tokenService = new TokenService(
+                enabledNonProd,
+                FIXED_CLOCK,
+                tools.jackson.databind.json.JsonMapper.builder().build()
+        );
+        String studentSessionJwt = TestJwtHelper.forgeLegacyStudentSessionJwt(
+                tokenService,
+                FIXED_CLOCK,
+                tools.jackson.databind.json.JsonMapper.builder().build(),
+                "20235768"
+        );
+        BearerAuthFilter filter = new BearerAuthFilter(
+                tokenService,
                 mock(AppUserRepository.class),
                 mock(StaffUserRepository.class),
-                new BCryptPasswordEncoder(),
-                mock(TokenService.class),
-                mock(RefreshTokenService.class),
-                devGoogleService,
-                disabledProps,
-                FIXED_CLOCK
+                new vn.edu.hust.powerlink.common.exception.ProblemResponseWriter(
+                        FIXED_CLOCK,
+                        tools.jackson.databind.json.JsonMapper.builder().build()
+                )
         );
-        AuthController devDisabledController = new AuthController(
-                mock(TokenService.class),
-                devDisabledAuthService,
-                devGoogleService,
-                disabledProps,
-                devEnv
-        );
-        assertThatThrownBy(() -> devDisabledController.createStudentSession(
-                new AuthController.StudentSessionRequest("20235768")
-        )).isInstanceOf(ForbiddenScopeException.class);
+        org.springframework.mock.web.MockHttpServletRequest req =
+                new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/v1/auth/me");
+        req.addHeader("Authorization", BearerAuthFilter.BEARER_PREFIX + studentSessionJwt);
+        org.springframework.mock.web.MockHttpServletResponse res =
+                new org.springframework.mock.web.MockHttpServletResponse();
+        filter.doFilter(req, res, new org.springframework.mock.web.MockFilterChain());
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThat(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication())
+                .isNull();
     }
 
     @Test
@@ -462,5 +438,70 @@ class ProdSecurityGuardrailsTest {
         assertThat(lockedStudent.getPasswordHash()).isEqualTo(StaffBootstrapInitializer.BOOTSTRAP_PENDING_HASH);
         assertThat(StaffBootstrapInitializer.matchesUsableHash(
                 encoder, "LocalStudent#2026", lockedStudent.getPasswordHash())).isFalse();
+    }
+
+    @Test
+    void safeDefaultsAreDisabledAndBootstrapDoesNotOverwriteExistingBcryptHashes() {
+        PowerlinkSecurityProperties defaults = new PowerlinkSecurityProperties("secret", 240L, 480L, "");
+        assertThat(defaults.googleMode()).isEqualTo("disabled");
+        assertThat(defaults.demoSeedAuthEnabled()).isFalse();
+
+        PowerlinkMailProperties mailDefaults = new PowerlinkMailProperties(
+                null, "", 587, "", "", null, true, false
+        );
+        assertThat(mailDefaults.effectiveMode()).isEqualTo("disabled");
+        assertThat(mailDefaults.effectiveSmtpFrom()).isEqualTo("no-reply@hustpower.id.vn");
+
+        PasswordEncoder encoder = new BCryptPasswordEncoder();
+        String existingAdminHash = encoder.encode("OperatorCustomAdmin#999");
+        String existingStaffHash = encoder.encode("OperatorCustomStaff#999");
+
+        AppUserRepository appUsers = mock(AppUserRepository.class);
+        StaffUserRepository staffUsers = mock(StaffUserRepository.class);
+        UserRefreshTokenRepository refreshTokens = mock(UserRefreshTokenRepository.class);
+
+        AppUserEntity admin = new AppUserEntity(
+                "admin_hust", existingAdminHash, TokenService.ROLE_ADMIN, "Admin", null, null, true, NOW, NOW
+        );
+        AppUserEntity staff = new AppUserEntity(
+                "staff_d9", existingStaffHash, TokenService.ROLE_STAFF, "Staff D9", null, 1L, true, NOW, NOW
+        );
+        when(appUsers.findByUsername("admin_hust")).thenReturn(Optional.of(admin));
+        when(appUsers.findByUsername("staff_d9")).thenReturn(Optional.of(staff));
+
+        PowerlinkSecurityProperties bootstrapProps = new PowerlinkSecurityProperties(
+                "0123456789abcdef0123456789abcdef",
+                240L,
+                480L,
+                "EnvStaffPass#2026",
+                "https://hustpower.id.vn",
+                "https://hustpower.id.vn",
+                "hust-power",
+                15L,
+                7L,
+                "true",
+                "Lax",
+                "disabled",
+                "",
+                "",
+                "https://hustpower.id.vn/api/v1/auth/google/callback",
+                "EnvAdminPass#2026",
+                false,
+                true
+        );
+
+        StaffBootstrapInitializer initializer = new StaffBootstrapInitializer(
+                bootstrapProps,
+                staffUsers,
+                appUsers,
+                refreshTokens,
+                encoder,
+                new MockEnvironment(),
+                FIXED_CLOCK
+        );
+        initializer.run(new DefaultApplicationArguments());
+
+        assertThat(encoder.matches("OperatorCustomAdmin#999", admin.getPasswordHash())).isTrue();
+        assertThat(encoder.matches("OperatorCustomStaff#999", staff.getPasswordHash())).isTrue();
     }
 }

@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
@@ -13,7 +14,12 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.mock.env.MockEnvironment;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.common.exception.BadRequestException;
+import vn.edu.hust.powerlink.common.exception.ConflictException;
+import vn.edu.hust.powerlink.config.PowerlinkShiftProperties;
 import vn.edu.hust.powerlink.config.TimeConfig;
 
 class ShiftServiceTest {
@@ -124,12 +130,192 @@ class ShiftServiceTest {
                 .isInstanceOf(BadRequestException.class);
     }
 
+    @Test
+    void resolveCheckInShiftEnforcesGraceRuleAndSeparatesMiddaySelfStudyFromEvening() {
+        // 14:17 ICT is inside CA_3 -> CA_3 succeeds, CA_1 fails 409 INVALID_STATE_TRANSITION.
+        ShiftService afternoonService = createServiceAt(LocalTime.of(14, 17));
+        assertThat(afternoonService.resolveCheckInShift(null).shiftCode()).isEqualTo(ShiftCode.CA_3);
+        assertThat(afternoonService.resolveCheckInShift("CA_3").windowEndTime())
+                .isEqualTo(LocalTime.of(15, 0));
+        assertThatThrownBy(() -> afternoonService.resolveCheckInShift("CA_1"))
+                .isInstanceOf(ConflictException.class)
+                .hasFieldOrPropertyWithValue("code", "INVALID_STATE_TRANSITION");
+
+        // 11:40 ICT (10m before midday SELF_STUDY 11:50-12:30): explicit SELF_STUDY resolves to 12:30 (NOT 21:30).
+        ShiftService preMiddayService = createServiceAt(LocalTime.of(11, 40));
+        assertThat(preMiddayService.resolveCheckInShift(null).shiftCode()).isEqualTo(ShiftCode.CA_2);
+        ShiftResolution middayGrace = preMiddayService.resolveCheckInShift("SELF_STUDY");
+        assertThat(middayGrace.shiftCode()).isEqualTo(ShiftCode.SELF_STUDY);
+        assertThat(middayGrace.windowEndTime()).isEqualTo(LocalTime.of(12, 30));
+
+        // 17:38 ICT (inter-shift before evening SELF_STUDY 17:45-21:30): SELF_STUDY resolves to 21:30, CA_4 rejected.
+        ShiftService eveningGapService = createServiceAt(LocalTime.of(17, 38));
+        assertThat(eveningGapService.resolveCheckInShift(null).windowEndTime()).isEqualTo(LocalTime.of(21, 30));
+        assertThatThrownBy(() -> eveningGapService.resolveCheckInShift("CA_4"))
+                .isInstanceOf(ConflictException.class)
+                .hasFieldOrPropertyWithValue("code", "INVALID_STATE_TRANSITION");
+
+        // 06:35 ICT (10m before CA_1 06:45): auto-resolves to CA_1; 22:00 ICT closes all shifts.
+        ShiftService earlyGraceService = createServiceAt(LocalTime.of(6, 35));
+        assertThat(earlyGraceService.resolveCheckInShift(null).shiftCode()).isEqualTo(ShiftCode.CA_1);
+        CurrentShiftResponse earlyGraceResponse = earlyGraceService.getCurrentShifts();
+        assertThat(earlyGraceResponse.currentShift().code()).isEqualTo(ShiftService.BETWEEN_SHIFTS_CODE);
+        assertThat(earlyGraceResponse.checkInOpen()).isTrue();
+        assertThat(earlyGraceResponse.activeCheckInShiftCode()).isEqualTo("CA_1");
+
+        ShiftService nightService = createServiceAt(LocalTime.of(22, 0));
+        assertThatThrownBy(() -> nightService.resolveCheckInShift(null))
+                .isInstanceOf(ConflictException.class)
+                .hasFieldOrPropertyWithValue("code", "INVALID_STATE_TRANSITION");
+        CurrentShiftResponse nightResponse = nightService.getCurrentShifts();
+        assertThat(nightResponse.checkInOpen()).isFalse();
+        assertThat(nightResponse.activeCheckInShiftCode()).isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "23:59:59, false, ",
+            "06:29:59, false, ",
+            "06:30:00, true, CA_1",
+            "09:15:00, true, CA_2",
+            "21:30:00, false, "
+    })
+    void checkInOpenAndActiveCheckInShiftCodeRespectExactGraceBoundaries(
+            String timeIso,
+            boolean expectedCheckInOpen,
+            String expectedActiveShiftCode
+    ) {
+        CurrentShiftResponse response = createServiceAt(LocalTime.parse(timeIso)).getCurrentShifts();
+        assertThat(response.checkInOpen()).isEqualTo(expectedCheckInOpen);
+        assertThat(response.activeCheckInShiftCode()).isEqualTo(expectedActiveShiftCode);
+    }
+
+    @Test
+    void timeConfigRejectsFixedInstantInProdProfileAndAllowsInNonProd() {
+        TimeConfig config = new TimeConfig();
+        MockEnvironment prodEnv = new MockEnvironment();
+        prodEnv.setActiveProfiles("prod");
+        assertThatThrownBy(() -> config.clock("2026-12-02T03:00:00Z", prodEnv))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("prod");
+
+        MockEnvironment devEnv = new MockEnvironment();
+        devEnv.setActiveProfiles("dev");
+        Clock fixed = config.clock("2026-12-02T03:00:00Z", devEnv);
+        assertThat(fixed.instant()).isEqualTo(Instant.parse("2026-12-02T03:00:00Z"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "2026-12-02, 06:29:59, 2026-12-02, 06:30:00",
+            "2026-12-02, 06:30:00, 2026-12-02, 06:45:00",
+            "2026-12-02, 06:44:59, 2026-12-02, 06:45:00",
+            "2026-12-02, 06:45:00, 2026-12-02, 09:15:00",
+            "2026-12-02, 09:00:00, 2026-12-02, 09:15:00",
+            "2026-12-02, 09:15:00, 2026-12-02, 09:20:00",
+            "2026-12-02, 09:20:00, 2026-12-02, 11:50:00",
+            "2026-12-02, 11:50:00, 2026-12-02, 12:30:00",
+            "2026-12-02, 12:30:00, 2026-12-02, 15:00:00",
+            "2026-12-02, 15:00:00, 2026-12-02, 15:05:00",
+            "2026-12-02, 15:05:00, 2026-12-02, 17:35:00",
+            "2026-12-02, 17:35:00, 2026-12-02, 17:45:00",
+            "2026-12-02, 17:45:00, 2026-12-02, 21:30:00",
+            "2026-12-02, 21:29:59, 2026-12-02, 21:30:00",
+            "2026-12-02, 21:30:00, 2026-12-03, 06:30:00",
+            "2026-12-02, 22:00:00, 2026-12-03, 06:30:00",
+            "2026-12-02, 23:59:59, 2026-12-03, 06:30:00",
+            "2026-12-03, 00:00:00, 2026-12-03, 06:30:00",
+            "2026-12-03, 02:00:00, 2026-12-03, 06:30:00"
+    })
+    void computesNextBoundaryAtInHustZoneIncludingAcrossMidnight(
+            String currentDateIso,
+            String currentTimeIso,
+            String expectedDateIso,
+            String expectedTimeIso
+    ) {
+        ShiftService service = createServiceAt(
+                LocalDate.parse(currentDateIso),
+                LocalTime.parse(currentTimeIso),
+                PowerlinkShiftProperties.DEFAULT_EARLY_CHECK_IN_GRACE_MINUTES
+        );
+
+        CurrentShiftResponse response = service.getCurrentShifts();
+        Instant expectedBoundary = ZonedDateTime.of(
+                LocalDate.parse(expectedDateIso),
+                LocalTime.parse(expectedTimeIso),
+                TimeConfig.HUST_ZONE
+        ).toInstant();
+
+        assertThat(response.nextBoundaryAt()).isEqualTo(expectedBoundary);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "0, 2026-12-02, 22:00:00, 2026-12-03, 06:45:00",
+            "0, 2026-12-03, 02:00:00, 2026-12-03, 06:45:00",
+            "0, 2026-12-02, 06:40:00, 2026-12-02, 06:45:00",
+            "0, 2026-12-02, 09:16:00, 2026-12-02, 09:20:00",
+            "0, 2026-12-02, 15:01:00, 2026-12-02, 15:05:00",
+            "0, 2026-12-02, 17:40:00, 2026-12-02, 17:45:00",
+            "2, 2026-12-02, 22:00:00, 2026-12-03, 06:43:00",
+            "2, 2026-12-03, 02:00:00, 2026-12-03, 06:43:00",
+            "2, 2026-12-02, 06:40:00, 2026-12-02, 06:43:00",
+            "2, 2026-12-02, 06:43:00, 2026-12-02, 06:45:00",
+            "2, 2026-12-02, 09:16:00, 2026-12-02, 09:18:00",
+            "2, 2026-12-02, 09:18:00, 2026-12-02, 09:20:00",
+            "2, 2026-12-02, 15:01:00, 2026-12-02, 15:03:00",
+            "2, 2026-12-02, 17:40:00, 2026-12-02, 17:43:00",
+            "2, 2026-12-02, 17:43:00, 2026-12-02, 17:45:00"
+    })
+    void computesNextBoundaryAtRespectingSmallEarlyCheckInGraceMinutes(
+            int graceMinutes,
+            String currentDateIso,
+            String currentTimeIso,
+            String expectedDateIso,
+            String expectedTimeIso
+    ) {
+        ShiftService service = createServiceAt(
+                LocalDate.parse(currentDateIso),
+                LocalTime.parse(currentTimeIso),
+                graceMinutes
+        );
+
+        CurrentShiftResponse response = service.getCurrentShifts();
+        Instant expectedBoundary = ZonedDateTime.of(
+                LocalDate.parse(expectedDateIso),
+                LocalTime.parse(expectedTimeIso),
+                TimeConfig.HUST_ZONE
+        ).toInstant();
+
+        assertThat(response.nextBoundaryAt()).isEqualTo(expectedBoundary);
+    }
+
+    @Test
+    void currentShiftResponseLegacyConstructorsDefaultNextBoundaryAtToNullAndOmitWhenSerialized() {
+        ShiftInfoResponse shift = new ShiftInfoResponse(
+                1L, "CA_1", "Ca 1", "Shift 1", "1限", "06:45", "09:15", true, "CA_2"
+        );
+        CurrentShiftResponse twoArg = new CurrentShiftResponse(shift, List.of(shift));
+        CurrentShiftResponse fourArg = new CurrentShiftResponse(shift, List.of(shift), true, "CA_1");
+
+        assertThat(twoArg.nextBoundaryAt()).isNull();
+        assertThat(fourArg.nextBoundaryAt()).isNull();
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        JsonNode serialized = mapper.readTree(mapper.writeValueAsString(fourArg));
+        assertThat(serialized.has("nextBoundaryAt")).isFalse();
+    }
+
     private ShiftService createServiceAt(LocalTime time) {
+        return createServiceAt(TEST_DATE, time, PowerlinkShiftProperties.DEFAULT_EARLY_CHECK_IN_GRACE_MINUTES);
+    }
+
+    private ShiftService createServiceAt(LocalDate date, LocalTime time, int graceMinutes) {
         ClassShiftRepository repository = mock(ClassShiftRepository.class);
         when(repository.findAllByOrderBySortOrderAsc()).thenReturn(SEEDED_SHIFTS);
         ShiftReferenceLoader loader = new ShiftReferenceLoader(repository);
-        ZonedDateTime zoned = ZonedDateTime.of(TEST_DATE, time, TimeConfig.HUST_ZONE);
+        ZonedDateTime zoned = ZonedDateTime.of(date, time, TimeConfig.HUST_ZONE);
         Clock fixedClock = Clock.fixed(zoned.toInstant(), TimeConfig.HUST_ZONE);
-        return new ShiftService(loader, fixedClock);
+        return new ShiftService(loader, fixedClock, new PowerlinkShiftProperties(graceMinutes));
     }
 }

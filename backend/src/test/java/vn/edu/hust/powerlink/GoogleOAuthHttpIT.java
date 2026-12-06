@@ -5,6 +5,7 @@ import static org.mockito.Mockito.doReturn;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Objects;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -73,8 +74,9 @@ class GoogleOAuthHttpIT {
                 .expectBody()
                 .returnResult();
 
-        URI authLocation = authorizeRes.getResponseHeaders().getLocation();
-        assertThat(authLocation).isNotNull();
+        URI authLocation = Objects.requireNonNull(
+                authorizeRes.getResponseHeaders().getLocation(),
+                "Missing authorize Location header");
         assertThat(authLocation.toString()).startsWith("https://accounts.google.com/o/oauth2/v2/auth");
         String stateParam = UriComponentsBuilder.fromUri(authLocation).build().getQueryParams().getFirst("state");
         assertThat(stateParam).isNotBlank();
@@ -91,8 +93,10 @@ class GoogleOAuthHttpIT {
                 .expectStatus().isEqualTo(HttpStatus.FOUND)
                 .expectBody()
                 .returnResult();
-        assertThat(errorRes.getResponseHeaders().getLocation()).isNotNull();
-        assertThat(errorRes.getResponseHeaders().getLocation().toString()).contains("reason=oauth_failed");
+        URI errorLocation = Objects.requireNonNull(
+                errorRes.getResponseHeaders().getLocation(),
+                "Missing error Location header");
+        assertThat(errorLocation.toString()).contains("reason=oauth_failed");
         assertThat(errorRes.getResponseHeaders().get(HttpHeaders.SET_COOKIE))
                 .anySatisfy(c -> assertThat(c)
                         .startsWith(GoogleOAuthService.OAUTH_STATE_COOKIE + "=")
@@ -106,8 +110,10 @@ class GoogleOAuthHttpIT {
                 .expectStatus().isEqualTo(HttpStatus.FOUND)
                 .expectBody()
                 .returnResult();
-        assertThat(mismatchRes.getResponseHeaders().getLocation()).isNotNull();
-        assertThat(mismatchRes.getResponseHeaders().getLocation().toString()).contains("reason=oauth_failed");
+        URI mismatchLocation = Objects.requireNonNull(
+                mismatchRes.getResponseHeaders().getLocation(),
+                "Missing mismatch Location header");
+        assertThat(mismatchLocation.toString()).contains("reason=oauth_failed");
 
         // Verified callback -> 302 redirect with HUST_POWER_SESSION + HUST_POWER_REFRESH cookies
         doReturn(new GoogleOAuthService.GoogleIdentity(
@@ -125,8 +131,10 @@ class GoogleOAuthHttpIT {
                 .expectBody()
                 .returnResult();
 
-        assertThat(callbackRes.getResponseHeaders().getLocation()).isNotNull();
-        assertThat(callbackRes.getResponseHeaders().getLocation().toString()).contains("mustSetPassword=true");
+        URI callbackLocation = Objects.requireNonNull(
+                callbackRes.getResponseHeaders().getLocation(),
+                "Missing callback Location header");
+        assertThat(callbackLocation.toString()).contains("mustSetPassword=true");
 
         List<String> callbackCookies = callbackRes.getResponseHeaders().get(HttpHeaders.SET_COOKIE);
         String sessionCookiePair = extractCookiePair(callbackCookies, BearerAuthFilter.SESSION_COOKIE_NAME);
@@ -145,6 +153,9 @@ class GoogleOAuthHttpIT {
 
     private static String extractCookiePair(List<String> setCookies, String cookieName) {
         assertThat(setCookies).isNotNull();
+        if (setCookies == null) {
+            throw new AssertionError("Missing Set-Cookie headers");
+        }
         String full = setCookies.stream()
                 .filter(c -> c.startsWith(cookieName + "="))
                 .findFirst()

@@ -13,7 +13,7 @@ import {
 } from "./client.js";
 import { type E2EConfig, loadConfig, resolveDefaultTestPassword } from "./config.js";
 import { createMockServer, type MockServerInstance } from "./mock-server.js";
-import { discoverHtmlAssets } from "./tests/tier1/_helpers.js";
+import { createAuthenticatedStudent, discoverHtmlAssets } from "./tests/tier1/_helpers.js";
 
 const EMOJI_PATTERN = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 
@@ -191,12 +191,8 @@ await describe("Hust Power E2E Infrastructure Smoke Suite", async () => {
     assert.equal(unauthActive.status, 401);
     assert.equal(unauthActive.problem?.code, "UNAUTHORIZED_STAFF");
 
-    const studentA = generateSyntheticStudentCode("SMKA");
+    const { studentCode: studentA, token: tokenA } = await createAuthenticatedStudent(client, "SMKA");
     const studentB = generateSyntheticStudentCode("SMKB");
-    const sessionA = await client.createStudentSession(studentA);
-    assert.equal(sessionA.status, 200);
-    assert.equal(hasCacheDirective(sessionA.headers.get("cache-control"), "no-store"), true);
-    const tokenA = sessionA.json?.token ?? "";
     assert.ok(tokenA.length > 0);
 
     const badStudent = await client.getActiveDesk("bad!", {
@@ -300,10 +296,7 @@ await describe("Hust Power E2E Infrastructure Smoke Suite", async () => {
 
   await it("executes desk check-in, hold, checkout, staff loans listing, and TestTracker cleanup", async () => {
     const tracker = new TestTracker();
-    const studentCode = generateSyntheticStudentCode("TRK");
-    const session = await client.createStudentSession(studentCode);
-    assert.equal(session.status, 200);
-    const studentToken = session.json?.token ?? "";
+    const { studentCode, token: studentToken } = await createAuthenticatedStudent(client, "TRK");
     assert.ok(studentToken.length > 0);
 
     const login = await client.staffLogin();
@@ -407,42 +400,39 @@ await describe("Hust Power E2E Infrastructure Smoke Suite", async () => {
       const d9 = counters.json?.[0];
       assert.ok(d9);
 
+      const adminLogin = await isolatedClient.login({
+        username: "admin_hust",
+        password: fallbackPass,
+      });
+      assert.equal(adminLogin.status, 200);
+      const adminToken = adminLogin.json?.token ?? "";
+      assert.ok(adminToken.length > 0);
+
       // Drain 9 of 10 batteries cleanly so strictly 1 battery remains before the 50-way race.
       for (let i = 0; i < d9.availableBatteries - 1; i += 1) {
         const drainerCode = generateSyntheticStudentCode("DRAIN");
-        const drainerSession = await isolatedClient.createStudentSession(drainerCode);
-        assert.equal(drainerSession.status, 200);
-        const drainerToken = drainerSession.json?.token ?? "";
         const res = await isolatedClient.createHold(
           {
             counterId: d9.id,
             studentCode: drainerCode,
             needExtensionCord: false,
           },
-          { bearerToken: drainerToken },
+          { bearerToken: adminToken },
         );
         assert.equal(res.status, 201);
       }
 
-      const contenderSessions = await Promise.all(
-        Array.from({ length: 50 }, async () => {
-          const code = generateSyntheticStudentCode("RACE");
-          const session = await isolatedClient.createStudentSession(code);
-          assert.equal(session.status, 200);
-          return { code, token: session.json?.token ?? "" };
-        }),
-      );
-
-      const contenders = contenderSessions.map(({ code, token }) =>
-        isolatedClient.createHold(
+      const contenders = Array.from({ length: 50 }, () => {
+        const code = generateSyntheticStudentCode("RACE");
+        return isolatedClient.createHold(
           {
             counterId: d9.id,
             studentCode: code,
             needExtensionCord: false,
           },
-          { bearerToken: token },
-        ),
-      );
+          { bearerToken: adminToken },
+        );
+      });
       const results = await Promise.all(contenders);
       const createdCount = results.filter((r) => r.status === 201).length;
       const conflictCount = results.filter((r) => r.status === 409).length;

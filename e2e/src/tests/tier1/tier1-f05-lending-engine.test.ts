@@ -4,7 +4,9 @@ import { TestTracker } from "../../cleanup.js";
 import { hasCacheDirective, HttpClient } from "../../client.js";
 import { loadConfig } from "../../config.js";
 import {
+  assertProblemDetailSchema,
   findCounterByCode,
+  obtainAdminToken,
   obtainSharedStudent,
   obtainStaffToken,
 } from "./_helpers.js";
@@ -197,6 +199,7 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
 
       const swapRes = await client.staffSwap(staffToken, checkout.json.loanId, {
         counterId: d9Before.id,
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(swapRes.status, 200);
       assert.ok(swapRes.json);
@@ -205,14 +208,29 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
       assert.equal(swapRes.json.batteryChargePercent, 100);
       assert.notEqual(swapRes.json.batterySerial, checkout.json.batterySerial);
 
+      // Default return (omitting returnedUnitStatus) places unit into CHARGING (B4).
       const returnRes = await client.staffReturn(staffToken, checkout.json.loanId, {
         counterId: d9Before.id,
         conditionNote: "Normal return",
+        returnedChargePercent: 40,
       });
       assert.equal(returnRes.status, 200);
       assert.equal(returnRes.json?.status, "RETURNED");
       assert.ok(returnRes.json?.returnedAt);
       tracker.untrackLoan(checkout.json.loanId);
+
+      // Verify Battery Units Inventory shows CHARGING unit and 1-tap patch restores AVAILABLE stock (B4).
+      const unitsAfterReturn = await client.getStaffCounterUnits(staffToken, d9Before.id);
+      assert.equal(unitsAfterReturn.status, 200);
+      const chargingUnits = (unitsAfterReturn.json ?? []).filter((u) => u.status === "CHARGING");
+      assert.ok(chargingUnits.length >= 1, "Expected returned battery unit to default to CHARGING");
+      for (const unit of chargingUnits) {
+        const patched = await client.patchStaffCounterUnit(staffToken, d9Before.id, unit.id, {
+          status: "AVAILABLE",
+        });
+        assert.equal(patched.status, 200);
+        assert.equal(patched.json?.status, "AVAILABLE");
+      }
     } finally {
       const cleanup = await tracker.cleanupAll(client, staffToken);
       assert.equal(cleanup.errors.length, 0);
@@ -250,6 +268,16 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
       assert.equal(duringHold.json?.activeHold?.holdId, holdRes.json.holdId);
       assert.equal(duringHold.json?.activeHold?.status, "HELD");
 
+      const staffHoldsRes = await client.getStaffHolds(staffToken, {
+        counterId: d9.id,
+        status: "HELD",
+      });
+      assert.equal(staffHoldsRes.status, 200);
+      assert.ok(
+        staffHoldsRes.json?.some((h) => h.holdId === holdRes.json?.holdId && h.studentCode === studentCode),
+        "Expected B5 /api/v1/staff/holds to list held item",
+      );
+
       const checkout = await client.staffCheckout(staffToken, {
         studentCodeOrQr: studentCode,
         counterId: d9.id,
@@ -267,6 +295,7 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
 
       const returnRes = await client.staffReturn(staffToken, checkout.json.loanId, {
         counterId: d9.id,
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(returnRes.status, 200);
       tracker.untrackLoan(checkout.json.loanId);
@@ -282,6 +311,64 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
     } finally {
       const cleanup = await tracker.cleanupAll(client, staffToken);
       assert.equal(cleanup.errors.length, 0);
+    }
+  });
+
+  await it("enforces A4 staff counter scoping, walk-in checkout setting, and maxRestockDelta cap", async () => {
+    const [adminToken, d9, tc] = await Promise.all([
+      obtainAdminToken(client),
+      findCounterByCode(client, "D9-T1"),
+      findCounterByCode(client, "TC-T1"),
+    ]);
+
+    const scopedUnitsForbidden = await client.getStaffCounterUnits(staffToken, tc.id);
+    assertProblemDetailSchema(
+      scopedUnitsForbidden,
+      403,
+      "FORBIDDEN_COUNTER_SCOPE",
+      "staff_d9 accessing TC-T1 units",
+    );
+
+    const scopedRestockForbidden = await client.staffRestock(staffToken, tc.id, {
+      addedBatteries: 1,
+      addedExtensionCords: 0,
+    });
+    assertProblemDetailSchema(
+      scopedRestockForbidden,
+      403,
+      "FORBIDDEN_COUNTER_SCOPE",
+      "staff_d9 restocking TC-T1",
+    );
+
+    const overCapRestock = await client.staffRestock(staffToken, d9.id, {
+      addedBatteries: 51,
+      addedExtensionCords: 0,
+    });
+    assertProblemDetailSchema(
+      overCapRestock,
+      400,
+      "VALIDATION_ERROR",
+      "restock exceeding maxRestockDelta",
+    );
+
+    const staffSettings = await client.getStaffLendingSettings(staffToken);
+    assert.equal(staffSettings.status, 200);
+    assert.equal(typeof staffSettings.json?.allowWalkInUnregisteredCheckout, "boolean");
+    assert.ok((staffSettings.json?.maxRestockDelta ?? 0) >= 1);
+
+    const adminSettings = await client.adminGetLendingSettings(adminToken);
+    assert.equal(adminSettings.status, 200);
+    const originalWalkIn = adminSettings.json?.allowWalkInUnregisteredCheckout ?? false;
+    try {
+      const toggled = await client.adminPatchLendingSettings(adminToken, {
+        allowWalkInUnregisteredCheckout: !originalWalkIn,
+      });
+      assert.equal(toggled.status, 200);
+      assert.equal(toggled.json?.allowWalkInUnregisteredCheckout, !originalWalkIn);
+    } finally {
+      await client.adminPatchLendingSettings(adminToken, {
+        allowWalkInUnregisteredCheckout: originalWalkIn,
+      });
     }
   });
 });

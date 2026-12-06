@@ -80,26 +80,26 @@ powerlink:
     staff-bootstrap-password: ${HUST_POWER_STAFF_PASSWORD:${POWERLINK_STAFF_PASSWORD:}}
     student-bootstrap-password: ${HUST_POWER_STUDENT_PASSWORD:}
     public-url: ${HUST_POWER_PUBLIC_URL:http://localhost:3000}
-    cors-allowed-origins: ${HUST_POWER_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+    cors-allowed-origins: ${HUST_POWER_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173}
     jwt-issuer: ${HUST_POWER_JWT_ISSUER:hust-power}
     jwt-access-ttl-minutes: ${HUST_POWER_JWT_ACCESS_TTL_MINUTES:15}
     jwt-refresh-ttl-days: ${HUST_POWER_JWT_REFRESH_TTL_DAYS:7}
     cookie-secure: ${HUST_POWER_COOKIE_SECURE:auto}
     cookie-same-site: ${HUST_POWER_COOKIE_SAME_SITE:Lax}
-    google-mode: ${HUST_POWER_GOOGLE_MODE:sandbox}
+    google-mode: ${HUST_POWER_GOOGLE_MODE:disabled}
     google-client-id: ${HUST_POWER_GOOGLE_CLIENT_ID:}
     google-client-secret: ${HUST_POWER_GOOGLE_CLIENT_SECRET:}
     google-redirect-uri: ${HUST_POWER_GOOGLE_REDIRECT_URI:http://localhost:3000/api/v1/auth/google/callback}
     admin-bootstrap-password: ${HUST_POWER_ADMIN_PASSWORD:}
-    demo-seed-auth-enabled: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:true}
+    demo-seed-auth-enabled: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:false}
     registration-enabled: ${HUST_POWER_REGISTRATION_ENABLED:true}
   mail:
-    mode: ${HUST_POWER_MAIL_MODE:sandbox}
+    mode: ${HUST_POWER_MAIL_MODE:disabled}
     smtp-host: ${HUST_POWER_SMTP_HOST:}
     smtp-port: ${HUST_POWER_SMTP_PORT:587}
     smtp-username: ${HUST_POWER_SMTP_USERNAME:}
     smtp-password: ${HUST_POWER_SMTP_PASSWORD:}
-    smtp-from: ${HUST_POWER_SMTP_FROM:no-reply@powerlink.hust.edu.vn}
+    smtp-from: ${HUST_POWER_SMTP_FROM:no-reply@hustpower.id.vn}
     smtp-starttls: ${HUST_POWER_SMTP_STARTTLS:true}
     smtp-tls: ${HUST_POWER_SMTP_TLS:false}
     connect-timeout-ms: ${HUST_POWER_SMTP_CONNECT_TIMEOUT_MS:5000}
@@ -124,6 +124,9 @@ powerlink:
     staff-write-capacity: 300
     staff-write-refill-tokens: 300
     staff-write-refill-seconds: 60
+    staff-lookup-capacity: 20
+    staff-lookup-refill-tokens: 20
+    staff-lookup-refill-seconds: 60
     read-capacity: 1200
     read-refill-tokens: 1200
     read-refill-seconds: 60
@@ -133,3 +136,13 @@ powerlink:
     hold-expiry-fixed-delay-ms: 15000
     overdue-loan-fixed-delay-ms: 30000
     desk-auto-reset-fixed-delay-ms: 30000
+  lending:
+    max-restock-delta: ${HUST_POWER_MAX_RESTOCK_DELTA:50}
+  outlet:
+    report-consensus-threshold: ${HUST_POWER_REPORT_CONSENSUS_THRESHOLD:2}
+    consensus-window-minutes: ${HUST_POWER_REPORT_CONSENSUS_WINDOW_MINUTES:60}
+    crowd-override-ttl-minutes: ${HUST_POWER_CROWD_OVERRIDE_TTL_MINUTES:45}
+  shift:
+    early-check-in-grace-minutes: ${HUST_POWER_SHIFT_EARLY_CHECK_IN_GRACE_MINUTES:15}
+  time:
+    fixed-instant: ${HUST_POWER_FIXED_INSTANT:}

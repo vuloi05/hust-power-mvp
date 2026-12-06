@@ -22,7 +22,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import vn.edu.hust.powerlink.common.exception.UnauthorizedStaffException;
 import vn.edu.hust.powerlink.common.validation.InputGuards;
-import vn.edu.hust.powerlink.common.validation.StudentCode;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 
 @RestController
@@ -235,20 +234,6 @@ public class AuthController {
                 .body(new MeResponse(userView));
     }
 
-    @PostMapping("/student-session")
-    public ResponseEntity<StudentSessionResponse> createStudentSession(
-            @Valid @RequestBody StudentSessionRequest request
-    ) {
-        AuthService.StudentSessionResult result = authService.createStudentSession(request.studentCode());
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore())
-                .body(new StudentSessionResponse(
-                        result.token(),
-                        result.studentCode(),
-                        result.expiresAt()
-                ));
-    }
-
     @PostMapping("/staff-login")
     public ResponseEntity<StaffLoginResponse> staffLogin(
             @Valid @RequestBody StaffLoginRequest request
@@ -377,12 +362,6 @@ public class AuthController {
     }
 
     public record MeResponse(AuthUserView user) {
-    }
-
-    public record StudentSessionRequest(@NotBlank @StudentCode String studentCode) {
-    }
-
-    public record StudentSessionResponse(String token, String studentCode, Instant expiresAt) {
     }
 
     public record StaffLoginRequest(

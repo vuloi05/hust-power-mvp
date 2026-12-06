@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.CacheManager;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -23,6 +24,8 @@ import vn.edu.hust.powerlink.common.util.PostCommitCacheEvictor;
 import vn.edu.hust.powerlink.common.util.RoomCodeNormalizer;
 import vn.edu.hust.powerlink.common.validation.InputGuards;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.config.PowerlinkLendingProperties;
+import vn.edu.hust.powerlink.config.PowerlinkOutletProperties;
 import vn.edu.hust.powerlink.lending.CounterService;
 import vn.edu.hust.powerlink.lending.CounterSummaryResponse;
 import vn.edu.hust.powerlink.outlet.DeskMutationRepository;
@@ -56,6 +59,8 @@ public class AdminService {
     private static final String MSG_USER_NOT_FOUND = "User not found: ";
     private static final String MSG_REPORT_NOT_FOUND = "Desk report not found: ";
     private static final String MSG_MUST_NOT_BE_BLANK = "must not be blank";
+    private static final String SIBLING_TRIAGE_CLOSE_NOTE = "Closed alongside admin desk triage";
+    private static final long SECONDS_PER_MINUTE = 60L;
 
     private final AdminRepository adminRepository;
     private final AppUserRepository appUserRepository;
@@ -67,6 +72,8 @@ public class AdminService {
     private final UserRefreshTokenRepository refreshTokenRepository;
     private final CacheManager cacheManager;
     private final Clock clock;
+    private final PowerlinkLendingProperties lendingProperties;
+    private final PowerlinkOutletProperties outletProperties;
 
     public AdminService(
             AdminRepository adminRepository,
@@ -80,6 +87,66 @@ public class AdminService {
             CacheManager cacheManager,
             Clock clock
     ) {
+        this(
+                adminRepository,
+                appUserRepository,
+                deskMutationRepository,
+                counterService,
+                shiftService,
+                passwordEncoder,
+                tokenService,
+                refreshTokenRepository,
+                cacheManager,
+                clock,
+                new PowerlinkLendingProperties(),
+                new PowerlinkOutletProperties()
+        );
+    }
+
+    public AdminService(
+            AdminRepository adminRepository,
+            AppUserRepository appUserRepository,
+            DeskMutationRepository deskMutationRepository,
+            CounterService counterService,
+            ShiftService shiftService,
+            PasswordEncoder passwordEncoder,
+            TokenService tokenService,
+            UserRefreshTokenRepository refreshTokenRepository,
+            CacheManager cacheManager,
+            Clock clock,
+            PowerlinkLendingProperties lendingProperties
+    ) {
+        this(
+                adminRepository,
+                appUserRepository,
+                deskMutationRepository,
+                counterService,
+                shiftService,
+                passwordEncoder,
+                tokenService,
+                refreshTokenRepository,
+                cacheManager,
+                clock,
+                lendingProperties,
+                new PowerlinkOutletProperties()
+        );
+    }
+
+    @Autowired
+    public AdminService(
+            AdminRepository adminRepository,
+            AppUserRepository appUserRepository,
+            DeskMutationRepository deskMutationRepository,
+            CounterService counterService,
+            ShiftService shiftService,
+            PasswordEncoder passwordEncoder,
+            TokenService tokenService,
+            UserRefreshTokenRepository refreshTokenRepository,
+            CacheManager cacheManager,
+            Clock clock,
+            PowerlinkLendingProperties lendingProperties,
+            PowerlinkOutletProperties outletProperties
+    ) {
         this.adminRepository = adminRepository;
         this.appUserRepository = appUserRepository;
         this.deskMutationRepository = deskMutationRepository;
@@ -90,6 +157,8 @@ public class AdminService {
         this.refreshTokenRepository = refreshTokenRepository;
         this.cacheManager = cacheManager;
         this.clock = clock;
+        this.lendingProperties = lendingProperties != null ? lendingProperties : new PowerlinkLendingProperties();
+        this.outletProperties = outletProperties != null ? outletProperties : new PowerlinkOutletProperties();
     }
 
     @Transactional(readOnly = true)
@@ -314,6 +383,9 @@ public class AdminService {
         existing.setStudentCode(targetStudentCode);
         existing.setAssignedCounterId(targetCounterId);
         existing.setEnabled(targetEnabled);
+        if (request.enabled() != null) {
+            existing.setBootstrapDisabled(false);
+        }
         if (passwordChanged) {
             existing.setMustSetPassword(false);
         }
@@ -385,12 +457,24 @@ public class AdminService {
                 ? DeskStatusAction.KEEP
                 : request.deskStatusAction();
 
-        applyDeskStatusAction(deskId, deskState, action, now);
-
         String note = InputGuards.trimToNull(request.resolutionNote());
         adminRepository.updateReportTriage(reportId, request.status(), now, actor, note);
 
-        if (action != DeskStatusAction.KEEP) {
+        boolean deskMutated = applyDeskStatusAction(deskId, deskState, request.status(), action, now);
+
+        if (deskMutated) {
+            boolean closeMaintenanceSiblings =
+                    request.status() == ReportTriageStatus.RESOLVED
+                            && (lockedReport.reportedStatus() == ReportableDeskStatus.MAINTENANCE
+                                    || action == DeskStatusAction.SET_MAINTENANCE);
+            adminRepository.dismissSiblingOpenReports(
+                    deskId,
+                    reportId,
+                    now,
+                    actor,
+                    SIBLING_TRIAGE_CLOSE_NOTE,
+                    closeMaintenanceSiblings
+            );
             PostCommitCacheEvictor.evictAfterCommit(cacheManager, CacheNames.BUILDINGS, CacheNames.ROOMS);
         }
         AdminReportView view = adminRepository.findReportViewById(reportId)
@@ -400,14 +484,21 @@ public class AdminService {
         return view;
     }
 
-    private void applyDeskStatusAction(
+    private boolean applyDeskStatusAction(
             long deskId,
             DeskMutationRepository.DeskLockState deskState,
+            ReportTriageStatus triageStatus,
             DeskStatusAction action,
             Instant now
     ) {
         if (action == DeskStatusAction.KEEP) {
-            return;
+            if (deskState.crowdOverrideStatus() != null) {
+                if (triageStatus == ReportTriageStatus.DISMISSED) {
+                    return reevaluateCrowdOverride(deskId, deskState, now);
+                }
+                ensureCrowdOverrideExpiry(deskId, now);
+            }
+            return false;
         }
         if (action == DeskStatusAction.SET_AVAILABLE) {
             if (deskState.hasOutlet()) {
@@ -416,13 +507,46 @@ public class AdminService {
                 // Preserve chk_desks_outlet_ports invariant (has_outlet=FALSE => free_ports=0, NO_OUTLET).
                 adminRepository.updateNoOutletDeskStatus(deskId, DeskStatus.NO_OUTLET, now);
             }
-            return;
+            return true;
         }
         if (deskState.hasOutlet()) {
             deskMutationRepository.applyReportState(deskId, ReportableDeskStatus.MAINTENANCE, now);
         } else {
             adminRepository.updateNoOutletDeskStatus(deskId, DeskStatus.MAINTENANCE, now);
         }
+        return true;
+    }
+
+    private boolean reevaluateCrowdOverride(
+            long deskId,
+            DeskMutationRepository.DeskLockState deskState,
+            Instant now
+    ) {
+        ReportableDeskStatus overrideStatus = ReportableDeskStatus.valueOf(deskState.crowdOverrideStatus());
+        Instant cutoff = now.minusSeconds(outletProperties.consensusWindowMinutes() * SECONDS_PER_MINUTE);
+        int remainingOverrideReporters = deskMutationRepository.countRecentDistinctOpenReporters(
+                deskId,
+                overrideStatus,
+                cutoff,
+                now
+        );
+        if (remainingOverrideReporters >= outletProperties.reportConsensusThreshold()) {
+            ensureCrowdOverrideExpiry(deskId, now);
+            return false;
+        }
+        if (deskState.hasOutlet() && deskMutationRepository.findActiveHolderByDeskId(deskId).isEmpty()) {
+            deskMutationRepository.clearCrowdOverrideToAvailable(deskId, now);
+            return true;
+        }
+        deskMutationRepository.clearCrowdOverrideMetadata(deskId);
+        return false;
+    }
+
+    private void ensureCrowdOverrideExpiry(long deskId, Instant now) {
+        Instant fallbackExpiry = now.plusSeconds(
+                outletProperties.crowdOverrideTtlMinutes() * SECONDS_PER_MINUTE
+        );
+        deskMutationRepository.ensureCrowdOverrideExpiry(deskId, now, fallbackExpiry);
     }
 
     private String resolveTargetStudentCode(
@@ -583,6 +707,39 @@ public class AdminService {
                     List.of(new FieldViolation(fieldName, MSG_MUST_NOT_BE_BLANK))
             );
         }
+    }
+
+    @Transactional(readOnly = true)
+    public LendingSettingsView getLendingSettings() {
+        AdminRepository.LendingSettingsRow row = adminRepository.findLendingSettings();
+        return new LendingSettingsView(
+                row.allowWalkInUnregisteredCheckout(),
+                lendingProperties.maxRestockDelta(),
+                row.updatedBy(),
+                row.updatedAt()
+        );
+    }
+
+    @Transactional
+    public LendingSettingsView patchLendingSettings(
+            AdminLendingSettingsPatchRequest request,
+            String adminUsername
+    ) {
+        String actor = requireAdminActor(adminUsername);
+        Instant now = Instant.now(clock);
+        AdminRepository.LendingSettingsRow row = adminRepository.updateLendingSettings(
+                Boolean.TRUE.equals(request.allowWalkInUnregisteredCheckout()),
+                actor,
+                now
+        );
+        log.info("AUDIT admin={} action=PATCH_LENDING_SETTINGS allowWalkInUnregisteredCheckout={}",
+                actor, row.allowWalkInUnregisteredCheckout());
+        return new LendingSettingsView(
+                row.allowWalkInUnregisteredCheckout(),
+                lendingProperties.maxRestockDelta(),
+                row.updatedBy(),
+                row.updatedAt()
+        );
     }
 
     private static String requireAdminActor(String adminUsername) {

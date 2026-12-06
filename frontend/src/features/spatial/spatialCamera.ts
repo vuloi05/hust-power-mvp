@@ -15,6 +15,40 @@ export interface CameraPresetParams {
   readonly buildingFloors: number | null;
   readonly selectedFloorNumber: number | null;
   readonly hasSelectedRoom: boolean;
+  readonly viewportAspect?: number;
+}
+
+export const CAMPUS_DEFAULT_CAMERA_POSITION: readonly [number, number, number] = [2, 84, 78];
+export const CAMPUS_DEFAULT_CAMERA_TARGET: readonly [number, number, number] = [2, 0, 11];
+export const CAMPUS_CAMERA_FOV = 42;
+
+export function computeCampusFramingScale(viewportAspect?: number): number {
+  if (
+    viewportAspect === undefined ||
+    !Number.isFinite(viewportAspect) ||
+    viewportAspect <= 0
+  ) {
+    return 1;
+  }
+  if (viewportAspect < 2.05) {
+    return Math.min(1.9, Math.max(1, 1.9 / Math.max(0.65, viewportAspect)));
+  }
+  if (viewportAspect > 2.4) {
+    return 1 + 0.08 * Math.min(1, (viewportAspect - 2.4) / 0.8);
+  }
+  return 1;
+}
+
+export function computeCampusFogRange(framingScale: number): {
+  readonly near: number;
+  readonly far: number;
+} {
+  const safeScale =
+    Number.isFinite(framingScale) && framingScale > 0 ? framingScale : 1;
+  return {
+    near: Math.round(215 * safeScale),
+    far: Math.round(410 * safeScale),
+  };
 }
 
 export function buildCameraPresetKey(
@@ -64,18 +98,27 @@ export function getCameraPreset(params: CameraPresetParams): CameraPreset {
     params.buildingMapZ !== null
   ) {
     return {
-      position: [params.buildingMapX + 26, 36, params.buildingMapZ + 44],
-      target: [params.buildingMapX, 1.5, params.buildingMapZ],
+      position: [params.buildingMapX + 24, 38, params.buildingMapZ + 46],
+      target: [params.buildingMapX, 1.8, params.buildingMapZ],
       minDistance: 18,
-      maxDistance: 150,
+      maxDistance: 175,
     };
   }
 
+  const framingScale = computeCampusFramingScale(params.viewportAspect);
+  const round1 = (value: number): number => Math.round(value * 10) / 10;
   return {
-    position: [0, 58, 72],
-    target: [0, 0, 2],
-    minDistance: 22,
-    maxDistance: 155,
+    position: [
+      CAMPUS_DEFAULT_CAMERA_POSITION[0],
+      round1(CAMPUS_DEFAULT_CAMERA_POSITION[1] * framingScale),
+      round1(
+        CAMPUS_DEFAULT_CAMERA_TARGET[2] +
+          (CAMPUS_DEFAULT_CAMERA_POSITION[2] - CAMPUS_DEFAULT_CAMERA_TARGET[2]) * framingScale,
+      ),
+    ],
+    target: CAMPUS_DEFAULT_CAMERA_TARGET,
+    minDistance: 24,
+    maxDistance: Math.round(Math.max(210, 210 * framingScale)),
   };
 }
 

@@ -228,7 +228,9 @@ class PasswordResetServiceTest {
         );
         when(tokenRepository.findActiveByUserIdForUpdate(42L)).thenReturn(List.of(token));
 
-        TokenService.IssuedToken oldToken = tokenService.issueStudentToken("g_user01", 3L);
+        TokenService.IssuedToken oldToken = tokenService.issueAccessToken(
+                new TestAccountView(42L, "g_user01", TokenService.ROLE_STUDENT, null, 3L)
+        );
         assertThat(tokenService.verify(oldToken.token())).isPresent();
 
         service.resetPassword("g_user01", "CODE1234", "StrongPass@2026", "en");
@@ -260,9 +262,48 @@ class PasswordResetServiceTest {
         verify(mailSender, never()).send(any());
     }
 
+    @Test
+    void nonStudentRolesNeverReceiveSandboxPreviewCodeEvenInSandboxMode() {
+        PasswordResetService sandboxService = buildService("sandbox", "", false);
+        AppUserEntity staff = spyWithId(new AppUserEntity(
+                "staff_d9", "$2a$10$hash", TokenService.ROLE_STAFF, "Staff D9", null, 1L, true, T0, T0
+        ), 2L);
+        staff.setEmail("staff.d9@hustpower.id.vn");
+        when(appUserRepository.findAccountByUsername("staff_d9"))
+                .thenReturn(Optional.of(accountViewWithRole(2L, "staff_d9", TokenService.ROLE_STAFF, 1L)));
+        when(appUserRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(staff));
+
+        PasswordResetService.ForgotPasswordResult staffRes =
+                sandboxService.requestPasswordReset("staff_d9", "en");
+        assertThat(staffRes.accepted()).isTrue();
+        assertThat(staffRes.sandboxPreviewCode()).isNull();
+
+        AppUserEntity admin = spyWithId(new AppUserEntity(
+                "admin_hust", "$2a$10$hash", TokenService.ROLE_ADMIN, "Admin", null, null, true, T0, T0
+        ), 3L);
+        admin.setEmail("admin@hustpower.id.vn");
+        when(appUserRepository.findAccountByUsername("admin_hust"))
+                .thenReturn(Optional.of(accountViewWithRole(3L, "admin_hust", TokenService.ROLE_ADMIN, null)));
+        when(appUserRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(admin));
+
+        PasswordResetService.ForgotPasswordResult adminRes =
+                sandboxService.requestPasswordReset("admin_hust", "en");
+        assertThat(adminRes.accepted()).isTrue();
+        assertThat(adminRes.sandboxPreviewCode()).isNull();
+
+        PasswordResetService disabledService = buildService("disabled", "", false);
+        AppUserEntity student = studentEntity(1L, "20235768", "anh@sis.hust.edu.vn", true);
+        when(appUserRepository.findAccountByUsername("20235768")).thenReturn(Optional.of(accountView(1L, "20235768")));
+        when(appUserRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(student));
+        PasswordResetService.ForgotPasswordResult disabledStudentRes =
+                disabledService.requestPasswordReset("20235768", "en");
+        assertThat(disabledStudentRes.deliveryMode()).isEqualTo(PasswordResetMailService.MODE_DISABLED);
+        assertThat(disabledStudentRes.sandboxPreviewCode()).isNull();
+    }
+
     private PasswordResetService buildService(String mode, String host, boolean prodActive) {
         PowerlinkMailProperties mailProps = new PowerlinkMailProperties(
-                mode, host, 587, "", "", "no-reply@powerlink.hust.edu.vn", true, false
+                mode, host, 587, "", "", "no-reply@hustpower.id.vn", true, false
         );
         MockEnvironment env = new MockEnvironment();
         if (prodActive) {
@@ -299,17 +340,36 @@ class PasswordResetServiceTest {
     }
 
     private static AppUserAccountView accountView(long id, String username) {
-        return new TestAccountView(id, username);
+        return new TestAccountView(id, username, TokenService.ROLE_STUDENT, null);
+    }
+
+    private static AppUserAccountView accountViewWithRole(
+            long id,
+            String username,
+            String role,
+            Long counterId
+    ) {
+        return new TestAccountView(id, username, role, counterId);
     }
 
     private static final class TestAccountView implements AppUserAccountView {
 
         private final long id;
         private final String username;
+        private final String role;
+        private final Long counterId;
+        private final long tokenVersion;
 
-        private TestAccountView(long id, String username) {
+        private TestAccountView(long id, String username, String role, Long counterId) {
+            this(id, username, role, counterId, 1L);
+        }
+
+        private TestAccountView(long id, String username, String role, Long counterId, long tokenVersion) {
             this.id = id;
             this.username = username;
+            this.role = role;
+            this.counterId = counterId;
+            this.tokenVersion = tokenVersion;
         }
 
         @Override
@@ -329,17 +389,17 @@ class PasswordResetServiceTest {
 
         @Override
         public String getRole() {
-            return TokenService.ROLE_STUDENT;
+            return role;
         }
 
         @Override
         public String getDisplayName() {
-            return "Student";
+            return "User";
         }
 
         @Override
         public String getStudentCode() {
-            return username;
+            return TokenService.ROLE_STUDENT.equals(role) ? username : null;
         }
 
         @Override
@@ -359,17 +419,17 @@ class PasswordResetServiceTest {
 
         @Override
         public long getTokenVersion() {
-            return 1L;
+            return tokenVersion;
         }
 
         @Override
         public Long getAssignedCounterId() {
-            return null;
+            return counterId;
         }
 
         @Override
         public String getCounterCode() {
-            return null;
+            return counterId == null ? null : "D9-T1";
         }
 
         @Override

@@ -3,12 +3,12 @@ import { before, describe, it } from "node:test";
 import { TestTracker } from "../../cleanup.js";
 import {
   extractRooms,
-  generateSyntheticStudentCode,
   hasCacheDirective,
   HttpClient,
 } from "../../client.js";
 import { type E2EConfig, loadConfig } from "../../config.js";
 import {
+  createAuthenticatedStudent,
   findAvailableDesk,
   findCounterByCode,
   loginWithCookie,
@@ -40,16 +40,16 @@ await describe("Tier 1 Feature #09 — Full MVP Phase 2 Frontend Journeys & Tril
     assert.ok(extractRooms(rooms.json ?? []).length >= 1);
   });
 
-  await it("completes student session + desk check-in + leave journey through baseUrl proxy", async () => {
+  await it("completes student auth + desk check-in + leave journey through baseUrl proxy", async () => {
     const tracker = new TestTracker();
-    const studentCode = generateSyntheticStudentCode("T1PRX");
     const { desk } = await findAvailableDesk(client, "D9-306");
+    let studentCode = "";
     let token = "";
 
     try {
-      const session = await client.createStudentSession(studentCode, { target: "base" });
-      assert.equal(session.status, 200);
-      token = session.json?.token ?? "";
+      const auth = await createAuthenticatedStudent(client, "T1PRX", { target: "base" });
+      studentCode = auth.studentCode;
+      token = auth.token;
       assert.ok(token.length > 0);
 
       const checkIn = await client.checkInDesk(
@@ -104,16 +104,16 @@ await describe("Tier 1 Feature #09 — Full MVP Phase 2 Frontend Journeys & Tril
     const token = login.json?.token ?? "";
     assert.ok(token.length > 0);
 
-    const tcCounter = await findCounterByCode(client, "TC-T1");
+    const d9Counter = await findCounterByCode(client, "D9-T1");
     const restockZero = await client.staffRestock(
       token,
-      tcCounter.id,
+      d9Counter.id,
       { addedBatteries: 0, addedExtensionCords: 0 },
       { target: "base" },
     );
     assert.equal(restockZero.status, 200);
     assert.equal(hasCacheDirective(restockZero.headers.get("cache-control"), "no-store"), true);
-    assert.equal(restockZero.json?.availableBatteries, tcCounter.availableBatteries);
+    assert.equal(restockZero.json?.availableBatteries, d9Counter.availableBatteries);
 
     const staffLoans = await client.getStaffLoans(token, {}, { target: "base" });
     assert.equal(staffLoans.status, 200);

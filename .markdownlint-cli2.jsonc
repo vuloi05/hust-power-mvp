@@ -12,7 +12,8 @@
     "**/.pytest_cache/**",
     "**/.venv/**",
     "**/__pycache__/**",
-    "backups/**"
+    "backups/**",
+    "tmp/**"
   ],
   "config": {
     "default": true,

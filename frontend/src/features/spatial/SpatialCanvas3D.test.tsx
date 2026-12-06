@@ -1,14 +1,46 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
-import { useImperativeHandle, type ReactNode, type Ref } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
+import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SpatialCanvas3D from './SpatialCanvas3D';
+import { boxesOverlap } from './campusLabelLayout';
 import { HUST_DEFAULT_BUILDINGS } from './hustCampusLayout';
+
+import {
+  CAMPUS_CAMERA_FOV,
+  CAMPUS_DEFAULT_CAMERA_POSITION,
+  CAMPUS_DEFAULT_CAMERA_TARGET,
+  getCameraPreset,
+} from './spatialCamera';
+
+function createDefaultCampusCamera(): THREE.PerspectiveCamera {
+  const aspect = 989 / 320;
+  const preset = getCameraPreset({
+    level: 'campus',
+    hasSelectedBuilding: false,
+    buildingMapX: null,
+    buildingMapZ: null,
+    buildingFloors: null,
+    selectedFloorNumber: null,
+    hasSelectedRoom: false,
+    viewportAspect: aspect,
+  });
+  const cam = new THREE.PerspectiveCamera(CAMPUS_CAMERA_FOV, aspect, 0.5, 1400);
+  cam.position.set(preset.position[0], preset.position[1], preset.position[2]);
+  cam.lookAt(preset.target[0], preset.target[1], preset.target[2]);
+  cam.updateMatrixWorld(true);
+  return cam;
+}
 
 const canvasHarness = vi.hoisted(() => ({
   fireFrameOnMount: true,
   contextLostOnCreate: false,
   lastCanvasProps: null as Record<string, unknown> | null,
+  lastOrbitProps: null as Record<string, unknown> | null,
+  lastCreatedDomElement: null as HTMLCanvasElement | null,
   invalidateMock: vi.fn(),
+  size: { width: 989, height: 320 },
+  camera: null as THREE.PerspectiveCamera | null,
   frameCallbacks: [] as Array<(state: unknown, delta: number) => void>,
 }));
 
@@ -16,6 +48,7 @@ vi.mock('@react-three/fiber', () => ({
   extend: () => {
     return function OrbitControlsMock({
       ref,
+      ...rest
     }: {
       readonly ref?: Ref<{
         target: { lerp: () => void; copy: () => void; distanceToSquared: () => number };
@@ -23,7 +56,9 @@ vi.mock('@react-three/fiber', () => ({
         addEventListener: () => void;
         removeEventListener: () => void;
       }>;
+      readonly [key: string]: unknown;
     }) {
+      canvasHarness.lastOrbitProps = rest;
       useImperativeHandle(ref, () => ({
         target: {
           lerp: vi.fn(),
@@ -40,14 +75,15 @@ vi.mock('@react-three/fiber', () => ({
   useFrame: (cb: (state: unknown, delta: number) => void) => {
     canvasHarness.frameCallbacks.push(cb);
   },
-  useThree: (selector: (s: { invalidate: () => void }) => unknown) =>
-    selector({ invalidate: canvasHarness.invalidateMock }),
+  useThree: (selector: (s: { invalidate: () => void; size: { width: number; height: number } }) => unknown) =>
+    selector({
+      invalidate: canvasHarness.invalidateMock,
+      size: canvasHarness.size,
+    }),
   useStore: () => ({
     getState: () => ({
-      camera: {
-        position: { x: 0, y: 58, z: 72, copy: vi.fn(), lerp: vi.fn(), distanceToSquared: () => 0 },
-      },
-      gl: { domElement: document.createElement('canvas') },
+      camera: canvasHarness.camera ?? createDefaultCampusCamera(),
+      gl: { domElement: canvasHarness.lastCreatedDomElement ?? document.createElement('canvas') },
     }),
   }),
   Canvas: ({
@@ -66,29 +102,34 @@ vi.mock('@react-three/fiber', () => ({
     readonly frameloop?: unknown;
   }) => {
     canvasHarness.lastCanvasProps = { shadows, dpr, gl, frameloop };
-    const canvas = document.createElement('canvas');
-    const mockGl = {
-      domElement: canvas,
-      getContext: () => ({
-        isContextLost: () => canvasHarness.contextLostOnCreate,
-      }),
-    };
-    onCreated?.({ gl: mockGl, invalidate: canvasHarness.invalidateMock });
-    if (canvasHarness.fireFrameOnMount) {
-      queueMicrotask(() => {
-        for (const cb of [...canvasHarness.frameCallbacks]) {
-          cb(
-            {
-              camera: {
-                position: { copy: vi.fn(), lerp: vi.fn(), distanceToSquared: () => 0 },
-              },
-              invalidate: canvasHarness.invalidateMock,
-            },
-            0.016,
-          );
-        }
-      });
+    const createdOnceRef = useRef(false);
+    const canvas = canvasHarness.lastCreatedDomElement ?? document.createElement('canvas');
+    canvasHarness.lastCreatedDomElement = canvas;
+    if (!createdOnceRef.current) {
+      createdOnceRef.current = true;
+      const mockGl = {
+        domElement: canvas,
+        getContext: () => ({
+          isContextLost: () => canvasHarness.contextLostOnCreate,
+        }),
+      };
+      onCreated?.({ gl: mockGl, invalidate: canvasHarness.invalidateMock });
     }
+    useEffect(() => {
+      if (canvasHarness.fireFrameOnMount) {
+        queueMicrotask(() => {
+          for (const cb of [...canvasHarness.frameCallbacks]) {
+            cb(
+              {
+                camera: canvasHarness.camera ?? createDefaultCampusCamera(),
+                invalidate: canvasHarness.invalidateMock,
+              },
+              0.016,
+            );
+          }
+        });
+      }
+    }, []);
     return <div data-testid="r3f-canvas-mock">{children}</div>;
   },
 }));
@@ -107,7 +148,10 @@ beforeEach(() => {
   canvasHarness.fireFrameOnMount = true;
   canvasHarness.contextLostOnCreate = false;
   canvasHarness.lastCanvasProps = null;
+  canvasHarness.lastCreatedDomElement = document.createElement('canvas');
   canvasHarness.invalidateMock.mockReset();
+  canvasHarness.size = { width: 989, height: 320 };
+  canvasHarness.camera = createDefaultCampusCamera();
   canvasHarness.frameCallbacks = [];
   // R3F intrinsic tags (<color>, <ambientLight>, etc.) warn when mounted into jsdom DOM.
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -259,5 +303,158 @@ describe('SpatialCanvas3D', () => {
     );
 
     expect(canvasHarness.lastCanvasProps?.frameloop).toBe('demand');
+  });
+
+  it('R14 fail-first (B5): enables OrbitControls touch pinch-zoom while allowing plain wheel page scroll via capture stopImmediatePropagation', () => {
+    render(
+      <SpatialCanvas3D
+        level="campus"
+        buildings={HUST_DEFAULT_BUILDINGS}
+        selectedBuildingCode={null}
+        onSelectBuilding={vi.fn()}
+        selectedFloorNumber={null}
+        onSelectFloor={vi.fn()}
+        buildingRooms={[]}
+        buildingCounters={[]}
+        selectedRoom={null}
+        desks={[]}
+        selectedDeskId={null}
+        activeUserDeskId={null}
+        onSelectRoom={vi.fn()}
+        onSelectDesk={vi.fn()}
+        reducedMotion={false}
+        cameraSignal={{ seq: 0, zoomFactor: 1 }}
+        onWebGLContextLost={vi.fn()}
+        onWebGLContextRestored={vi.fn()}
+        ariaLabel="3D Campus"
+      />,
+    );
+
+    expect(canvasHarness.lastOrbitProps?.enableZoom).toBe(true);
+    expect(canvasHarness.lastOrbitProps?.touches).toMatchObject({
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    });
+
+    const canvasEl = canvasHarness.lastCreatedDomElement;
+    expect(canvasEl).not.toBeNull();
+
+    const orbitLaterWheelSpy = vi.fn();
+    canvasEl!.addEventListener('wheel', orbitLaterWheelSpy);
+
+    const plainWheel = new WheelEvent('wheel', {
+      deltaY: 120,
+      ctrlKey: false,
+      metaKey: false,
+      cancelable: true,
+      bubbles: true,
+    });
+    const stopSpy = vi.spyOn(plainWheel, 'stopImmediatePropagation');
+    canvasEl!.dispatchEvent(plainWheel);
+    expect(plainWheel.defaultPrevented).toBe(false);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(orbitLaterWheelSpy).not.toHaveBeenCalled();
+
+    const ctrlWheel = new WheelEvent('wheel', {
+      deltaY: -120,
+      ctrlKey: true,
+      cancelable: true,
+      bubbles: true,
+    });
+    const ctrlStopSpy = vi.spyOn(ctrlWheel, 'stopImmediatePropagation');
+    canvasEl!.dispatchEvent(ctrlWheel);
+    expect(ctrlWheel.defaultPrevented).toBe(true);
+    expect(ctrlStopSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('projects roof-anchored screen-space pins with SVG leader lines, zero overlaps, click interaction, and frustum culling', async () => {
+    const onSelectBuilding = vi.fn();
+    const { container } = render(
+      <SpatialCanvas3D
+        level="campus"
+        buildings={HUST_DEFAULT_BUILDINGS}
+        selectedBuildingCode="D9"
+        onSelectBuilding={onSelectBuilding}
+        selectedFloorNumber={null}
+        onSelectFloor={vi.fn()}
+        buildingRooms={[]}
+        buildingCounters={[]}
+        selectedRoom={null}
+        desks={[]}
+        selectedDeskId={null}
+        activeUserDeskId={null}
+        onSelectRoom={vi.fn()}
+        onSelectDesk={vi.fn()}
+        reducedMotion={false}
+        cameraSignal={{ seq: 0, zoomFactor: 1 }}
+        onWebGLContextLost={vi.fn()}
+        onWebGLContextRestored={vi.fn()}
+        ariaLabel="3D Campus"
+      />,
+    );
+
+    const overlay = await waitFor(() => {
+      const el = container.querySelector('[data-testid="campus-pin-overlay"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const lines = overlay.querySelectorAll('svg.pl-spatial-pin-leaders line.pl-spatial-pin-line');
+    const dots = overlay.querySelectorAll('svg.pl-spatial-pin-leaders circle.pl-spatial-pin-dot');
+    const pinButtons = Array.from(
+      overlay.querySelectorAll('button.pl-spatial-pin'),
+    ) as HTMLButtonElement[];
+
+    expect(pinButtons.length).toBeGreaterThanOrEqual(5);
+    expect(lines.length).toBe(pinButtons.length);
+    expect(dots.length).toBe(pinButtons.length);
+
+    // Selected D9 pin must reflect pressed state
+    const d9Pin = overlay.querySelector('button[data-pin-code="D9"]') as HTMLButtonElement | null;
+    expect(d9Pin).not.toBeNull();
+    expect(d9Pin?.getAttribute('aria-pressed')).toBe('true');
+
+    // Click TQB pin triggers navigation callback
+    const tqbPin = overlay.querySelector('button[data-pin-code="TQB"]') as HTMLButtonElement | null;
+    expect(tqbPin).not.toBeNull();
+    fireEvent.click(tqbPin!);
+    expect(onSelectBuilding).toHaveBeenCalledWith('TQB');
+
+    // Zero overlapping pin boxes
+    const pinBoxes = pinButtons.map((btn) => {
+      const cx = Number.parseFloat(btn.style.left);
+      const cy = Number.parseFloat(btn.style.top);
+      const w = Number.parseFloat(btn.style.width);
+      const h = Number.parseFloat(btn.style.height);
+      return { x0: cx - w * 0.5, y0: cy - h * 0.5, x1: cx + w * 0.5, y1: cy + h * 0.5 };
+    });
+    for (let i = 0; i < pinBoxes.length; i += 1) {
+      for (let j = i + 1; j < pinBoxes.length; j += 1) {
+        expect(boxesOverlap(pinBoxes[i]!, pinBoxes[j]!, 2)).toBe(false);
+      }
+    }
+
+    // Rotate camera completely away from campus so buildings are out of frustum
+    const awayCamera = createDefaultCampusCamera();
+    awayCamera.position.set(
+      CAMPUS_DEFAULT_CAMERA_POSITION[0],
+      CAMPUS_DEFAULT_CAMERA_POSITION[1],
+      CAMPUS_DEFAULT_CAMERA_POSITION[2],
+    );
+    awayCamera.lookAt(
+      CAMPUS_DEFAULT_CAMERA_TARGET[0],
+      CAMPUS_DEFAULT_CAMERA_POSITION[1],
+      300,
+    );
+    awayCamera.updateMatrixWorld(true);
+    canvasHarness.camera = awayCamera;
+
+    await act(async () => {
+      for (const cb of [...canvasHarness.frameCallbacks]) {
+        cb({ camera: awayCamera, invalidate: canvasHarness.invalidateMock }, 0.016);
+      }
+    });
+
+    expect(container.querySelector('[data-testid="campus-pin-overlay"]')).toBeNull();
   });
 });

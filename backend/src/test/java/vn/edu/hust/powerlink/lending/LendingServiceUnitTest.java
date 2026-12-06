@@ -25,13 +25,20 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import vn.edu.hust.powerlink.common.exception.BadRequestException;
 import vn.edu.hust.powerlink.common.exception.ConflictException;
+import vn.edu.hust.powerlink.common.exception.ForbiddenCounterScopeException;
 import vn.edu.hust.powerlink.common.exception.ForbiddenScopeException;
+import vn.edu.hust.powerlink.common.exception.ForbiddenWalkInException;
 import vn.edu.hust.powerlink.common.exception.ResourceNotFoundException;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.config.PowerlinkLendingProperties;
 import vn.edu.hust.powerlink.config.TimeConfig;
+import vn.edu.hust.powerlink.security.AdminPrincipal;
+import vn.edu.hust.powerlink.security.StaffPrincipal;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
 
 class LendingServiceUnitTest {
@@ -201,11 +208,13 @@ class LendingServiceUnitTest {
         StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
 
         LendingService service = new LendingService(repository, counterService, resolver, FIXED_CLOCK);
+        Authentication adminAuth = adminAuth();
+        when(repository.findCounterIdByCode("D9-T1")).thenReturn(Optional.of(1L));
 
         when(repository.lockActiveHoldByQrOrPickupOrStudent(any())).thenReturn(Optional.empty());
         when(repository.lockLatestHoldByQrOrPickup(any())).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.staffCheckout(
-                new StaffCheckoutRequest("bad!", 1L, null, false)
+                new StaffCheckoutRequest("bad!", 1L, null, false), adminAuth
         ))
                 .isInstanceOf(BadRequestException.class)
                 .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
@@ -217,10 +226,10 @@ class LendingServiceUnitTest {
                 )
         ));
         assertThatThrownBy(() -> service.staffCheckout(
-                new StaffCheckoutRequest("20225678", 2L, 55L, false)
+                new StaffCheckoutRequest("20225678", 2L, 55L, false), adminAuth
         ))
                 .isInstanceOf(ConflictException.class)
-                .hasFieldOrPropertyWithValue("code", "INVALID_STATE_TRANSITION");
+                .hasFieldOrPropertyWithValue("code", "CONFLICT_WRONG_COUNTER");
 
         when(repository.lockHoldByIdForUpdate(eq(56L))).thenReturn(Optional.of(
                 new LendingRepository.HoldRow(
@@ -229,13 +238,13 @@ class LendingServiceUnitTest {
                 )
         ));
         assertThatThrownBy(() -> service.staffCheckout(
-                new StaffCheckoutRequest("20225678", 1L, 56L, false)
+                new StaffCheckoutRequest("20225678", 1L, 56L, false), adminAuth
         ))
                 .isInstanceOf(ConflictException.class)
                 .hasFieldOrPropertyWithValue("code", "HOLD_EXPIRED");
 
         when(repository.lockCounterForUpdate(anyLong())).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service.staffRestock(999L, new StaffRestockRequest(0, 0)))
+        assertThatThrownBy(() -> service.staffRestock(999L, new StaffRestockRequest(0, 0), adminAuth))
                 .isInstanceOf(ResourceNotFoundException.class);
         verify(repository, org.mockito.Mockito.never()).restockCounter(anyLong(), eq(1), eq(1));
         verify(counterService, org.mockito.Mockito.never()).evictCountersAfterCommit();
@@ -278,13 +287,14 @@ class LendingServiceUnitTest {
         CounterService counterService = mock(CounterService.class);
         StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
         LendingService service = new LendingService(repository, counterService, resolver, FIXED_CLOCK);
+        Authentication adminAuth = adminAuth();
 
         when(repository.findStudentCodeByQrOrPickup("PL-9999")).thenReturn(Optional.empty());
         when(repository.lockActiveHoldByQrOrPickupOrStudent("PL-9999")).thenReturn(Optional.empty());
         when(repository.lockLatestHoldByQrOrPickup("PL-9999")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.staffCheckout(
-                new StaffCheckoutRequest("pl-9999", 1L, null, false)
+                new StaffCheckoutRequest("pl-9999", 1L, null, false), adminAuth
         ))
                 .isInstanceOf(BadRequestException.class)
                 .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
@@ -301,6 +311,8 @@ class LendingServiceUnitTest {
         CounterService counterService = mock(CounterService.class);
         StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
         LendingService service = new LendingService(repository, counterService, resolver, FIXED_CLOCK);
+        Authentication staffD9 = staffAuth("D9-T1");
+        when(repository.findCounterIdByCode("D9-T1")).thenReturn(Optional.of(1L));
 
         LendingRepository.HoldRow hold12 = new LendingRepository.HoldRow(
                 12L, 1L, "D9-T1", "20225678", "PL-0012", "powerlink://hold/PL-0012/20225678",
@@ -324,7 +336,9 @@ class LendingServiceUnitTest {
         );
         when(repository.findLoanResponseById(501L)).thenReturn(Optional.of(expectedHoldLoan));
 
-        LoanResponse pickupResult = service.staffCheckout(new StaffCheckoutRequest("pl-0012", 1L, null, false));
+        LoanResponse pickupResult = service.staffCheckout(
+                new StaffCheckoutRequest("pl-0012", 1L, null, false), staffD9
+        );
         assertThat(pickupResult.loanId()).isEqualTo(501L);
         verify(repository).acquireStudentLendingAdvisoryLock("20225678");
         verify(repository, never()).acquireStudentLendingAdvisoryLock("PL-0012");
@@ -336,7 +350,7 @@ class LendingServiceUnitTest {
         when(repository.lockActiveHoldByQrOrPickupOrStudent("powerlink://hold/PL-0012/20229999"))
                 .thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.staffCheckout(
-                new StaffCheckoutRequest("powerlink://hold/PL-0012/20229999", 1L, null, false)
+                new StaffCheckoutRequest("powerlink://hold/PL-0012/20229999", 1L, null, false), staffD9
         ))
                 .isInstanceOf(ConflictException.class)
                 .hasFieldOrPropertyWithValue("code", "INVALID_STATE_TRANSITION");
@@ -345,11 +359,13 @@ class LendingServiceUnitTest {
         when(repository.findStudentCodeByHoldId(12L)).thenReturn(Optional.of("20225678"));
         when(repository.lockHoldByIdForUpdate(12L)).thenReturn(Optional.of(hold12));
         LoanResponse legacyResult = service.staffCheckout(
-                new StaffCheckoutRequest("POWERLINK:HOLD:12:pl-0012", 1L, null, false)
+                new StaffCheckoutRequest("POWERLINK:HOLD:12:pl-0012", 1L, null, false), staffD9
         );
         assertThat(legacyResult.loanId()).isEqualTo(501L);
 
-        // Walk-in checkout for unseeded 8-digit MSSV 20235776 succeeds cleanly.
+        // Walk-in checkout succeeds when student is registered & active.
+        when(repository.isWalkInUnregisteredCheckoutAllowed()).thenReturn(false);
+        when(repository.isRegisteredActiveStudent("20235776")).thenReturn(true);
         when(repository.expireStaleHoldForStudent("20235776", FIXED_NOW)).thenReturn(Optional.empty());
         when(repository.lockActiveHoldByQrOrPickupOrStudent("20235776")).thenReturn(Optional.empty());
         when(repository.hasActiveOrOverdueLoan("20235776")).thenReturn(false);
@@ -365,10 +381,156 @@ class LendingServiceUnitTest {
         );
         when(repository.findLoanResponseById(502L)).thenReturn(Optional.of(walkInExpected));
 
-        LoanResponse walkInResult = service.staffCheckout(new StaffCheckoutRequest("20235776", 1L, null, false));
+        LoanResponse walkInResult = service.staffCheckout(
+                new StaffCheckoutRequest("20235776", 1L, null, false), staffD9
+        );
         assertThat(walkInResult.loanId()).isEqualTo(502L);
         assertThat(walkInResult.studentCode()).isEqualTo("20235776");
         verify(repository).acquireStudentLendingAdvisoryLock("20235776");
+    }
+
+    @Test
+    void enforcesStaffCounterScopingWalkInFlagRestockCapAndReturnUnitLifecycle() {
+        LendingRepository repository = mock(LendingRepository.class);
+        CounterService counterService = mock(CounterService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+        LendingService service = new LendingService(
+                repository,
+                counterService,
+                resolver,
+                FIXED_CLOCK,
+                new PowerlinkLendingProperties(25)
+        );
+        Authentication staffD9 = staffAuth("D9-T1");
+        when(repository.findCounterIdByCode("D9-T1")).thenReturn(Optional.of(1L));
+
+        // Counter mismatch for ROLE_STAFF -> 403 FORBIDDEN_COUNTER_SCOPE.
+        assertThatThrownBy(() -> service.staffRestock(2L, new StaffRestockRequest(1, 0), staffD9))
+                .isInstanceOf(ForbiddenCounterScopeException.class)
+                .hasFieldOrPropertyWithValue("code", "FORBIDDEN_COUNTER_SCOPE");
+        assertThatThrownBy(() -> service.listStaffHolds(2L, null, HoldStatus.HELD, staffD9))
+                .isInstanceOf(ForbiddenCounterScopeException.class)
+                .hasFieldOrPropertyWithValue("code", "FORBIDDEN_COUNTER_SCOPE");
+
+        // Restock cap > 25 -> 400 VALIDATION_ERROR.
+        assertThatThrownBy(() -> service.staffRestock(1L, new StaffRestockRequest(26, 0), staffD9))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+
+        // Unregistered walk-in when flag is false -> 403 FORBIDDEN_WALK_IN_DISABLED.
+        when(repository.expireStaleHoldForStudent("20298888", FIXED_NOW)).thenReturn(Optional.empty());
+        when(repository.lockActiveHoldByQrOrPickupOrStudent("20298888")).thenReturn(Optional.empty());
+        when(repository.isWalkInUnregisteredCheckoutAllowed()).thenReturn(false);
+        when(repository.isRegisteredActiveStudent("20298888")).thenReturn(false);
+        assertThatThrownBy(() -> service.staffCheckout(
+                new StaffCheckoutRequest("20298888", 1L, null, false), staffD9
+        ))
+                .isInstanceOf(ForbiddenWalkInException.class)
+                .hasFieldOrPropertyWithValue("code", "FORBIDDEN_WALK_IN_DISABLED");
+
+        // Reject LOANED or MAINTENANCE on return.
+        assertThatThrownBy(() -> service.staffReturn(
+                10L, new StaffReturnRequest(1L, null, BatteryUnitStatus.LOANED, null), staffD9
+        ))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+
+        // Default return status -> CHARGING (20%) without incrementing available_batteries.
+        when(repository.lockLoanByIdForUpdate(10L)).thenReturn(Optional.of(
+                new LendingRepository.LoanLockRow(
+                        10L, 1L, 101L, null, "20235768", false, LoanStatus.ACTIVE,
+                        FIXED_NOW.minusSeconds(600), FIXED_NOW.plusSeconds(6000), null, 0, 2, null
+                )
+        ));
+        when(repository.findCounterById(1L)).thenReturn(Optional.of(
+                counterRow(1L, "D9-T1", "D9", 1, 0.0, 0.0, 5, 10, 4, 8)
+        ));
+        when(repository.findBatteryUnitCounterId(101L)).thenReturn(Optional.of(1L));
+        when(repository.lockBatteryUnitsOrdered(List.of(101L))).thenReturn(List.of(
+                new LendingRepository.BatteryUnitRow(101L, 1L, "PL-D9-T1-01", 100, BatteryUnitStatus.LOANED)
+        ));
+        when(repository.findLoanResponseById(10L)).thenReturn(Optional.of(
+                new LoanResponse(
+                        10L, "20235768", "D9-T1", "PL-D9-T1-01", 20, false, LoanStatus.RETURNED,
+                        FIXED_NOW.minusSeconds(600), FIXED_NOW.plusSeconds(6000), FIXED_NOW, 0, 2, null
+                )
+        ));
+        service.staffReturn(10L, new StaffReturnRequest(1L, null), staffD9);
+        verify(repository).updateBatteryUnitState(101L, 1L, 20, BatteryUnitStatus.CHARGING);
+        verify(repository, never()).restoreCounterStock(1L, 1, 0);
+    }
+
+    @Test
+    void lookupCrossCounterLoansAcceptsOnlyExactStudentCodeOrStudentBoundHoldQr() {
+        LendingRepository repository = mock(LendingRepository.class);
+        CounterService counterService = mock(CounterService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+        LendingService service = new LendingService(repository, counterService, resolver, FIXED_CLOCK);
+        Authentication staffD9 = staffAuth("D9-T1");
+
+        assertThatThrownBy(() -> service.lookupCrossCounterLoans(null, null, staffD9))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+        assertThatThrownBy(() -> service.lookupCrossCounterLoans(
+                "20215432", "powerlink://hold/PL-0001/20215432", staffD9))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+
+        List<String> rejectedLoanQrs = List.of(
+                "   ",
+                "bad-qr",
+                "PL-0042",
+                "pl-0042",
+                "powerlink:hold:42:PL-0042",
+                "powerlink:hold:PL-0042",
+                "42",
+                "PL-D9-T1-01",
+                "powerlink://hold/PL-0042/bad!",
+                "powerlink://hold/PL-0042/abcd",
+                "powerlink://hold/PL-0042/2021%25",
+                "powerlink://hold/PL-0042/20215432/" + "a".repeat(140)
+        );
+        for (String invalidQr : rejectedLoanQrs) {
+            assertThatThrownBy(() -> service.lookupCrossCounterLoans(null, invalidQr, staffD9))
+                    .isInstanceOf(BadRequestException.class)
+                    .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+        }
+        assertThatThrownBy(() -> service.lookupCrossCounterLoans("   ", null, staffD9))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+        verify(repository, never()).lookupCrossCounterActiveLoansByHoldQr(anyString(), anyString(), anyString());
+
+        StaffLoanLookupView tcLoan = new StaffLoanLookupView(
+                42L, "20215432", 2L, "TC-T1", "PL-TC-T1-07", LoanStatus.ACTIVE,
+                FIXED_NOW.minusSeconds(600), FIXED_NOW.plusSeconds(6600), false
+        );
+        when(repository.lookupCrossCounterActiveLoansByStudentCode("20215432")).thenReturn(List.of(tcLoan));
+        when(repository.lookupCrossCounterActiveLoansByHoldQr(
+                "powerlink://hold/PL-0042/20215432", "PL-0042", "20215432"
+        )).thenReturn(List.of(tcLoan));
+
+        assertThat(service.lookupCrossCounterLoans("20215432", null, staffD9)).containsExactly(tcLoan);
+        assertThat(service.lookupCrossCounterLoans("20215432", "   ", staffD9)).containsExactly(tcLoan);
+        assertThat(service.lookupCrossCounterLoans(null, "powerlink://hold/pl-0042/20215432/", staffD9))
+                .containsExactly(tcLoan);
+        assertThat(service.lookupCrossCounterLoans("   ", "  powerlink://hold/pl-0042/20215432/  ", staffD9))
+                .containsExactly(tcLoan);
+    }
+
+    private static Authentication staffAuth(String counterCode) {
+        return new UsernamePasswordAuthenticationToken(
+                new StaffPrincipal("staff_d9", "ROLE_STAFF", counterCode),
+                null,
+                List.of(new SimpleGrantedAuthority("ROLE_STAFF"))
+        );
+    }
+
+    private static Authentication adminAuth() {
+        return new UsernamePasswordAuthenticationToken(
+                new AdminPrincipal("admin_hust", "ROLE_ADMIN", "Admin"),
+                null,
+                List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+        );
     }
 
     private static LendingRepository.CounterRow counterRow(

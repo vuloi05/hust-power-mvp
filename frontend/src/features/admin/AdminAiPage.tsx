@@ -4,6 +4,7 @@ import {
   getAiRouterStatus,
   getAiUsageAnalytics,
   isAbortError,
+  resolveAiRequestError,
   updateAiAdminConfig,
   type ApiClient,
 } from '../../api';
@@ -15,7 +16,7 @@ import type {
   AiUsageRange,
 } from '../../api/types';
 import { Icon } from '../../components/Icon';
-import { formatLocaleTimestamp, translateProblemError, useI18n } from '../../i18n';
+import { formatLocaleTimestamp, useI18n } from '../../i18n';
 import './adminAi.css';
 
 export interface AdminAiPageProps {
@@ -35,10 +36,8 @@ interface ConfigDraft {
   readonly temperature: string;
   readonly maxTokens: string;
   readonly maxToolSteps: string;
-  readonly rateLimitRpmAnonymous: string;
   readonly rateLimitRpmStudent: string;
   readonly rateLimitRpmStaff: string;
-  readonly guestChatEnabled: boolean;
   readonly studentAutoToolsEnabled: boolean;
   readonly rtkCompressionEnabled: boolean;
   readonly customSystemNotes: string;
@@ -64,10 +63,8 @@ function configToDraft(cfg: AiAdminConfig): ConfigDraft {
     temperature: String(cfg.temperature),
     maxTokens: String(cfg.maxTokens),
     maxToolSteps: String(cfg.maxToolSteps ?? 6),
-    rateLimitRpmAnonymous: String(cfg.rateLimitRpmAnonymous),
     rateLimitRpmStudent: String(cfg.rateLimitRpmStudent),
     rateLimitRpmStaff: String(cfg.rateLimitRpmStaff),
-    guestChatEnabled: cfg.guestChatEnabled,
     studentAutoToolsEnabled: cfg.studentAutoToolsEnabled,
     rtkCompressionEnabled: cfg.rtkCompressionEnabled,
     customSystemNotes: cfg.customSystemNotes ?? '',
@@ -283,10 +280,8 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
   const temperatureId = useId();
   const maxTokensId = useId();
   const maxToolStepsId = useId();
-  const rpmAnonId = useId();
   const rpmStudentId = useId();
   const rpmStaffId = useId();
-  const guestChatId = useId();
   const studentAutoToolsId = useId();
   const rtkEnabledId = useId();
   const customNotesId = useId();
@@ -320,14 +315,15 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
         if (controller.signal.aborted || isAbortError(error)) {
           return;
         }
-        setErrorMsg(translateProblemError(tRef.current, error));
-        if (
-          typeof error === 'object' &&
-          error !== null &&
-          'status' in error &&
-          (error as { status: number }).status === 401
-        ) {
-          onUnauthorized?.();
+        const resolution = await resolveAiRequestError({
+          error,
+          apiClient,
+          t: tRef.current,
+          signal: controller.signal,
+          onUnauthorized,
+        });
+        if (!controller.signal.aborted) {
+          setErrorMsg(resolution.message);
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -353,14 +349,15 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
         if (controller.signal.aborted || isAbortError(error)) {
           return;
         }
-        setErrorMsg(translateProblemError(tRef.current, error));
-        if (
-          typeof error === 'object' &&
-          error !== null &&
-          'status' in error &&
-          (error as { status: number }).status === 401
-        ) {
-          onUnauthorized?.();
+        const resolution = await resolveAiRequestError({
+          error,
+          apiClient,
+          t: tRef.current,
+          signal: controller.signal,
+          onUnauthorized,
+        });
+        if (!controller.signal.aborted) {
+          setErrorMsg(resolution.message);
         }
       }
     }
@@ -417,11 +414,9 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
       return;
     }
 
-    const rpmAnon = parseStrictFiniteNumber(draft.rateLimitRpmAnonymous);
     const rpmStudent = parseStrictFiniteNumber(draft.rateLimitRpmStudent);
     const rpmStaff = parseStrictFiniteNumber(draft.rateLimitRpmStaff);
     const parsedRpmFields = [
-      [rpmAnon, t.admin.ai.rateLimitAnonLabel],
       [rpmStudent, t.admin.ai.rateLimitStudentLabel],
       [rpmStaff, t.admin.ai.rateLimitStaffLabel],
     ] as const;
@@ -431,7 +426,7 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
         return;
       }
     }
-    if (rpmAnon === null || rpmStudent === null || rpmStaff === null) {
+    if (rpmStudent === null || rpmStaff === null) {
       return;
     }
 
@@ -447,10 +442,11 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
       temperature: parsedTemp,
       maxTokens: parsedMaxTokens,
       maxToolSteps: parsedMaxSteps,
-      rateLimitRpmAnonymous: rpmAnon,
+      // Preserve existing backend fields without rendering anonymous UI controls.
+      rateLimitRpmAnonymous: config?.rateLimitRpmAnonymous ?? 15,
       rateLimitRpmStudent: rpmStudent,
       rateLimitRpmStaff: rpmStaff,
-      guestChatEnabled: draft.guestChatEnabled,
+      guestChatEnabled: config?.guestChatEnabled ?? false,
       studentAutoToolsEnabled: draft.studentAutoToolsEnabled,
       rtkCompressionEnabled: draft.rtkCompressionEnabled,
       customSystemNotes: draft.customSystemNotes.trim() || null,
@@ -464,7 +460,13 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
       setDraft(configToDraft(updated));
       setSaveSuccessMsg(t.admin.ai.saveSuccess);
     } catch (error) {
-      setErrorMsg(translateProblemError(t, error));
+      const resolution = await resolveAiRequestError({
+        error,
+        apiClient,
+        t,
+        onUnauthorized,
+      });
+      setErrorMsg(resolution.message);
     } finally {
       isSavingRef.current = false;
       setIsSaving(false);
@@ -745,25 +747,6 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
               </div>
 
               <div className="pl-ws-form-row">
-                <label htmlFor={rpmAnonId} className="pl-ws-label">
-                  {t.admin.ai.rateLimitAnonLabel}
-                </label>
-                <input
-                  id={rpmAnonId}
-                  type="number"
-                  step={1}
-                  className="pl-ws-input pl-tabular"
-                  value={draft.rateLimitRpmAnonymous}
-                  onChange={(e) =>
-                    setDraft((prev) =>
-                      prev ? { ...prev, rateLimitRpmAnonymous: e.target.value } : null,
-                    )
-                  }
-                  required
-                />
-              </div>
-
-              <div className="pl-ws-form-row">
                 <label htmlFor={rpmStudentId} className="pl-ws-label">
                   {t.admin.ai.rateLimitStudentLabel}
                 </label>
@@ -803,20 +786,6 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
             </div>
 
             <div className="pl-admin-ai-toggles">
-              <label htmlFor={guestChatId} className="pl-ws-checkbox-pill">
-                <input
-                  id={guestChatId}
-                  type="checkbox"
-                  checked={draft.guestChatEnabled}
-                  onChange={(e) =>
-                    setDraft((prev) =>
-                      prev ? { ...prev, guestChatEnabled: e.target.checked } : null,
-                    )
-                  }
-                />
-                <span>{t.admin.ai.guestChatEnabledLabel}</span>
-              </label>
-
               <label htmlFor={studentAutoToolsId} className="pl-ws-checkbox-pill">
                 <input
                   id={studentAutoToolsId}
@@ -865,7 +834,7 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
               />
             </div>
 
-            <div className="pl-admin-form-actions">
+            <div className="pl-admin-form-actions pl-admin-ai-actions">
               <button type="submit" className="pl-btn pl-btn-primary" disabled={isSaving}>
                 <Icon name="pl-check" size={16} />
                 <span>
@@ -911,8 +880,8 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
               <span className="pl-admin-kpi-meta">
                 {t.admin.ai.rtkStatusLabel}:{' '}
                 {routerStatus.rtkCompression.enabled
-                  ? t.common.activeBadge
-                  : t.common.inactiveBadge}
+                  ? t.admin.ai.rtkEnabledBadge
+                  : t.admin.ai.rtkDisabledBadge}
               </span>
             </article>
 

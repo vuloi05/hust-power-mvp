@@ -21,6 +21,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.config.PowerlinkOutletProperties;
 import vn.edu.hust.powerlink.config.TimeConfig;
 import vn.edu.hust.powerlink.lending.LendingRepository;
 import vn.edu.hust.powerlink.outlet.DeskMutationRepository;
@@ -166,6 +167,156 @@ class SweeperUnitTest {
         when(deskMutationRepository.releaseInUseOutletPorts(10L, 1)).thenReturn(List.of(500L));
 
         assertThatThrownBy(deskSweeper::sweepOnce).isInstanceOf(IllegalStateException.class);
+        verify(buildingsCache).clear();
+        verify(roomsCache).clear();
+    }
+
+    @Test
+    void deskAutoResetSweeperExpiresCrowdOverrideDesksAndEvictsCaches() {
+        DeskSweeperRepository sweeperRepository = mock(DeskSweeperRepository.class);
+        DeskMutationRepository deskMutationRepository = mock(DeskMutationRepository.class);
+        CacheManager cacheManager = mock(CacheManager.class);
+        Cache buildingsCache = mock(Cache.class);
+        Cache roomsCache = mock(Cache.class);
+        when(cacheManager.getCache(CacheNames.BUILDINGS)).thenReturn(buildingsCache);
+        when(cacheManager.getCache(CacheNames.ROOMS)).thenReturn(roomsCache);
+
+        TransactionTemplate txTemplate = new TransactionTemplate(mock(PlatformTransactionManager.class));
+        PowerlinkSchedulerProperties props = new PowerlinkSchedulerProperties(true, 10, 15_000L, 30_000L, 30_000L);
+        DeskAutoResetSweeper sweeper = new DeskAutoResetSweeper(
+                sweeperRepository,
+                deskMutationRepository,
+                txTemplate,
+                cacheManager,
+                props,
+                FIXED_CLOCK
+        );
+
+        when(sweeperRepository.claimExpiredDeskSessions(FIXED_NOW, 10)).thenReturn(List.of());
+        when(sweeperRepository.claimExpiredCrowdOverrideDeskIds(FIXED_NOW, 10)).thenReturn(List.of(41L, 42L));
+        when(sweeperRepository.expireCrowdOverrideDesks(List.of(41L, 42L), FIXED_NOW)).thenReturn(2);
+
+        assertThat(sweeper.sweepOnce()).isEqualTo(2);
+        verify(sweeperRepository).expireCrowdOverrideDesks(List.of(41L, 42L), FIXED_NOW);
+        verify(buildingsCache).clear();
+        verify(roomsCache).clear();
+    }
+
+    @Test
+    void deskAutoResetSweeperDismissesExpiredOpenReportsAndReEvaluatesCrowdOverrides() {
+        DeskSweeperRepository sweeperRepository = mock(DeskSweeperRepository.class);
+        DeskMutationRepository deskMutationRepository = mock(DeskMutationRepository.class);
+        CacheManager cacheManager = mock(CacheManager.class);
+        Cache buildingsCache = mock(Cache.class);
+        Cache roomsCache = mock(Cache.class);
+        when(cacheManager.getCache(CacheNames.BUILDINGS)).thenReturn(buildingsCache);
+        when(cacheManager.getCache(CacheNames.ROOMS)).thenReturn(roomsCache);
+
+        TransactionTemplate txTemplate = new TransactionTemplate(mock(PlatformTransactionManager.class));
+        PowerlinkSchedulerProperties props = new PowerlinkSchedulerProperties(true, 10, 15_000L, 30_000L, 30_000L);
+        DeskAutoResetSweeper sweeper = new DeskAutoResetSweeper(
+                sweeperRepository,
+                deskMutationRepository,
+                txTemplate,
+                cacheManager,
+                props,
+                FIXED_CLOCK
+        );
+
+        when(sweeperRepository.claimExpiredDeskSessions(FIXED_NOW, 10)).thenReturn(List.of());
+        when(sweeperRepository.claimExpiredCrowdOverrideDeskIds(FIXED_NOW, 10)).thenReturn(List.of());
+        when(sweeperRepository.dismissExpiredOpenReports(FIXED_NOW, FIXED_NOW.minusSeconds(3600L), 10))
+                .thenReturn(List.of(77L));
+        when(sweeperRepository.claimUnsupportedCrowdOverrideDeskIds(
+                List.of(77L), FIXED_NOW.minusSeconds(3600L), FIXED_NOW, 2
+        )).thenReturn(List.of(77L));
+        when(sweeperRepository.clearCrowdOverrideDesks(List.of(77L), FIXED_NOW)).thenReturn(1);
+
+        assertThat(sweeper.sweepOnce()).isEqualTo(2);
+        verify(sweeperRepository).clearCrowdOverrideDesks(List.of(77L), FIXED_NOW);
+        verify(buildingsCache).clear();
+        verify(roomsCache).clear();
+    }
+
+    @Test
+    void deskAutoResetSweeperPaginatesExpiredReportsAndDeduplicatesAffectedDesks() {
+        DeskSweeperRepository sweeperRepository = mock(DeskSweeperRepository.class);
+        DeskMutationRepository deskMutationRepository = mock(DeskMutationRepository.class);
+        CacheManager cacheManager = mock(CacheManager.class);
+        Cache buildingsCache = mock(Cache.class);
+        Cache roomsCache = mock(Cache.class);
+        when(cacheManager.getCache(CacheNames.BUILDINGS)).thenReturn(buildingsCache);
+        when(cacheManager.getCache(CacheNames.ROOMS)).thenReturn(roomsCache);
+
+        TransactionTemplate txTemplate = new TransactionTemplate(mock(PlatformTransactionManager.class));
+        PowerlinkSchedulerProperties props = new PowerlinkSchedulerProperties(true, 2, 15_000L, 30_000L, 30_000L);
+        DeskAutoResetSweeper sweeper = new DeskAutoResetSweeper(
+                sweeperRepository,
+                deskMutationRepository,
+                txTemplate,
+                cacheManager,
+                props,
+                FIXED_CLOCK
+        );
+
+        when(sweeperRepository.claimExpiredDeskSessions(FIXED_NOW, 2)).thenReturn(List.of());
+        when(sweeperRepository.claimExpiredCrowdOverrideDeskIds(FIXED_NOW, 2)).thenReturn(List.of());
+        when(sweeperRepository.dismissExpiredOpenReports(FIXED_NOW, FIXED_NOW.minusSeconds(3600L), 2))
+                .thenReturn(List.of(88L, 88L))
+                .thenReturn(List.of(89L));
+        when(sweeperRepository.claimUnsupportedCrowdOverrideDeskIds(
+                List.of(88L, 89L), FIXED_NOW.minusSeconds(3600L), FIXED_NOW, 2
+        )).thenReturn(List.of(88L));
+        when(sweeperRepository.clearCrowdOverrideDesks(List.of(88L), FIXED_NOW)).thenReturn(1);
+
+        assertThat(sweeper.sweepOnce()).isEqualTo(4);
+        verify(sweeperRepository).claimUnsupportedCrowdOverrideDeskIds(
+                List.of(88L, 89L), FIXED_NOW.minusSeconds(3600L), FIXED_NOW, 2
+        );
+        verify(sweeperRepository).clearCrowdOverrideDesks(List.of(88L), FIXED_NOW);
+        verify(buildingsCache).clear();
+        verify(roomsCache).clear();
+    }
+
+    @Test
+    void deskAutoResetSweeperUsesConfiguredConsensusWindowMinutesForNullExpiryCutoff() {
+        DeskSweeperRepository sweeperRepository = mock(DeskSweeperRepository.class);
+        DeskMutationRepository deskMutationRepository = mock(DeskMutationRepository.class);
+        CacheManager cacheManager = mock(CacheManager.class);
+        Cache buildingsCache = mock(Cache.class);
+        Cache roomsCache = mock(Cache.class);
+        when(cacheManager.getCache(CacheNames.BUILDINGS)).thenReturn(buildingsCache);
+        when(cacheManager.getCache(CacheNames.ROOMS)).thenReturn(roomsCache);
+
+        TransactionTemplate txTemplate = new TransactionTemplate(mock(PlatformTransactionManager.class));
+        PowerlinkSchedulerProperties props = new PowerlinkSchedulerProperties(true, 10, 15_000L, 30_000L, 30_000L);
+        PowerlinkOutletProperties outletProps = new PowerlinkOutletProperties(2, 30, 45);
+        DeskAutoResetSweeper sweeper = new DeskAutoResetSweeper(
+                sweeperRepository,
+                deskMutationRepository,
+                txTemplate,
+                cacheManager,
+                props,
+                FIXED_CLOCK,
+                outletProps
+        );
+
+        Instant expectedCutoff = FIXED_NOW.minusSeconds(1800L);
+        when(sweeperRepository.claimExpiredDeskSessions(FIXED_NOW, 10)).thenReturn(List.of());
+        when(sweeperRepository.claimExpiredCrowdOverrideDeskIds(FIXED_NOW, 10)).thenReturn(List.of());
+        when(sweeperRepository.dismissExpiredOpenReports(FIXED_NOW, expectedCutoff, 10))
+                .thenReturn(List.of(99L));
+        when(sweeperRepository.claimUnsupportedCrowdOverrideDeskIds(
+                List.of(99L), expectedCutoff, FIXED_NOW, 2
+        )).thenReturn(List.of(99L));
+        when(sweeperRepository.clearCrowdOverrideDesks(List.of(99L), FIXED_NOW)).thenReturn(1);
+
+        assertThat(sweeper.sweepOnce()).isEqualTo(2);
+        verify(sweeperRepository).dismissExpiredOpenReports(FIXED_NOW, expectedCutoff, 10);
+        verify(sweeperRepository).claimUnsupportedCrowdOverrideDeskIds(
+                List.of(99L), expectedCutoff, FIXED_NOW, 2
+        );
+        verify(sweeperRepository).clearCrowdOverrideDesks(List.of(99L), FIXED_NOW);
         verify(buildingsCache).clear();
         verify(roomsCache).clear();
     }

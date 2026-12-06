@@ -1,3 +1,10 @@
+spring:
+  flyway:
+    locations:
+      - classpath:db/migration/schema
+      - classpath:db/migration/seed
+      - classpath:db/migration/prod
+
 server:
   request:
     header:

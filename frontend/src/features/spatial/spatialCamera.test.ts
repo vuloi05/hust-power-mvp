@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { RoomDetailItem } from './contracts';
 import { HUST_DEFAULT_BUILDINGS } from './hustCampusLayout';
 import {
+  CAMPUS_CAMERA_FOV,
+  CAMPUS_DEFAULT_CAMERA_POSITION,
+  CAMPUS_DEFAULT_CAMERA_TARGET,
   buildCameraPresetKey,
+  computeCampusFogRange,
+  computeCampusFramingScale,
   computeZoomedCameraPosition,
   getCameraPreset,
 } from './spatialCamera';
@@ -169,5 +174,186 @@ describe('spatialCamera', () => {
         fallbackPos[2] - fallbackTarget[2],
       ) * 0.82;
     expect(dist).toBeCloseTo(expected, 4);
+  });
+
+  it('frames all 14 HUST OSM buildings across desktop, laptop, tablet, and mobile viewports with zero fog haze', () => {
+    const preset = getCameraPreset({
+      level: 'campus',
+      hasSelectedBuilding: false,
+      buildingMapX: null,
+      buildingMapZ: null,
+      buildingFloors: null,
+      selectedFloorNumber: null,
+      hasSelectedRoom: false,
+    });
+
+    expect(CAMPUS_CAMERA_FOV).toBe(42);
+    expect(preset.position).toEqual(CAMPUS_DEFAULT_CAMERA_POSITION);
+    expect(preset.position).toEqual([2, 84, 78]);
+    expect(preset.target).toEqual(CAMPUS_DEFAULT_CAMERA_TARGET);
+    expect(preset.target).toEqual([2, 0, 11]);
+    expect(preset.minDistance).toBe(24);
+    expect(preset.maxDistance).toBe(210);
+
+    const fovRad = (CAMPUS_CAMERA_FOV * Math.PI) / 180;
+    const tanHalfV = Math.tan(fovRad / 2);
+
+    const sub = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const norm = (v: readonly [number, number, number]): readonly [number, number, number] => {
+      const len = Math.hypot(v[0], v[1], v[2]);
+      return [v[0] / len, v[1] / len, v[2] / len];
+    };
+    const cross = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const dot = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    for (const [canvasW, canvasH] of [
+      [343, 340],
+      [720, 410],
+      [989, 320],
+      [1150, 650],
+    ] as const) {
+      const aspect = canvasW / canvasH;
+      const framingScale = computeCampusFramingScale(aspect);
+      const fogRange = computeCampusFogRange(framingScale);
+      const aspectPreset = getCameraPreset({
+        level: 'campus',
+        hasSelectedBuilding: false,
+        buildingMapX: null,
+        buildingMapZ: null,
+        buildingFloors: null,
+        selectedFloorNumber: null,
+        hasSelectedRoom: false,
+        viewportAspect: aspect,
+      });
+
+      const fwd = norm(sub(aspectPreset.target, aspectPreset.position));
+      const right = norm(cross(fwd, [0, 1, 0]));
+      const up = cross(right, fwd);
+      const tanHalfH = tanHalfV * aspect;
+
+      let maxCampusDist = 0;
+      for (const building of HUST_DEFAULT_BUILDINGS) {
+        const rel = sub(
+          [building.mapX, 0.05 + building.height, building.mapZ],
+          aspectPreset.position,
+        );
+        maxCampusDist = Math.max(maxCampusDist, Math.hypot(rel[0], rel[1], rel[2]));
+        const cx = dot(rel, right);
+        const cy = dot(rel, up);
+        const cz = dot(rel, fwd);
+        expect(cz).toBeGreaterThan(0);
+        const sx = ((cx / (cz * tanHalfH)) * 0.5 + 0.5) * canvasW;
+        const sy = (0.5 - (cy / (cz * tanHalfV)) * 0.5) * canvasH;
+        expect(sx).toBeGreaterThan(20);
+        expect(sx).toBeLessThan(canvasW - 20);
+        expect(sy).toBeGreaterThan(10);
+        expect(sy).toBeLessThan(canvasH - 10);
+      }
+      // Every campus building stays strictly closer than scaled fog near so 0% fog haze hits campus
+      expect(maxCampusDist).toBeLessThan(fogRange.near);
+      expect(fogRange.far).toBeGreaterThan(fogRange.near);
+    }
+  });
+
+  it('adapts campus framing scale and fog range by viewport aspect so narrow mobile/tablet and ultra-wide views never clip D4 or SVD Bach Khoa', () => {
+    expect(computeCampusFramingScale(undefined)).toBe(1);
+    expect(computeCampusFramingScale(Number.NaN)).toBe(1);
+    expect(computeCampusFramingScale(1.01)).toBeGreaterThan(1.8);
+    expect(computeCampusFramingScale(1.75)).toBeGreaterThan(1.05);
+    expect(computeCampusFramingScale(2.2)).toBe(1);
+    expect(computeCampusFramingScale(3.09)).toBeGreaterThan(1.04);
+
+    expect(computeCampusFogRange(1)).toEqual({ near: 215, far: 410 });
+    expect(computeCampusFogRange(Number.NaN)).toEqual({ near: 215, far: 410 });
+
+    const fovRad = (CAMPUS_CAMERA_FOV * Math.PI) / 180;
+    const tanHalfV = Math.tan(fovRad / 2);
+
+    const sub = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const norm = (v: readonly [number, number, number]): readonly [number, number, number] => {
+      const len = Math.hypot(v[0], v[1], v[2]);
+      return [v[0] / len, v[1] / len, v[2] / len];
+    };
+    const cross = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const dot = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    for (const [canvasW, canvasH] of [
+      [343, 340],
+      [440, 340],
+      [720, 410],
+      [989, 320],
+      [1150, 650],
+    ] as const) {
+      const preset = getCameraPreset({
+        level: 'campus',
+        hasSelectedBuilding: false,
+        buildingMapX: null,
+        buildingMapZ: null,
+        buildingFloors: null,
+        selectedFloorNumber: null,
+        hasSelectedRoom: false,
+        viewportAspect: canvasW / canvasH,
+      });
+      const tanHalfH = tanHalfV * (canvasW / canvasH);
+      const fwd = norm(sub(preset.target, preset.position));
+      const right = norm(cross(fwd, [0, 1, 0]));
+      const up = cross(right, fwd);
+
+      for (const building of HUST_DEFAULT_BUILDINGS) {
+        const rel = sub([building.mapX, 0.04 + building.height, building.mapZ], preset.position);
+        const cx = dot(rel, right);
+        const cy = dot(rel, up);
+        const cz = dot(rel, fwd);
+        const sx = ((cx / (cz * tanHalfH)) * 0.5 + 0.5) * canvasW;
+        const sy = (0.5 - (cy / (cz * tanHalfV)) * 0.5) * canvasH;
+        expect(sx).toBeGreaterThan(8);
+        expect(sx).toBeLessThan(canvasW - 8);
+        expect(sy).toBeGreaterThan(8);
+        expect(sy).toBeLessThan(canvasH - 8);
+      }
+
+      // Verify SVD Bach Khoa east edge & Parabol west edge stay inside horizontal & vertical frustum
+      for (const [wx, wz] of [
+        [-53.5, -6.8],
+        [58.0, 45.2],
+      ] as const) {
+        const rel = sub([wx, 0.5, wz], preset.position);
+        const cx = dot(rel, right);
+        const cy = dot(rel, up);
+        const cz = dot(rel, fwd);
+        const sx = ((cx / (cz * tanHalfH)) * 0.5 + 0.5) * canvasW;
+        const sy = (0.5 - (cy / (cz * tanHalfV)) * 0.5) * canvasH;
+        expect(sx).toBeGreaterThan(8);
+        expect(sx).toBeLessThan(canvasW - 8);
+        expect(sy).toBeGreaterThan(8);
+        expect(sy).toBeLessThan(canvasH - 8);
+      }
+    }
   });
 });

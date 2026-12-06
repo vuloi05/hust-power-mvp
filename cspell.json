@@ -15,7 +15,8 @@
     "**/.pytest_cache/**",
     "**/.venv/**",
     "**/__pycache__/**",
-    "backups/**"
+    "backups/**",
+    "tmp/**"
   ],
   "ignoreRegExpList": [
     "/https?:\\/\\/[^\\s)>`\"']+/g",
@@ -112,6 +113,7 @@
     "isready",
     "javax",
     "JDBC",
+    "journalctl",
     "JPQL",
     "jsqr",
     "keylines",
@@ -119,6 +121,7 @@
     "Không",
     "khẩu",
     "Kiến",
+    "lendable",
     "Leonxlnx",
     "letsencrypt",
     "liệu",
@@ -150,6 +153,7 @@
     "ORCAROUTER",
     "Otsu",
     "Parabol",
+    "Passwordless",
     "PCFSoftShadowMap",
     "petclinic",
     "pgdata",
@@ -177,6 +181,7 @@
     "quét",
     "Quên",
     "qwen",
+    "rclone",
     "Rebranded",
     "Redgate",
     "REFRESHABLE",

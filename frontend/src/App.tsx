@@ -217,11 +217,6 @@ function WorkspaceShell({
           void auth.signOut();
         }}
         isSigningOut={auth.isSigningOut}
-        studentCode={workspace.studentCode}
-        studentSessionActive={workspace.studentSessionActive}
-        studentFocusTick={workspace.studentFocusTick}
-        onConnectStudent={workspace.connectStudent}
-        onDisconnectStudent={workspace.disconnectStudent}
         onOpenGuide={() => {
           onCloseAiAssistant();
           setIsGuideOpen(true);

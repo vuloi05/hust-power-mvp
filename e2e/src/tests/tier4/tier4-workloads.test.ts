@@ -44,6 +44,7 @@ import {
   findLowestStockedCounter,
   getRoomMapOrThrow,
   obtainSharedStudent,
+  obtainStaffTokenForCounter,
   requireAdminToken,
   requireStaffToken,
   updateTier3SharedAdminToken,
@@ -170,7 +171,10 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
 
   await it("T4-02: <15% battery emergency (TQB-T4 0/10 -> TQB-T3 hold -> <10s QR checkout -> staff loans -> +30m -> swap -> return)", async () => {
     const tracker = new TestTracker();
-    const { studentCode, token } = await obtainSharedStudent(client, "B2");
+    const [{ studentCode, token }, tqbT3StaffToken] = await Promise.all([
+      obtainSharedStudent(client, "B2"),
+      obtainStaffTokenForCounter(client, "TQB-T3"),
+    ]);
 
     const tqbCountersRes = await client.getCounters("TQB");
     assert.equal(tqbCountersRes.status, 200);
@@ -234,7 +238,7 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.equal(statusDuringHold.json?.activeHold?.holdId, hold.holdId);
 
       const checkoutStartedMs = Date.now();
-      const checkoutRes = await client.staffCheckout(staffToken, {
+      const checkoutRes = await client.staffCheckout(tqbT3StaffToken, {
         studentCodeOrQr: hold.qrPayload,
         counterId: tqbT3Before.id,
         holdId: hold.holdId,
@@ -250,7 +254,7 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.ok(Math.abs(Date.parse(loan.dueAt) - Date.parse(loan.checkedOutAt) - 7_200_000) <= 2000);
       assert.equal(loan.hasExtensionCord, true);
 
-      const staffLoansRes = await client.getStaffLoans(staffToken, {
+      const staffLoansRes = await client.getStaffLoans(tqbT3StaffToken, {
         counterId: tqbT3Before.id,
         status: "ACTIVE",
       });
@@ -267,17 +271,19 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.equal(extended.extensionCount, 1);
       assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 1_800_000) <= 2000);
 
-      const swapRes = await client.staffSwap(staffToken, loan.loanId, {
+      const swapRes = await client.staffSwap(tqbT3StaffToken, loan.loanId, {
         counterId: tqbT3Before.id,
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(swapRes.status, 200);
       const swapped = assertPresent(swapRes.json, "Swapped loan missing");
       assert.notEqual(swapped.batterySerial, loan.batterySerial);
       assert.equal(swapped.batteryChargePercent, 100);
 
-      const returnRes = await client.staffReturn(staffToken, loan.loanId, {
+      const returnRes = await client.staffReturn(tqbT3StaffToken, loan.loanId, {
         counterId: tqbT3Before.id,
         conditionNote: "Returned after emergency lab",
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(returnRes.status, 200);
       assert.equal(returnRes.json?.status, "RETURNED");
@@ -292,7 +298,7 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.equal(tqbT3Restored.availableBatteries, beforeBat);
       assert.equal(tqbT3Restored.availableExtensionCords, beforeCord);
     } finally {
-      await assertCleanTrackerCleanup(tracker, client, staffToken);
+      await assertCleanTrackerCleanup(tracker, client, tqbT3StaffToken);
     }
   });
 
@@ -427,10 +433,13 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
     assert.ok(d9Norm.rooms.every((r) => r.buildingCode === "D9"));
 
     const tracker = new TestTracker();
-    const [studentA, studentB, studentC] = await Promise.all([
-      obtainSharedStudent(client, "A2"),
-      obtainSharedStudent(client, "B2"),
+    const [studentA, studentB, studentC, m1, m2, adminToken] = await Promise.all([
+      createAuthenticatedStudent(client, "T404U1"),
+      createAuthenticatedStudent(client, "T404U2"),
       obtainSharedStudent(client, "RO"),
+      createAuthenticatedStudent(client, "T404M1"),
+      createAuthenticatedStudent(client, "T404M2"),
+      requireAdminToken(client, config),
     ]);
 
     const d9501Map = await getRoomMapOrThrow(client, "D9-501");
@@ -446,28 +455,52 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
     let markedMaintenance = false;
 
     try {
-      const reportInUse = await client.reportDesk(
+      const firstInUse = await client.reportDesk(
         targetDesk.id,
         {
           studentCode: studentA.studentCode,
           reportedStatus: "IN_USE",
-          note: "Student left bag on seat",
+          note: "Student left bag on seat #1",
         },
         { bearerToken: studentA.token },
+      );
+      assert.equal(firstInUse.status, 200);
+      assert.equal(firstInUse.json?.status, "AVAILABLE");
+
+      const reportInUse = await client.reportDesk(
+        targetDesk.id,
+        {
+          studentCode: studentB.studentCode,
+          reportedStatus: "IN_USE",
+          note: "Student left bag on seat #2",
+        },
+        { bearerToken: studentB.token },
       );
       assert.equal(reportInUse.status, 200);
       assert.equal(reportInUse.json?.status, "IN_USE");
       assert.ok(reportInUse.json?.lastVerifiedAt);
 
       markedMaintenance = true;
+      const firstMaint = await client.reportDesk(
+        targetDesk.id,
+        {
+          studentCode: m1.studentCode,
+          reportedStatus: "MAINTENANCE",
+          note: "Socket spark observed #1",
+        },
+        { bearerToken: m1.token },
+      );
+      assert.equal(firstMaint.status, 200);
+      assert.equal(firstMaint.json?.status, "IN_USE");
+
       const reportMaint = await client.reportDesk(
         targetDesk.id,
         {
-          studentCode: studentB.studentCode,
+          studentCode: m2.studentCode,
           reportedStatus: "MAINTENANCE",
-          note: "Socket spark observed",
+          note: "Socket spark observed #2",
         },
-        { bearerToken: studentB.token },
+        { bearerToken: m2.token },
       );
       assert.equal(reportMaint.status, 200);
       assert.equal(reportMaint.json?.status, "MAINTENANCE");
@@ -508,19 +541,36 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       );
       assert.equal(fallbackLeave.status, 200);
 
-      const restoreAvail = await client.reportDesk(
-        targetDesk.id,
-        {
-          studentCode: studentA.studentCode,
-          reportedStatus: "AVAILABLE",
-          note: "Breaker reset by technician",
-        },
-        { bearerToken: studentA.token },
+      const openBeforeRestore = await client.adminGetReports(adminToken, "OPEN");
+      assert.equal(openBeforeRestore.status, 200);
+      const matchingOpen = (openBeforeRestore.json?.reports ?? []).filter(
+        (r) => r.deskId === targetDesk.id,
       );
-      assert.equal(restoreAvail.status, 200);
+      assert.ok(matchingOpen.length >= 1);
+      const [firstOpen, ...restOpen] = matchingOpen;
+      if (firstOpen) {
+        const triaged = await client.adminTriageReport(adminToken, firstOpen.id, {
+          status: "RESOLVED",
+          deskStatusAction: "SET_AVAILABLE",
+          resolutionNote: "Breaker reset by technician",
+        });
+        assert.equal(triaged.status, 200);
+        assert.equal(triaged.json?.currentDeskStatus, "AVAILABLE");
+      }
+      for (const extra of restOpen) {
+        await client.adminTriageReport(adminToken, extra.id, {
+          status: "DISMISSED",
+          resolutionNote: "T4-04 consensus report cleanup",
+        });
+      }
       markedMaintenance = false;
-      assert.equal(restoreAvail.json?.status, "AVAILABLE");
-      const restoredFreePorts = restoreAvail.json?.freePorts ?? 0;
+      const restoredMap = await getRoomMapOrThrow(client, "D9-501");
+      const restoredDesk = assertPresent(
+        restoredMap.desks.find((d) => d.id === targetDesk.id),
+        "T4-04 restored desk missing",
+      );
+      assert.equal(restoredDesk.status, "AVAILABLE");
+      const restoredFreePorts = restoredDesk.freePorts;
       assert.ok(restoredFreePorts >= 1 && restoredFreePorts >= initialFreePorts);
 
       const recoverCheckIn = await client.checkInDesk(
@@ -551,11 +601,14 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       );
     } finally {
       if (markedMaintenance) {
-        await client.reportDesk(
-          targetDesk.id,
-          { studentCode: studentA.studentCode, reportedStatus: "AVAILABLE" },
-          { bearerToken: studentA.token },
-        );
+        const openCleanup = await client.adminGetReports(adminToken, "OPEN");
+        for (const r of (openCleanup.json?.reports ?? []).filter((item) => item.deskId === targetDesk.id)) {
+          await client.adminTriageReport(adminToken, r.id, {
+            status: "RESOLVED",
+            deskStatusAction: "SET_AVAILABLE",
+            resolutionNote: "T4-04 finally restore",
+          });
+        }
       }
       await assertCleanTrackerCleanup(tracker, client, staffToken);
     }
@@ -993,22 +1046,37 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.equal(disabledTempAdmin.rawText.includes("$2a$"), false);
     }
 
-    // 4. Student report -> Admin triage RESOLVED + SET_AVAILABLE -> restore cleanly.
+    // 4. Student 2-reporter consensus -> Admin triage RESOLVED + SET_AVAILABLE -> restore cleanly.
     assert.ok(activeAdminToken.length > 0);
-    const reporter = await obtainSharedStudent(client, "A2");
+    const [reporter1, reporter2] = await Promise.all([
+      createAuthenticatedStudent(client, "T407A"),
+      createAuthenticatedStudent(client, "T407B"),
+    ]);
     const map = await getRoomMapOrThrow(client, "D9-306");
     const targetDesk = findFreeDesk(map, 1);
     const reportNote = `T4-07 Admin triage ${suffix}`;
 
     try {
-      const submitReport = await client.reportDesk(
+      const firstReport = await client.reportDesk(
         targetDesk.id,
         {
-          studentCode: reporter.studentCode,
+          studentCode: reporter1.studentCode,
           reportedStatus: "MAINTENANCE",
           note: reportNote,
         },
-        { bearerToken: reporter.token },
+        { bearerToken: reporter1.token },
+      );
+      assert.equal(firstReport.status, 200);
+      assert.equal(firstReport.json?.status, "AVAILABLE");
+
+      const submitReport = await client.reportDesk(
+        targetDesk.id,
+        {
+          studentCode: reporter2.studentCode,
+          reportedStatus: "MAINTENANCE",
+          note: `${reportNote} #2`,
+        },
+        { bearerToken: reporter2.token },
       );
       assert.equal(submitReport.status, 200);
       assert.equal(submitReport.json?.status, "MAINTENANCE");
@@ -1031,11 +1099,13 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.equal(resolved.json?.status, "RESOLVED");
       assert.equal(resolved.json?.currentDeskStatus, "AVAILABLE");
     } finally {
-      await client.reportDesk(
-        targetDesk.id,
-        { studentCode: reporter.studentCode, reportedStatus: "AVAILABLE" },
-        { bearerToken: reporter.token },
-      );
+      const openCleanup = await client.adminGetReports(activeAdminToken, "OPEN");
+      for (const r of (openCleanup.json?.reports ?? []).filter((item) => item.deskId === targetDesk.id)) {
+        await client.adminTriageReport(activeAdminToken, r.id, {
+          status: "DISMISSED",
+          resolutionNote: "T4-07 cleanup",
+        });
+      }
     }
 
     assert.equal(generateSyntheticStudentCode("T4Z").length >= 6, true);
@@ -1312,6 +1382,7 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       const ret = await client.staffReturn(staffToken, loan.loanId, {
         counterId: d9.id,
         conditionNote: "T4-11 AI journey completed cleanly",
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(ret.status, 200);
       tracker.untrackLoan(loan.loanId);

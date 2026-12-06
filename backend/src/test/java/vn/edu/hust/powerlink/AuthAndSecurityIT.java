@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -32,12 +33,16 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
+import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.RateLimitFilter;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
+import vn.edu.hust.powerlink.security.TestJwtHelper;
 import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -66,6 +71,15 @@ class AuthAndSecurityIT {
     @Autowired
     private JsonMapper jsonMapper;
 
+    @Autowired
+    private AppUserRepository appUserRepository;
+
+    @Autowired
+    private PowerlinkSecurityProperties securityProperties;
+
+    @Autowired
+    private Clock clock;
+
     @LocalServerPort
     private int serverPort;
 
@@ -89,7 +103,10 @@ class AuthAndSecurityIT {
     @AfterEach
     void cleanupSecurityProbeRows() {
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '20298%'");
-        jdbcTemplate.update("DELETE FROM app_users WHERE username IN ('20298801', 'it_deleted_admin')");
+        jdbcTemplate.update(
+                "DELETE FROM app_users WHERE username IN ("
+                        + "'20298801', '20298802', '20298803', 'it_deleted_admin')"
+        );
         jdbcTemplate.update("DELETE FROM staff_users WHERE username = ?", TEST_RL_PROBE_STAFF_USERNAME);
         jdbcTemplate.update(
                 "UPDATE lending_counters SET available_batteries = 6, available_extension_cords = 5 "
@@ -99,9 +116,12 @@ class AuthAndSecurityIT {
 
     @Test
     void issuesStudentAndStaffTokensWithNoStoreAndOwaspHeaders() {
-        byte[] studentBody = restTestClient.post().uri("/api/v1/auth/student-session")
+        byte[] studentBody = restTestClient.post().uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", "20225678"))
+                .body(Map.of(
+                        "username", "20225678",
+                        "password", securityProperties.studentBootstrapPassword()
+                ))
                 .exchange()
                 .expectStatus().isOk()
                 .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
@@ -115,7 +135,7 @@ class AuthAndSecurityIT {
                         .contains("base-uri 'self'")
                         .contains("form-action 'self'"))
                 .expectBody()
-                .jsonPath("$.studentCode").isEqualTo("20225678")
+                .jsonPath("$.user.studentCode").isEqualTo("20225678")
                 .jsonPath("$.token").isNotEmpty()
                 .returnResult()
                 .getResponseBody();
@@ -123,9 +143,14 @@ class AuthAndSecurityIT {
         JsonNode studentJson = jsonMapper.readTree(studentBody);
         String studentToken = studentJson.get("token").asString();
 
-        restTestClient.post().uri("/api/v1/auth/student-session")
+        restTestClient.post().uri("/api/v1/auth/register")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", "bad!"))
+                .body(Map.of(
+                        "studentCode", "bad!",
+                        "displayName", "Invalid Student",
+                        "email", "bad@sis.hust.edu.vn",
+                        "password", "StrongPass@2026"
+                ))
                 .exchange()
                 .expectStatus().isBadRequest()
                 .expectBody()
@@ -202,15 +227,7 @@ class AuthAndSecurityIT {
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
 
-        byte[] tokenBody = restTestClient.post().uri("/api/v1/auth/student-session")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", "20225678"))
-                .exchange()
-                .expectStatus().isOk()
-                .expectBody()
-                .returnResult()
-                .getResponseBody();
-        String studentToken = jsonMapper.readTree(tokenBody).get("token").asString();
+        String studentToken = issueTestStudentToken("20225678");
 
         restTestClient.get().uri("/api/v1/students/20225678/probe-scope")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
@@ -406,15 +423,7 @@ class AuthAndSecurityIT {
     }
 
     private String issueTestStudentToken(String studentCode) {
-        byte[] body = restTestClient.post().uri("/api/v1/auth/student-session")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", studentCode))
-                .exchange()
-                .expectStatus().isOk()
-                .expectBody()
-                .returnResult()
-                .getResponseBody();
-        return jsonMapper.readTree(body).get("token").asString();
+        return TestStudentAuthHelper.ensureStudentAndIssueToken(appUserRepository, tokenService, studentCode);
     }
 
     @Test
@@ -440,9 +449,9 @@ class AuthAndSecurityIT {
                 .jsonPath("$.status").isEqualTo(406);
 
         // GAP-16: Content-Type: text/plain on JSON POST endpoint returns 415 application/problem+json + 5/5 OWASP.
-        restTestClient.post().uri("/api/v1/auth/student-session")
+        restTestClient.post().uri("/api/v1/auth/login")
                 .contentType(MediaType.TEXT_PLAIN)
-                .body("studentCode=20225678")
+                .body("username=20225678")
                 .exchange()
                 .expectStatus().isEqualTo(415)
                 .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
@@ -545,7 +554,9 @@ class AuthAndSecurityIT {
                 .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
 
         // Forged student_session JWT for a staff_users username must be rejected even in test/demo mode.
-        String forgedStaffAsStudent = tokenService.issueStudentToken(TEST_STAFF_USERNAME).token();
+        String forgedStaffAsStudent = TestJwtHelper.forgeLegacyStudentSessionJwt(
+                tokenService, clock, jsonMapper, TEST_STAFF_USERNAME
+        );
         restTestClient.get().uri("/api/v1/auth/me")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + forgedStaffAsStudent)
                 .exchange()
@@ -581,6 +592,54 @@ class AuthAndSecurityIT {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentAToken)
                 .exchange()
                 .expectStatus().isOk();
+    }
+
+    @Test
+    void rejectsRemovedStudentSessionEndpointAndStudentSessionJwt() {
+        restTestClient.post().uri("/api/v1/auth/student-session")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20225678"))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
+
+        String realStudentToken = issueTestStudentToken("20225678");
+        restTestClient.post().uri("/api/v1/auth/student-session")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + realStudentToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20225678"))
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
+
+        String legacyStudentSessionJwt = TestJwtHelper.forgeLegacyStudentSessionJwt(
+                tokenService, clock, jsonMapper, "20225678"
+        );
+        restTestClient.get().uri("/api/v1/auth/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + legacyStudentSessionJwt)
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+    }
+
+    @Test
+    void allowsCorsPreflightForBothLocalhostAndLoopbackIpDefaults() {
+        for (String origin : java.util.List.of(
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:5173",
+                "http://127.0.0.1:5173"
+        )) {
+            restTestClient.options().uri("/api/v1/auth/login")
+                    .header(HttpHeaders.ORIGIN, origin)
+                    .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectHeader().valueEquals(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        }
     }
 
     @TestConfiguration(proxyBeanMethods = false)

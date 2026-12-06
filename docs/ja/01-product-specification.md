@@ -6,7 +6,7 @@
 
 ## 1. 製品ビジョンと適用範囲（`[EXISTS]` vs `[TARGET]`）
 
-**Hust Power**（リポジトリ：`D:\GitHub\hust-power-mvp`、Composeプロジェクト名：`hust-power`）は、ハノイ工科大学（HUST / Trường Đại học Bách khoa Hà Nội）の学生・窓口スタッフ・管理者向けに設計されたキャンパスユーティリティWebアプリケーションです。現地インタビュー調査（`docs/MVP資料_水1_名前なし.xlsx` およびライブGoogleスプレッドシート `17i1B6v_wkf8uPZDlRNv1xcRYb1xsGL-O1SbqUmbElqA` **リビジョン `1273`**、`2026-12-02T06:30:00.703Z`、**`17` シート**）で裏付けられた2つの相互関連するボトルネックを解決します。
+**Hust Power**（リポジトリ：`D:\GitHub\hust-power-mvp`、Composeプロジェクト名：`hust-power`）は、ハノイ工科大学（HUST / Trường Đại học Bách khoa Hà Nội）の学生・窓口スタッフ・管理者向けに設計されたキャンパスユーティリティWebアプリケーションです。18名のHUST学生への構造化現地インタビュー調査およびMVP Phase 2検証で裏付けられた2つの相互関連するボトルネックを解決します。
 
 1. **シフト連動の電源コンセント不足**: 講義室や図書館のフロアに空席が残っているにもかかわらず、壁際・窓際のコンセントが届く座席がすべて埋まっている問題を解消します。
 2. **100WノートPC用モバイルバッテリー・延長コード貸出の摩擦**: 高負荷なIDE、Docker、シミュレーションツールを動かす学生が授業途中でバッテリー切れを起こした際、各貸出カウンターで100W PDモバイルバッテリー、丸ピンPC用変換アダプタ、延長コードを即座に確認・予約できる仕組みを提供します。
@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | **Round 1 基盤** | `[EXISTS]` | Docker Compose（R4移行後 `name: hust-power`）、PostgreSQL `18.7`、Spring Boot `4.2.0`（`GET /api/health`、`GET /actuator/health`）、React `19.3.1` + TypeScript `6.0.3` + Vite `8.4.0`、初期 `tokens.css`、Tier 1 カスタム `24x24` SVGアイコン6種、静的 `vi.ts`。 |
 | **Round 2 フルMVP Phase 2** | `[EXISTS]` | 動的階層トポロジ `Campus -> Building -> Room -> Desk -> Outlet`（対応棟 `D9`・`TC`・`D4`・`TQB` + HUST周辺棟10棟）、12時限HUSTシフト制御、空占有・データ乖離防止機構（チェックイン / **「Rời chỗ」**（離席する）/ 現場報告 / 自動リセット）、5カウンターの100W貸出（5分間クイック予約、10秒学生証・QR窓口端末、2時間カウントダウン、`+30分` / `+60分` 延長）、3言語UI（`vi` / `en` / `ja`）、セキュリティ・レート制限、ゼロ警告リントゲート。 |
-| **Round 3 フルスタック刷新（`M1`–`M5`）** | `[EXISTS]` | 製品ブランドを **Hust Power** へ刷新、独自Tier-2 `HustPowerLogo` + `favicon.svg`、統合Cookie/Bearer認証・3ロールRBAC（`STUDENT`・`STAFF`・`ADMIN`）、ネイティブ History API 明示的SPAルーター（明示的 `17` パスルート + `*` ワイルドカード、`/403`/`/404` を含む）、管理者コンソール（`/admin/*`）、格子・方眼（Caro/Grid）全面禁止のクリーンなミニマルサーフェス（`antiCaroGuard.test.ts` 検証済み）、`assetsInlineLimit: 0` によるCSPフォントエラー解消、**2D建築設計図** + **リアルHUST 3D** デュアル表示（WebGL非対応時は `'2d'` へ自動フォールバック）、`1920x1080` + コンパクト `375x812` レイアウト、Googleスプレッドシート rev `1273`（`17` シート・`FB No.7` 4チャネル凡例）。 |
+| **Round 3 フルスタック刷新（`M1`–`M5`）** | `[EXISTS]` | 製品ブランドを **Hust Power** へ刷新、独自Tier-2 `HustPowerLogo` + `favicon.svg`、統合Cookie/Bearer認証・3ロールRBAC（`STUDENT`・`STAFF`・`ADMIN`）、ネイティブ History API 明示的SPAルーター（明示的 `17` パスルート + `*` ワイルドカード、`/403`/`/404` を含む）、管理者コンソール（`/admin/*`）、格子・方眼（Caro/Grid）全面禁止のクリーンなミニマルサーフェス（`antiCaroGuard.test.ts` 検証済み）、`assetsInlineLimit: 0` によるCSPフォントエラー解消、**2D建築設計図** + **リアルHUST 3D** デュアル表示（WebGL非対応時は `'2d'` へ自動フォールバック）、`1920x1080` + コンパクト `375x812` レイアウト、4チャネル色覚バリアフリー凡例。 |
 | **Round 4 本番VPS対応・JWT/Google認証・ミニマルUX（`F2`–`F12`）** | `[EXISTS]` | `D:\GitHub\hust-power-mvp` への移行（`hust-power`・`HUST_POWER_*`・標準ポート `3000`/`8080`/`5432` 内部 `expose`）、RFC 7519 3部構成 HS256 JWT（`HUST_POWER_SESSION` + `HUST_POWER_REFRESH`）と `user_refresh_tokens` ローテーション・`token_version` 失効管理、クイック新規登録（`/register`）、Google OAuth2 RS256 JWKS / ローカルSandbox認証 + 初回必須パスワード設定ポップアップ `PasswordSetupModal`（`mustSetPassword: true`）、`17` 教室 + `5` 窓口スタッフ + `6` 学生、ミニマルヘッダー（言語ドロップダウン・テーマアイコンスイッチ・統合アカウント/ユーティリティメニュー）+ 中央単一カード `/login`、`compose.prod.yaml` + `infra/nginx/vps-tls.conf` + `scripts/backup-db.sh`/`restore-db.sh`。 |
 | **Round 5 認証UX改善・パスワード再設定（`M1`–`M3`）** | `[EXISTS]` | パスワード再設定トークンスキーマ（`password_reset_tokens`）、外部依存ゼロの JDK 25 SMTP + Sandbox メール基盤（`JdkSmtpMailSender`・`HUST_POWER_MAIL_MODE=sandbox\|smtp\|disabled`・`prod` での `sandbox` 完全抑止）、`POST /api/v1/auth/forgot-password` & `/reset-password`（アカウント列挙防止・`REQUIRES_NEW` 5回失敗ロック・`token_version` と `user_refresh_tokens` 失効）、公式4色 `GoogleBrandMark`（`--pl-brand-google-*`）、`/login` のクイックデモ入力欄削除と学生向けプレースホルダー整理（`vi`/`en`/`ja`）、「パスワードをお忘れですか？」リンク -> 2ステップ `/forgot-password` 画面、`.env.example`。 |
 | **マイクロサービス・HustPower AI・キネティックSplash・2フォルダFlyway統合** | `[EXISTS]` | 2フォルダ偶数/奇数Flyway統合（`spring.flyway.locations: classpath:db/migration/schema,classpath:db/migration/seed`、`schema/V1__init_schema.sql` + `schema/V3__hardening_constraints.sql`：全 `20` テーブル・明示 `28` インデックス・`5` つの時系列 `CHECK` 制約・`ai_config.guest_chat_enabled=FALSE`、`seed/V2__seed_initial_data.sql`：`14` 棟・`5` 時限・`17` 教室・`287` 席（`CENTER_NO_OUTLET` 延長コード推奨ルール含む）・`288` コンセント口・`5` カウンター（`TQB-T4=0/10`）・`46` バッテリー・`1` `staff_users` + `13` `app_users` `!BOOTSTRAP_PENDING!`）、動的マルチキー自動検出（`GROQ_API_KEY*`・`ORCAROUTER_API_KEY*`・`OPENROUTER_API_KEY*`）対応 Groq/OrcaRouter/OpenRouter 6層フォールバック・`RtkCompressor`・認証必須3ロールRBAC（未認証 `/chat`・`/history`・`/actions/confirm` は `401 UNAUTHORIZED_STAFF`）を備えた Python 3.12 + FastAPI `ai-service`（`8000` / dev `8001`）、3段階キネティック `BrandIntroSplash`（`HustPowerLogo variant="splash"` `128x128`、格子背景・進捗バー・四隅ブラケット・バッジ排除）+ `antiCaroGuard`、彫刻3D `AiRobotTrigger` + コンパクト Big-Tech 風 `AiAssistantDrawer`（`52–56px` 単一行ヘッダー、`>=72%` チャット領域、クイックチップ3種、`pl-ai-history-popover`、Grammarly無効化 `rows=1` ピル入力欄、`/login`・`/forgot-password`・`/`・`/403`・`/404` および未認証時は非表示）、`/admin/ai` 設定 & ピュアSVGトークン分析、レスポンシブ Icon+Text/Icon-Only ボタン（`43` 種の Tier-1 アイコン）、`113` Backend UT + `66` Testcontainers IT、`76` 件の `ai-service` pytest（`5` ファイル）、`253` 件の Vitest（`35` ファイル）、および **`288` 件**のE2Eテストスイート（`39` ファイル）。 |
@@ -25,9 +25,9 @@
 
 ---
 
-## 2. 定量ユーザー調査のエビデンス（`docs/MVP資料_水1_名前なし.xlsx` & ライブシート `rev 1273`）
+## 2. 定量ユーザー調査のエビデンス（18名のHUST学生インタビュー調査）
 
-MVP Phase 2のすべての機能優先度は、**18名のHUST学生**に対する構造化インタビュー（`Sheet 1`、`Sheet 2`、`Sheet 5`、`Sheet 6`、`Sheet 7`）に直接基づいており、ライブGoogleスプレッドシートリビジョン **`1273`**（`17` シート、MVP Phase 2進捗シート4種 `MVP(Phase2)開発進捗管理シート`・`のA`・`のB`・`（例）` および `16/12` デモマイルストーン向け `2回目のソリューションインタビュー...` 4シートを追加）へと拡張されています。
+MVP Phase 2のすべての機能優先度は、**18名のHUST学生**に対する構造化インタビュー調査および継続的なMVP Phase 2検証に直接基づいています。
 
 ### 2.1 インタビュー回答者の属性
 
@@ -45,10 +45,10 @@ MVP Phase 2のすべての機能優先度は、**18名のHUST学生**に対す�
 ### 2.2 ハードウェアの消費電力と授業時間とのギャップ
 
 - **バッテリー持続時間 vs 履修・自習時間**: 高負荷な開発・工学ツール（IDE、Docker、VMware、MATLAB・シミュレーション）を稼働させると、学生のWindowsノートPCは **`1.5〜2時間`** で消耗します。一方、標準的な講義ブロックは **`3〜4時間`**、タ・クアン・ブー図書館（TQB / Thư viện Tạ Quang Bửu）での自習は **`3〜8時間`** に及びます。
-- **100W PD vs 180WゲーミングPC（`Sheet 6 R8 N8, L8, R9` & `rev 1273`）**: 高出力のゲーミングノートPCは通常 `180W` ACアダプタを前提としています。`100W` USB-C PDモバイルバッテリーは、高負荷なコンパイルやシミュレーション実行中の満充電ではなく「バッテリー消耗速度の緩和」として機能するため、Hust Powerでは各カウンターカードにこの注意喚起を明示します。
+- **100W PD vs 180WゲーミングPC**: 高出力のゲーミングノートPCは通常 `180W` ACアダプタを前提としています。`100W` USB-C PDモバイルバッテリーは、高負荷なコンパイルやシミュレーション実行中の満充電ではなく「バッテリー消耗速度の緩和」として機能するため、Hust Powerでは各カウンターカードにこの注意喚起を明示します。
 - **端子・ケーブルの多様性**: 一部の薄型・旧型ノートPCではUSB-C PDに加えて丸ピンDC電源端子が使用されているため、貸出カウンターでは内蔵USB-Cケーブルだけでなく丸ピンPC用変換アダプタの在庫も管理する必要があります。
 
-### 2.3 困りごとの発生頻度・場所・既存対処の限界（`Sheet 2 R4–R6`）
+### 2.3 困りごとの発生頻度・場所・既存対処の限界
 
 | 指標 | 定量結果 | 運用上の詳細 |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ MVP Phase 2のすべての機能優先度は、**18名のHUST学生**に対す�
 | **ネガティブな感情影響** | **`94.4%`（`17/18`）** | `44.4%` が学習の中断による強いストレス、`22.2%` が他人に電源共有やPC借用を頼む際の気まずさ・遠慮、`11.1%` が設備への不満を回答。 |
 | **既存対処への不満足** | **`88.9%`（`16/18`）** | 下宿・寮への一時帰宅（往復 `20〜30` 分）、カフェ移動（1回 `30,000〜50,000 VND`）、PC終了、スマートフォンでの代替など。 |
 
-### 2.4 2つの中核課題とMVP Phase 1検証結果（`Sheet 5, 6, 7`）
+### 2.4 2つの中核課題とMVP Phase 1検証結果
 
 - **課題1**: 突然のバッテリー切れによる成績減点、提出遅延、作業データ消失の不安を取り除くこと。
 - **課題2**: 見知らぬ学生に電源共有やPC借用を頼む気まずさや遠慮をなくし、自分のペースで自律的に学習できるようにすること。
@@ -69,14 +69,14 @@ MVP Phase 2のすべての機能優先度は、**18名のHUST学生**に対す�
 - **`100%`（`18/18`）** がコンセプトを即座に理解しました。
 - **`83.3%`（`15/18`）** が2つの機能系統（コンセントマップ + 100Wモバイルバッテリー貸出）を自力で把握しました。
 - **`83.3%`（`15/18`）** が製品の魅力度を `65%` 以上と評価しました（うち **`61.1%`** が `80%〜95%` と高評価）。
-- **機能の優先度（`Sheet 7 R7`）**: **`61.1%`（`11/18`）** がソリューション2を最優先に選択（`44.4%` コンセントマップ・フィルタ + `16.7%` 離席ボタン）、**`38.9%`（`7/18`）** がソリューション1を選択（100W在庫確認、5分間クイック予約、10秒学生証・QR窓口貸出）。
+- **機能の優先度**: **`61.1%`（`11/18`）** がソリューション2を最優先に選択（`44.4%` コンセントマップ・フィルタ + `16.7%` 離席ボタン）、**`38.9%`（`7/18`）** がソリューション1を選択（100W在庫確認、5分間クイック予約、10秒学生証・QR窓口貸出）。
 - **主な利用トリガー**: `55.6%` が授業開始前の確認、`27.8%` が長時間のグループ学習・試験対策、`16.7%` がバッテリー残量 `15%` 未満での緊急貸出と回答しています。
 
 ---
 
 ## 3. HUST空間スコープ・教室番号規則・12時限スケジュール
 
-### 3.1 動的データ階層（`Sheet 7 C32`）
+### 3.1 動的データ階層
 
 Hust Powerは画面へのハードコードを避け、データベース駆動の階層モデルでキャンパス設備を表現します。
 
@@ -93,7 +93,7 @@ Hust Powerは画面へのハードコードを避け、データベース駆動�
 
 ### 3.3 リアルタイム12時限シフト変換（`Clock`、`Asia/Ho_Chi_Minh`）
 
-HUSTは毎日12時限の授業時間割（`06:45–17:35`）に加えて昼休み・夜間の自習時間帯で運用されています（`Sheet 7 C31`）。Hust Powerは注入可能な `java.time.Clock`（`UTC+7`）から現在のシフトを判定します。
+HUSTは毎日12時限の授業時間割（`06:45–17:35`）に加えて昼休み・夜間の自習時間帯で運用されています。Hust Powerは注入可能な `java.time.Clock`（`UTC+7`）から現在のシフトを判定します。
 
 | HUST時限 | 現地時間帯 `[start, end)` | シフトコード | `active` | 動作仕様 |
 | --- | --- | --- | --- | --- |
@@ -133,12 +133,12 @@ stateDiagram-v2
    - **2D Blueprint**（`CampusBlueprint2D`・`BuildingBlueprint2D`・`RoomBlueprint2D`：`wall-top` 教壇/出入口、`wall-left` 廊下側電源、`wall-right` 窓際、`.pl-plug-strip` 座席グリッド）と **3D Campus**（`<gridHelper>` を排したリアルHUST建築）を即座に切替可能。WebGL非対応や `webglcontextlost` 時は自動的に `'2d'` へフォールバックします。
    - 4つの教室プロファイル（`LECTURE_TIERED`・`CLASSROOM_COMPACT`・`LIBRARY_STUDY`・`LIBRARY_GROUP`）内で、`WALL_OUTLET`（壁側座席・電源あり）、`WINDOW_OUTLET`（窓側座席・電源あり）、`CENTER_NO_OUTLET`（中央列座席・電源なし）を明確に区別します。
    - 端子種別（`TWO_PIN`・`THREE_PIN`・`USB_C`）、`totalPorts`、`freePorts`、`noiseLevel`、`hasNearWindow`、`extensionCordRecommended` を表示します。
-2. **グループ・空き状況フィルタリング（`Sheet 7 C33`）**:
+2. **グループ・空き状況フィルタリング**:
    - `buildingCode`、`shiftCode`、`onlyAvailable`、`minFreePorts >= 1 / 2 / 3`（`TQB-501` 等のグループ学習や講義室コーナーに対応）、および `outletType` で教室・座席を絞り込みます。
-3. **`FB No.7` 4チャネル色覚バリアフリーと3ステップ簡単ガイド（`Sheet 6 K4/I8`、`Sheet 7 E4`、`rev 1273`）**:
+3. **4チャネル色覚バリアフリーと3ステップ簡単ガイド**:
    - **「使用中」** と **「電源なし」** の見分けづらさを解消するため、すべての状態を **4つの独立チャネル**（セマンティックカラー・幾何シルエット・線種/ハッチングパターン・多言語テキスト `vi`/`en`/`ja`）でエンコードします。
    - 常設の4チャネル凡例と、簡潔な3ステップ・インタラクティブオンボーディングを提供します。
-4. **空占有・データ乖離防止機構（`Sheet 7 C34` — 学生 `38.9%` の懸念への対策）**:
+4. **空占有・データ乖離防止機構（学生 `38.9%` の懸念への対策）**:
    - **1タップ・チェックイン**: 認証済みアカウント（`STUDENT` または `ADMIN`）に対して座席・ポートをアトミックに `IN_USE` へ更新します。
    - **固定バー + 1タップ離席（「Rời chỗ」 / Leave Desk）**: モバイルのコンパクトな `44px` `PinnedActiveBar` およびデスクトップのバナーにより、離席操作と同時に電源を即座に解放します。
    - **現場からの状態報告（Crowd Report）**: 現地の学生が `AVAILABLE`・`IN_USE`・`MAINTENANCE`（破損・故障）を任意メモ付きで報告でき、`lastVerifiedAt` を更新して管理者コンソール向け `'OPEN'` トリアージ項目を生成します。
@@ -149,13 +149,13 @@ stateDiagram-v2
 
 ## 5. MVP Phase 2 機能要件 — 系統2：100W貸出・ロール別ワークスペース
 
-1. **5か所のリアルタイムHUST貸出カウンター（`Sheet 7 C35`）**:
+1. **5か所のリアルタイムHUST貸出カウンター**:
    - `D9-T1`、`TC-T1`、`D4-T1`、`TQB-T3`、`TQB-T4` における100Wバッテリーおよび3口延長コードの在庫数をリアルタイム表示します。
    - 透明性の高いハードウェア仕様カードを提供：`100W PD`（`USB-C PD x2 + USB-A x1`）、内蔵USB-Cケーブル、丸ピンPC用変換アダプタの対応状況、および **`180W` ゲーミングPCに対する明確な注意書き**。
-2. **アトミックな5分間クイック予約と最寄りカウンター案内（`Sheet 7 C36`）**:
+2. **アトミックな5分間クイック予約と最寄りカウンター案内**:
    - 学生（特にバッテリー残量 `< 15%` の緊急時）が本体および任意の延長コードを `5分間` 仮押さえし、`pickupCode` と `qrPayload` を取得できます。
    - 選択したカウンターの在庫が `0/10` の場合、APIは RFC 9457 `409 Conflict`（`OUT_OF_STOCK`）を返し、在庫のある最寄りカウンター（例：`TQB-T4` -> `TQB-T3`）を `suggestedAlternatives` として埋め込むことで1タップ切替を可能にします。
-3. **10秒窓口端末と2時間貸出カウントダウン（`Sheet 7 C37`）**:
+3. **10秒窓口端末と2時間貸出カウントダウン**:
    - **スタッフ窓口端末（`/staff`・`/staff/terminal`、`STAFF` または `ADMIN`）**: `QrScannerModal` によるライブ `getUserMedia` カメラ読取またはQR画像アップロード（`@hust-power/qr-decoder` の `decodeImageFile`）、あるいはHIDキーボードウェッジ／学籍番号（`MSSV`）入力により、`checkout`（貸出確定）・`return`（返却完了）・`swap`（交換）・`restock`（在庫補充）を `10秒未満` で完了します。正規 `powerlink://hold/<pickupCode>/<studentCode>`、旧 `POWERLINK:HOLD:<id>:<pickupCode>`、予約専用の厳格な `PL-xxxx` 照合、8桁学籍番号ウォークイン貸出、および他カウンター横断QR/MSSV返却検索に対応します。
    - **2時間貸出ライフサイクル（`120分`）**: サーバー側の `dueAt` を基準にしたライブカウントダウンを表示し、**返却期限10分前アラート**（5分間予約の `< 60秒` 緊急閾値とは分離）を通知します。カウンターに予備在庫があり `extensionCount < maxExtensions` の場合は **1タップ `+30分` / `+60分` 延長** を許可し、期限超過時は `OVERDUE` へ遷移します。
 4. **3ロールRBAC・セルフ登録・パスワード再設定・ミニマルUX（`Round 3`–`Round 5`）**:

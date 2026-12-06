@@ -175,7 +175,9 @@ await describe("Tier 1 Feature #17 — Admin AI Dashboard, Token Usage & UI Symm
       ["/", "/admin/ai"],
       [
         { width: 375, height: 812, mobile: true },
-        { width: 1280, height: 720, mobile: false },
+        { width: 768, height: 1024, mobile: false },
+        { width: 1366, height: 768, mobile: false },
+        { width: 1920, height: 1080, mobile: false },
       ],
       config.requestTimeoutMs,
       {
@@ -183,10 +185,15 @@ await describe("Tier 1 Feature #17 — Admin AI Dashboard, Token Usage & UI Symm
       },
     );
 
-    assert.equal(metrics.length, 4);
+    assert.equal(metrics.length, 8);
     for (const m of metrics) {
       assert.equal(m.overflowX, false, `Horizontal overflow on ${m.route} @ ${m.viewport}`);
       assert.equal(m.linkButtonsUnderlined, 0, `Underlined a.pl-btn on ${m.route} @ ${m.viewport}`);
+      assert.equal(
+        m.aiTriggerOverlapInteractive,
+        false,
+        `AI trigger overlaps interactive submit button on ${m.route} @ ${m.viewport}`,
+      );
       if (m.innerWidth >= 768) {
         assert.equal(m.mobileControlsVisible, false, `Mobile controls visible at ${m.viewport}`);
       }

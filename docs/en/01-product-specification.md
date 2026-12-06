@@ -6,7 +6,7 @@
 
 ## 1. Product Vision & Scope (`[EXISTS]` vs `[TARGET]`)
 
-**Hust Power** (repository: `D:\GitHub\hust-power-mvp`, Compose project name: `hust-power`) is a campus utility web application purpose-built for students, counter staff, and administrators at Hanoi University of Science and Technology (HUST / Đại học Bách khoa Hà Nội). It resolves two coupled campus bottlenecks validated through field interviews (`docs/MVP資料_水1_名前なし.xlsx` and live Google Sheet `17i1B6v_wkf8uPZDlRNv1xcRYb1xsGL-O1SbqUmbElqA` **rev `1273`**, `2026-12-02T06:30:00.703Z`, **`17` sheets**):
+**Hust Power** (repository: `D:\GitHub\hust-power-mvp`, Compose project name: `hust-power`) is a campus utility web application purpose-built for students, counter staff, and administrators at Hanoi University of Science and Technology (HUST / Đại học Bách khoa Hà Nội). It resolves two coupled campus bottlenecks validated through structured field interviews with 18 HUST students and iterative MVP Phase 2 solution validation:
 
 1. **Shift-Aware Power Outlet Scarcity**: Students enter lecture halls and library floors that still have open seats, only to discover every seat within reach of a wall or window outlet is occupied.
 2. **100W Laptop Power-Bank & Extension-Cord Lending Friction**: Students running heavy IDEs, Docker, or simulation suites run out of battery mid-shift and struggle to locate or reserve 100W PD power banks, round-pin adapters, or extension cords across campus counters.
@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | **Round 1 Foundation** | `[EXISTS]` | Docker Compose (`name: hust-power` after R4 migration), PostgreSQL `18.7`, Spring Boot `4.2.0` (`GET /api/health`, `GET /actuator/health`), React `19.3.1` + TypeScript `6.0.3` + Vite `8.4.0`, initial `tokens.css`, 6 Tier 1 custom `24x24` SVG icons, static `vi.ts`. |
 | **Round 2 Full MVP Phase 2** | `[EXISTS]` | Dynamic `Campus -> Building -> Room -> Desk -> Outlet` topology (`D9`, `TC`, `D4`, `TQB` active + 10 contextual HUST landmarks), 12-period HUST shift machine, anti-phantom-occupancy check-in / **"Rời chỗ"** / crowd reporting / auto-reset, 5-counter 100W lending (`Quick Hold 5m`, 10s QR/MSSV terminal, 2h countdown, `+30m/+60m` extend), trilingual UI (`vi`/`en`/`ja`), security/rate-limiting, and zero-warning lint gates. |
-| **Round 3 Full-Stack Overhaul (`M1`–`M5`)** | `[EXISTS]` | Rebrand to **Hust Power**, bespoke Tier-2 `HustPowerLogo` + `favicon.svg`, unified Cookie/Bearer Auth & 3-role RBAC (`STUDENT`, `STAFF`, `ADMIN`), explicit native History API SPA Router (`17` explicit path routes + `*` wildcard including `/403`/`/404`), Admin Console (`/admin/*`), clean minimalist surfaces (mandatory global ban on caro/grid/checkerboard backgrounds verified by `antiCaroGuard.test.ts`), `assetsInlineLimit: 0` CSP font fix, Dual **2D Architectural Blueprint** + **Realistic HUST 3D** with `'2d'` WebGL fallback, `1920x1080` + compact `375x812` layouts, and Google Sheet rev `1273` (`17` sheets, `FB No.7` 4-channel legend). |
+| **Round 3 Full-Stack Overhaul (`M1`–`M5`)** | `[EXISTS]` | Rebrand to **Hust Power**, bespoke Tier-2 `HustPowerLogo` + `favicon.svg`, unified Cookie/Bearer Auth & 3-role RBAC (`STUDENT`, `STAFF`, `ADMIN`), explicit native History API SPA Router (`17` explicit path routes + `*` wildcard including `/403`/`/404`), Admin Console (`/admin/*`), clean minimalist surfaces (mandatory global ban on caro/grid/checkerboard backgrounds verified by `antiCaroGuard.test.ts`), `assetsInlineLimit: 0` CSP font fix, Dual **2D Architectural Blueprint** + **Realistic HUST 3D** with `'2d'` WebGL fallback, `1920x1080` + compact `375x812` layouts, and 4-channel color-blind-safe legend. |
 | **Round 4 Production VPS, Auth/JWT & Minimalist UX (`F2`–`F12`)** | `[EXISTS]` | Migration to `D:\GitHub\hust-power-mvp` (`hust-power`, `HUST_POWER_*`, standard ports `3000`/`8080`/`5432` internal `expose`), RFC 7519 3-part HS256 JWT (`HUST_POWER_SESSION` + `HUST_POWER_REFRESH`) with `user_refresh_tokens` rotation & `token_version` revocation, Quick Student Registration (`/register`), Google OAuth2 RS256 JWKS / non-prod Sandbox + mandatory `PasswordSetupModal` (`mustSetPassword: true`), `17` rooms + `5` counter staff + `6` students, Minimalist Header (Language Dropdown, Theme Icon Switch, Account/Utility Menu) + centered single-card `/login`, `compose.prod.yaml` + `infra/nginx/vps-tls.conf` + `scripts/backup-db.sh`/`restore-db.sh`. |
 | **Round 5 Auth Polish & Forgot/Reset Password (`M1`–`M3`)** | `[EXISTS]` | Password reset token schema (`password_reset_tokens`), zero-dependency JDK 25 SMTP + Sandbox mail (`JdkSmtpMailSender`, `HUST_POWER_MAIL_MODE=sandbox\|smtp\|disabled`, strict `prod` sandbox suppression), `POST /api/v1/auth/forgot-password` & `/reset-password` (anti-enumeration, `REQUIRES_NEW` lockout, `token_version` & `user_refresh_tokens` revocation), official 4-color `GoogleBrandMark` (`--pl-brand-google-*`), removal of legacy quick-demo autofill UI & student-only placeholders (`vi`/`en`/`ja`), `"Forgot password?"` link -> 2-step `/forgot-password` flow, and `.env.example`. |
 | **Microservice, HustPower AI, Kinetic Splash & Consolidated Flyway** | `[EXISTS]` | Two-folder Odd/Even Flyway (`spring.flyway.locations: classpath:db/migration/schema,classpath:db/migration/seed`; `schema/V1__init_schema.sql` + `schema/V3__hardening_constraints.sql` with `20` tables, `28` explicit indexes, `5` time-order `CHECK` constraints, `ai_config.guest_chat_enabled=FALSE`; `seed/V2__seed_initial_data.sql` with `14` buildings, `5` shifts, `17` rooms, `287` desks w/ `CENTER_NO_OUTLET` extension cord rule, `288` ports, `5` counters w/ `TQB-T4=0/10`, `46` batteries, `1` `staff_users` + `13` `app_users` `!BOOTSTRAP_PENDING!`), Python 3.12 + FastAPI `ai-service` (`8000` / dev `8001`) with 6-tier Groq/OrcaRouter/OpenRouter dynamic multi-key pool (`GROQ_API_KEY*`, `ORCAROUTER_API_KEY*`, `OPENROUTER_API_KEY*`), `RtkCompressor`, strict 3-role authenticated AI RBAC (`401 UNAUTHORIZED_STAFF` on unauthenticated `/chat`, `/history`, `/actions/confirm`), 3-phase kinetic `BrandIntroSplash` (`HustPowerLogo variant="splash"` `128x128`, zero caro/progress bar/corner brackets/badge) + `antiCaroGuard`, sculpted 3D `AiRobotTrigger` + compact Big-Tech `AiAssistantDrawer` popup (`52–56px` header, `>=72%` chat viewport, 3 quick chips, `pl-ai-history-popover`, Grammarly-disabled `rows=1` pill composer; hidden on `/login`, `/forgot-password`, `/`, `/403`, `/404`, and unauthenticated), `/admin/ai` config + pure-SVG token analytics, responsive Icon+Text/Icon-Only buttons (`43` Tier-1 icons), `113` Backend UT + `66` Testcontainers IT, `76` `ai-service` pytest (`5` files), `253` Vitest (`35` files), and **`288`-test** E2E suite (`39` files). |
@@ -25,9 +25,9 @@
 
 ---
 
-## 2. Quantitative User Research Evidence (`docs/MVP資料_水1_名前なし.xlsx` & Live Sheet `rev 1273`)
+## 2. Quantitative User Research Evidence (18 HUST Student Field Interviews)
 
-All MVP Phase 2 functional priorities trace directly to structured interviews with **18 HUST students** (`Sheet 1`, `Sheet 2`, `Sheet 5`, `Sheet 6`, `Sheet 7`), expanded in live Google Sheet revision `1273` (`17` sheets, adding 4 MVP Phase 2 progress sheets `MVP(Phase2)開発進捗管理シート`, `のA`, `のB`, `（例）` and 4 Solution Interview #2 sheets targeting the `16/12` demo milestone).
+All MVP Phase 2 functional priorities trace directly to structured field interviews with **18 HUST students** and follow-up MVP Phase 2 solution validation sessions.
 
 ### 2.1 Interview Sample Demographics
 
@@ -45,10 +45,10 @@ All MVP Phase 2 functional priorities trace directly to structured interviews wi
 ### 2.2 Hardware Power Reality & Session Gap
 
 - **Battery Endurance vs. Academic Window**: Running heavy engineering workloads (IDEs, Docker, VMware, MATLAB/simulation tools) drains Windows student laptops in **`1.5–2 hours`**, while standard lecture blocks run **`3–4 hours`** and Tạ Quang Bửu Library study sessions last **`3–8 hours`**.
-- **100W PD vs. 180W Gaming Laptops (`Sheet 6 R8 N8, L8, R9` & `rev 1273`)**: High-draw gaming laptops typically ship with `180W` AC bricks. A `100W` USB-C PD power bank slows battery depletion during heavy compile/simulation runs rather than charging to `100%` under full load—a nuance Hust Power surfaces explicitly on every counter card.
+- **100W PD vs. 180W Gaming Laptops**: High-draw gaming laptops typically ship with `180W` AC bricks. A `100W` USB-C PD power bank slows battery depletion during heavy compile/simulation runs rather than charging to `100%` under full load—a nuance Hust Power surfaces explicitly on every counter card.
 - **Port & Cable Diversity**: Some thin/legacy student laptops still rely on round-pin DC barrel jacks alongside USB-C PD, requiring round-pin adapter stock and built-in Type-C cables at lending counters.
 
-### 2.3 Pain Frequency, Locations & Coping Failures (`Sheet 2 R4–R6`)
+### 2.3 Pain Frequency, Locations & Coping Failures
 
 | Metric | Quantitative Finding | Operational Detail |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ All MVP Phase 2 functional priorities trace directly to structured interviews wi
 | **Negative Emotional Impact** | **`94.4%` (`17/18`)** | `44.4%` frustration from broken study flow; `22.2%` embarrassment/awkwardness asking strangers to share sockets or borrow laptops; `11.1%` facility disappointment. |
 | **Unsatisfactory Coping Workarounds** | **`88.9%` (`16/18`)** | Returning to dorm/rental (`20–30 min` round trip), moving to cafes (`30,000–50,000 VND`/visit), closing laptop, or falling back to a phone. |
 
-### 2.4 Core Challenges & MVP Phase 1 Validation (`Sheet 5, 6, 7`)
+### 2.4 Core Challenges & MVP Phase 1 Validation
 
 - **Challenge 1**: Eliminate the anxiety of academic penalties, missed submission deadlines, and lost work caused by sudden battery depletion.
 - **Challenge 2**: Remove the social awkwardness and hesitation of asking strangers to share sockets or laptops, letting students study at their own pace.
@@ -69,14 +69,14 @@ All MVP Phase 2 functional priorities trace directly to structured interviews wi
 - **`100%` (`18/18`)** understood the core concept immediately.
 - **`83.3%` (`15/18`)** independently understood both product branches (Outlet Map + 100W Power Bank Lending).
 - **`83.3%` (`15/18`)** rated product attractiveness `>= 65%` (**`61.1%`** rated `80%–95%`).
-- **Feature Priority (`Sheet 7 R7`)**: **`61.1%` (`11/18`)** selected Solution 2 as primary (`44.4%` Outlet Map & Filters + `16.7%` Leave Desk button), while **`38.9%` (`7/18`)** prioritized Solution 1 (100W inventory, 5-min Quick Hold, 10-sec QR/Student ID checkout).
+- **Feature Priority**: **`61.1%` (`11/18`)** selected Solution 2 as primary (`44.4%` Outlet Map & Filters + `16.7%` Leave Desk button), while **`38.9%` (`7/18`)** prioritized Solution 1 (100W inventory, 5-min Quick Hold, 10-sec QR/Student ID checkout).
 - **Primary Trigger Scenarios**: `55.6%` check before class starts, `27.8%` use it for multi-hour group study / exam prep, and `16.7%` trigger emergency lending when battery drops below `15%`.
 
 ---
 
 ## 3. HUST Spatial Scope, Room Conventions & 12-Period Schedule
 
-### 3.1 Dynamic Data Hierarchy (`Sheet 7 C32`)
+### 3.1 Dynamic Data Hierarchy
 
 Hust Power models campus infrastructure as a database-driven hierarchy rather than hardcoded screens:
 
@@ -93,7 +93,7 @@ Hust Power models campus infrastructure as a database-driven hierarchy rather th
 
 ### 3.3 Real-Time 12-Period Shift Mapping (`Clock`, `Asia/Ho_Chi_Minh`)
 
-HUST operates on 12 daily teaching periods (`06:45–17:35`) plus midday and evening self-study windows (`Sheet 7 C31`). Hust Power resolves the active shift from an injectable `java.time.Clock` (`UTC+7`):
+HUST operates on 12 daily teaching periods (`06:45–17:35`) plus midday and evening self-study windows. Hust Power resolves the active shift from an injectable `java.time.Clock` (`UTC+7`):
 
 | HUST Periods | Local Time Window `[start, end)` | Shift Code | `active` | Behavior |
 | --- | --- | --- | --- | --- |
@@ -133,12 +133,12 @@ stateDiagram-v2
    - Toggle seamlessly between **2D Blueprint** (`CampusBlueprint2D`, `BuildingBlueprint2D`, `RoomBlueprint2D` with `wall-top` podium/door, `wall-left` corridor power, `wall-right` windows, and desk `.pl-plug-strip` grid) and **3D Campus** (realistic HUST architecture with zero `<gridHelper>`), with automatic `'2d'` fallback on WebGL absence or `webglcontextlost`.
    - Distinguish `WALL_OUTLET`, `WINDOW_OUTLET`, and `CENTER_NO_OUTLET` rows inside 4 room profiles (`LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
    - Display port hardware types (`TWO_PIN`, `THREE_PIN`, `USB_C`), `totalPorts`, `freePorts`, `noiseLevel`, `hasNearWindow`, and `extensionCordRecommended`.
-2. **Group & Availability Filtering (`Sheet 7 C33`)**:
+2. **Group & Availability Filtering**:
    - Filter rooms and desks by `buildingCode`, `shiftCode`, `onlyAvailable`, `minFreePorts >= 1 / 2 / 3` (supporting group study in `TQB-501` and lecture corners), and `outletType`.
-3. **FB No.7 4-Channel Color-Blind Safety & 3-Step Onboarding (`Sheet 6 K4/I8`, `Sheet 7 E4`, `rev 1273`)**:
+3. **4-Channel Color-Blind Safety & 3-Step Onboarding**:
    - Eliminate confusion between **"In Use"** and **"No Outlet"** by encoding every status across **4 redundant channels**: semantic color token + distinct geometric silhouette + stroke/hatch pattern + explicit localized label (`vi`/`en`/`ja`).
    - Provide a persistent 4-channel map legend and a concise 3-step interactive onboarding guide.
-4. **Anti-Phantom-Occupancy System (`Sheet 7 C34`, addressing `38.9%` student concern)**:
+4. **Anti-Phantom-Occupancy System (addressing `38.9%` student concern)**:
    - **1-Tap Check-In**: Marks desk/port(s) `IN_USE` atomically for the authenticated student (`STUDENT` or `ADMIN`).
    - **Persistent Pinned Bar + 1-Tap "Rời chỗ" (Leave Desk)**: Compact `44px` mobile bar and desktop banner so leaving a seat immediately frees the port.
    - **Crowd-Sourced Status Verification**: Students on-site can report `AVAILABLE`, `IN_USE`, or `MAINTENANCE` (broken socket) with optional note, updating `lastVerifiedAt` and creating an `'OPEN'` triage item in the Admin Console.
@@ -149,13 +149,13 @@ stateDiagram-v2
 
 ## 5. MVP Phase 2 Functional Requirements — Branch 2: 100W Lending & Role Workspaces
 
-1. **5 Real-Time HUST Lending Counters (`Sheet 7 C35`)**:
+1. **5 Real-Time HUST Lending Counters**:
    - Live battery and 3-socket extension-cord stock at `D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, and `TQB-T4`.
    - Transparent hardware compatibility card: `100W PD` (`2x USB-C PD + 1x USB-A`), built-in USB-C cable, round-pin laptop adapter availability, and explicit **`180W` gaming laptop advisory**.
-2. **Atomic 5-Minute Quick Hold & Nearest Counter Fallback (`Sheet 7 C36`)**:
+2. **Atomic 5-Minute Quick Hold & Nearest Counter Fallback**:
    - Students (especially at `< 15%` battery) reserve a unit + optional extension cord for `5 minutes`, receiving a `pickupCode` and `qrPayload`.
    - When the selected counter hits `0/10`, the API rejects with RFC 9457 `409 Conflict` (`OUT_OF_STOCK`) and embeds `suggestedAlternatives` pointing to the nearest stocked counter (e.g., `TQB-T4` -> `TQB-T3`), enabling a 1-tap switch.
-3. **10-Second Counter Terminal & 2-Hour Countdown (`Sheet 7 C37`)**:
+3. **10-Second Counter Terminal & 2-Hour Countdown**:
    - **Staff Counter Terminal (`/staff`, `/staff/terminal`, `STAFF` or `ADMIN`)**: Opens `QrScannerModal` for live `getUserMedia` camera scanning or QR image upload (`decodeImageFile` via `@hust-power/qr-decoder`), or accepts HID keyboard-wedge / manual Student ID (`MSSV`) input to execute `checkout`, `return`, `swap` (hot-swapping a depleted unit for a charged 100W unit), or `restock` in `< 10 seconds`. Supports canonical `powerlink://hold/<pickupCode>/<studentCode>`, legacy `POWERLINK:HOLD:<id>:<pickupCode>`, strict hold-only `PL-xxxx` lookup, 8-digit MSSV walk-in checkout, and cross-counter QR/MSSV return/swap lookup.
    - **2-Hour Loan Lifecycle (`120m`)**: Live countdown driven by server `dueAt`, emitting a **10-minute pre-expiry reminder** (separate from Hold's `< 60s` urgency threshold), supporting **1-tap `+30m` or `+60m` extension** when counter spare stock is available and `extensionCount < maxExtensions`, and transitioning past-due loans to `OVERDUE`.
 4. **Role-Based Access Control, Self-Service Auth, Password Reset & Minimalist UX (`Round 3`–`Round 5`)**:

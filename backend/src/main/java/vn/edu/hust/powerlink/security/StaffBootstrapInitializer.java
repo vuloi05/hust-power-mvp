@@ -17,6 +17,7 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
     public static final String BOOTSTRAP_PENDING_HASH = "!BOOTSTRAP_PENDING!";
 
     private static final String PROD_PROFILE = "prod";
+    private static final int MIN_BCRYPT_HASH_LENGTH = 59;
     private static final String DEMO_STAFF_USERNAME = "counter_staff";
     private static final String ADMIN_USERNAME = "admin_hust";
     private static final List<String> SEEDED_STAFF_USERNAMES = List.of(
@@ -94,14 +95,25 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
         String encodedHash = passwordEncoder.encode(studentPassword);
         for (String studentUsername : SEEDED_STUDENT_USERNAMES) {
             appUserRepository.findByUsername(studentUsername).ifPresent(student -> {
-                if (needsPasswordUpdate(student.getPasswordHash(), studentPassword)) {
+                boolean changed = false;
+                if (needsPasswordInitialization(student.getPasswordHash())) {
                     student.setPasswordHash(encodedHash);
                     student.setTokenVersion(student.getTokenVersion() + 1L);
-                    student.setUpdatedAt(now);
-                    appUserRepository.save(student);
+                    changed = true;
                     if (student.getId() != null) {
                         refreshTokenRepository.revokeAllActiveByUserId(student.getId(), now);
                     }
+                }
+                if (student.isBootstrapDisabled()) {
+                    if (!student.isEnabled()) {
+                        student.setEnabled(true);
+                    }
+                    student.setBootstrapDisabled(false);
+                    changed = true;
+                }
+                if (changed) {
+                    student.setUpdatedAt(now);
+                    appUserRepository.save(student);
                 }
             });
         }
@@ -114,21 +126,43 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
         }
         String encodedHash = passwordEncoder.encode(configuredPassword);
         staffUserRepository.findByUsername(DEMO_STAFF_USERNAME).ifPresent(user -> {
-            if (needsPasswordUpdate(user.getPasswordHash(), configuredPassword)) {
+            boolean changed = false;
+            if (needsPasswordInitialization(user.getPasswordHash())) {
                 user.setPasswordHash(encodedHash);
+                changed = true;
+            }
+            if (user.isBootstrapDisabled()) {
+                if (!user.isActive()) {
+                    user.setActive(true);
+                }
+                user.setBootstrapDisabled(false);
+                changed = true;
+            }
+            if (changed) {
                 staffUserRepository.save(user);
             }
         });
         for (String staffUsername : SEEDED_STAFF_USERNAMES) {
             appUserRepository.findByUsername(staffUsername).ifPresent(appUser -> {
-                if (needsPasswordUpdate(appUser.getPasswordHash(), configuredPassword)) {
+                boolean changed = false;
+                if (needsPasswordInitialization(appUser.getPasswordHash())) {
                     appUser.setPasswordHash(encodedHash);
                     appUser.setTokenVersion(appUser.getTokenVersion() + 1L);
-                    appUser.setUpdatedAt(now);
-                    appUserRepository.save(appUser);
+                    changed = true;
                     if (appUser.getId() != null) {
                         refreshTokenRepository.revokeAllActiveByUserId(appUser.getId(), now);
                     }
+                }
+                if (appUser.isBootstrapDisabled()) {
+                    if (!appUser.isEnabled()) {
+                        appUser.setEnabled(true);
+                    }
+                    appUser.setBootstrapDisabled(false);
+                    changed = true;
+                }
+                if (changed) {
+                    appUser.setUpdatedAt(now);
+                    appUserRepository.save(appUser);
                 }
             });
         }
@@ -140,23 +174,41 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
             return;
         }
         appUserRepository.findByUsername(ADMIN_USERNAME).ifPresent(admin -> {
-            if (needsPasswordUpdate(admin.getPasswordHash(), adminPassword)) {
+            boolean changed = false;
+            if (needsPasswordInitialization(admin.getPasswordHash())) {
                 admin.setPasswordHash(passwordEncoder.encode(adminPassword));
                 admin.setTokenVersion(admin.getTokenVersion() + 1L);
-                admin.setUpdatedAt(now);
-                appUserRepository.save(admin);
+                changed = true;
                 if (admin.getId() != null) {
                     refreshTokenRepository.revokeAllActiveByUserId(admin.getId(), now);
                 }
             }
+            if (admin.isBootstrapDisabled()) {
+                if (!admin.isEnabled()) {
+                    admin.setEnabled(true);
+                }
+                admin.setBootstrapDisabled(false);
+                changed = true;
+            }
+            if (changed) {
+                admin.setUpdatedAt(now);
+                appUserRepository.save(admin);
+            }
         });
     }
 
-    private boolean needsPasswordUpdate(String currentHash, String rawPassword) {
-        return currentHash == null
-                || currentHash.isBlank()
-                || BOOTSTRAP_PENDING_HASH.equals(currentHash)
-                || !passwordEncoder.matches(rawPassword, currentHash);
+    static boolean isUsableBcryptHash(String currentHash) {
+        if (currentHash == null || currentHash.isBlank() || BOOTSTRAP_PENDING_HASH.equals(currentHash)) {
+            return false;
+        }
+        return currentHash.length() >= MIN_BCRYPT_HASH_LENGTH
+                && (currentHash.startsWith("$2a$")
+                || currentHash.startsWith("$2b$")
+                || currentHash.startsWith("$2y$"));
+    }
+
+    private boolean needsPasswordInitialization(String currentHash) {
+        return !isUsableBcryptHash(currentHash);
     }
 
     private void enforceProdAndDemoSeedGuardrails(Instant now) {
@@ -176,9 +228,7 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
                 boolean hasConfiguredAdminPw = properties.adminBootstrapPassword() != null
                         && !properties.adminBootstrapPassword().isBlank();
                 String adminHash = admin.getPasswordHash();
-                boolean pending = adminHash == null
-                        || adminHash.isBlank()
-                        || BOOTSTRAP_PENDING_HASH.equals(adminHash);
+                boolean pending = !isUsableBcryptHash(adminHash);
                 if (admin.isEnabled() && !hasConfiguredAdminPw && pending) {
                     throw new IllegalStateException(
                             "HUST_POWER_ADMIN_PASSWORD must be configured in prod "
@@ -193,6 +243,7 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
                 appUserRepository.findByUsername(studentUsername).ifPresent(student -> {
                     if (student.isEnabled() && BOOTSTRAP_PENDING_HASH.equals(student.getPasswordHash())) {
                         student.setEnabled(false);
+                        student.setBootstrapDisabled(true);
                         student.setTokenVersion(student.getTokenVersion() + 1L);
                         student.setUpdatedAt(now);
                         appUserRepository.save(student);
@@ -208,6 +259,7 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
                 staffUserRepository.findByUsername(DEMO_STAFF_USERNAME).ifPresent(staff -> {
                     if (staff.isActive() && BOOTSTRAP_PENDING_HASH.equals(staff.getPasswordHash())) {
                         staff.setActive(false);
+                        staff.setBootstrapDisabled(true);
                         staffUserRepository.save(staff);
                     }
                 });
@@ -215,6 +267,7 @@ public class StaffBootstrapInitializer implements ApplicationRunner {
                     appUserRepository.findByUsername(staffUsername).ifPresent(staff -> {
                         if (staff.isEnabled() && BOOTSTRAP_PENDING_HASH.equals(staff.getPasswordHash())) {
                             staff.setEnabled(false);
+                            staff.setBootstrapDisabled(true);
                             staff.setTokenVersion(staff.getTokenVersion() + 1L);
                             staff.setUpdatedAt(now);
                             appUserRepository.save(staff);

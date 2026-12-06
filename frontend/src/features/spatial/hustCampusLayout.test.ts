@@ -2,14 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { en, ja, vi as viDict } from '../../i18n';
 import type { DeskItem, RoomDetailItem } from './contracts';
 import {
+  HUST_CAMPUS_BENCHES,
   HUST_CAMPUS_BOUNDS,
+  HUST_CAMPUS_LAMPS,
+  HUST_CAMPUS_SHRUBS,
+  HUST_CAMPUS_TREES,
+  HUST_CAMPUS_ZONES,
   HUST_DEFAULT_BUILDINGS,
   HUST_GATES,
   HUST_LANDMARKS,
+  HUST_PARKING_ZONES,
+  HUST_SPORTS_COURTS,
   HUST_STREETS,
+  HUST_URBAN_CONTEXT_BLOCKS,
   buildRoomDeskGeometry,
+  distancePointToSegment,
   findNearestPowerLinkBuilding,
+  isPointInPolygon,
   normalizeRoomSearchQuery,
+  rotateLocalPoint,
 } from './hustCampusLayout';
 
 function makeDesk(overrides: Partial<DeskItem>): DeskItem {
@@ -53,8 +64,17 @@ function makeRoom(overrides: Partial<RoomDetailItem>): RoomDetailItem {
 
 describe('hustCampusLayout', () => {
   it('defines authentic HUST campus topology (5 streets, 3 gates, 3 landmarks, 14 buildings)', () => {
-    expect(HUST_CAMPUS_BOUNDS.scaleMetersPerUnit).toBe(4.2);
+    expect(HUST_CAMPUS_BOUNDS).toEqual({
+      minX: -68,
+      maxX: 68,
+      minZ: -64,
+      maxZ: 64,
+      scaleMetersPerUnit: 6.0,
+    });
     expect(HUST_STREETS).toHaveLength(5);
+    for (const street of HUST_STREETS) {
+      expect(street.points.length).toBeGreaterThanOrEqual(2);
+    }
     expect(HUST_GATES).toHaveLength(3);
     expect(HUST_LANDMARKS).toHaveLength(3);
     expect(HUST_DEFAULT_BUILDINGS).toHaveLength(14);
@@ -64,31 +84,91 @@ describe('hustCampusLayout', () => {
     expect(activeBuildings.map((b) => b.code)).toEqual(['D9', 'TQB', 'D4', 'TC']);
     expect(contextualBuildings).toHaveLength(10);
 
+    for (const building of HUST_DEFAULT_BUILDINGS) {
+      expect(building.footprintPolygon?.length ?? 0).toBeGreaterThanOrEqual(4);
+      expect(building.parts?.length ?? 0).toBeGreaterThanOrEqual(1);
+      for (const part of building.parts ?? []) {
+        expect(part.yEnd).toBeGreaterThan(part.yStart);
+        expect(part.polygon.length).toBeGreaterThanOrEqual(3);
+      }
+    }
+    for (const landmarkCode of ['D9', 'TQB', 'TC', 'C1', 'C7', 'D8', 'B1'] as const) {
+      const building = HUST_DEFAULT_BUILDINGS.find((b) => b.code === landmarkCode)!;
+      expect(building.parts?.length ?? 0).toBeGreaterThanOrEqual(2);
+    }
+
     const parabolGate = HUST_GATES.find((g) => g.id === 'parabol-gate');
     expect(parabolGate?.landmarkType).toBe('PARABOL_ARCH');
-    expect(parabolGate?.position).toEqual([-50, -34]);
+    expect(parabolGate?.position).toEqual([-53.5, -6.8]);
     expect(parabolGate?.rotationY).toBeCloseTo(Math.PI / 2, 5);
 
     const c1Plaza = HUST_LANDMARKS.find((l) => l.id === 'c1-plaza');
-    expect(c1Plaza?.position).toEqual([-16, -34]);
-    expect(c1Plaza?.footprint).toEqual([24, 14]);
+    expect(c1Plaza?.position).toEqual([-30.6, -29.4]);
+    expect(c1Plaza?.footprint).toEqual([10.9, 17.6]);
+    expect(c1Plaza?.polygon?.length ?? 0).toBeGreaterThanOrEqual(8);
+
+    // SVD Bach Khoa long axis runs SW -> NE (+42 deg in Three.js Y-up), parallel to Le Thanh Nghi
+    const stadium = HUST_LANDMARKS.find((l) => l.id === 'hust-stadium');
+    expect(stadium?.rotationY).toBeCloseTo(42 * (Math.PI / 180), 6);
+
+    // Verify all 14 buildings' floors and rotationY signs/magnitudes
+    const degToRad = Math.PI / 180;
+    const expectedSpecs: Readonly<Record<string, readonly [number, number]>> = {
+      D9: [5, -3.3 * degToRad],
+      TQB: [10, 1.3 * degToRad],
+      D4: [5, -1.8 * degToRad],
+      TC: [5, -42.0 * degToRad],
+      C1: [4, 0],
+      C2: [3, 0],
+      C7: [9, 0],
+      D3: [5, 0],
+      'D3-5': [5, 0],
+      D5: [5, 0],
+      D6: [4, 1.3 * degToRad],
+      D7: [5, 39.8 * degToRad],
+      D8: [11, -1.5 * degToRad],
+      B1: [10, -41.7 * degToRad],
+    };
+    const byCode = new Map(HUST_DEFAULT_BUILDINGS.map((b) => [b.code, b]));
+    expect(byCode.size).toBe(14);
+    for (const [code, [expectedFloors, expectedRotY]] of Object.entries(expectedSpecs)) {
+      const b = byCode.get(code)!;
+      expect(b.floors).toBe(expectedFloors);
+      expect(b.rotationY ?? 0).toBeCloseTo(expectedRotY, 5);
+    }
+
+    // Relative OSM bearings and metric distances
+    expect(byCode.get('D4')!.mapX).toBeLessThan(byCode.get('TQB')!.mapX);
+    expect(byCode.get('D9')!.mapZ).toBeGreaterThan(byCode.get('TQB')!.mapZ);
+    expect(byCode.get('C1')!.mapZ).toBeLessThan(c1Plaza!.position[1]);
+    expect(byCode.get('C1')!.mapX).toBeLessThan(byCode.get('C7')!.mapX);
+    expect(byCode.get('D3')!.mapZ).toBeLessThan(byCode.get('D3-5')!.mapZ);
+    expect(byCode.get('D3-5')!.mapZ).toBeLessThan(byCode.get('D5')!.mapZ);
+    expect(byCode.get('B1')!.mapX).toBeGreaterThan(15);
+    expect(stadium!.position[0]).toBeGreaterThan(byCode.get('TC')!.mapX);
+    const tqbToD9Meters =
+      Math.hypot(
+        byCode.get('D9')!.mapX - byCode.get('TQB')!.mapX,
+        byCode.get('D9')!.mapZ - byCode.get('TQB')!.mapZ,
+      ) * HUST_CAMPUS_BOUNDS.scaleMetersPerUnit;
+    expect(tqbToD9Meters).toBeCloseTo(69.0, 1);
   });
 
-  it('calculates nearest PowerLink building matching CampusDistanceCalculator', () => {
+  it('calculates nearest PowerLink building accurately under 6.0 m/unit OSM coordinates', () => {
     const fromC7 = findNearestPowerLinkBuilding('C7');
-    expect(fromC7?.building.code).toBe('D9');
-    expect(fromC7?.distanceMeters).toBe(199.7);
-    expect(fromC7?.walkMinutes).toBe(3);
+    expect(fromC7?.building.code).toBe('TQB');
+    expect(fromC7?.distanceMeters).toBe(158.3);
+    expect(fromC7?.walkMinutes).toBe(2);
 
     const fromB1 = findNearestPowerLinkBuilding('B1');
-    expect(fromB1?.building.code).toBe('TQB');
-    expect(fromB1?.distanceMeters).toBe(158.5);
-    expect(fromB1?.walkMinutes).toBe(2);
+    expect(fromB1?.building.code).toBe('TC');
+    expect(fromB1?.distanceMeters).toBe(198.3);
+    expect(fromB1?.walkMinutes).toBe(3);
 
     const fromD35Alias = findNearestPowerLinkBuilding('D3,5');
-    expect(fromD35Alias?.building.code).toBe('D9');
-    expect(fromD35Alias?.distanceMeters).toBe(95.8);
-    expect(fromD35Alias?.walkMinutes).toBe(1);
+    expect(fromD35Alias?.building.code).toBe('TQB');
+    expect(fromD35Alias?.distanceMeters).toBe(119.7);
+    expect(fromD35Alias?.walkMinutes).toBe(2);
 
     const fromActiveD9 = findNearestPowerLinkBuilding('D9');
     expect(fromActiveD9?.building.code).toBe('D9');
@@ -126,7 +206,7 @@ describe('hustCampusLayout', () => {
       validD9,
     ]);
     expect(fromC7WithNanCandidate?.building.code).toBe('D9');
-    expect(fromC7WithNanCandidate?.distanceMeters).toBe(199.7);
+    expect(fromC7WithNanCandidate?.distanceMeters).toBe(217.6);
     expect(fromC7WithNanCandidate?.walkMinutes).toBe(3);
   });
 
@@ -325,6 +405,122 @@ describe('hustCampusLayout', () => {
         expect(en.campus.buildingCueLabels[cueKey], `Missing en cue ${cueKey}`).toBeTruthy();
         expect(ja.campus.buildingCueLabels[cueKey], `Missing ja cue ${cueKey}`).toBeTruthy();
       }
+    }
+  });
+
+  it('enriches all 14 buildings with pre-rotated architectural parts, C2 sloped roof, C7 louvres, and keeps HUST_STREETS locked to 2D bounds', () => {
+    for (const street of HUST_STREETS) {
+      for (const [sx, sz] of street.points) {
+        expect(sx).toBeGreaterThanOrEqual(HUST_CAMPUS_BOUNDS.minX);
+        expect(sx).toBeLessThanOrEqual(HUST_CAMPUS_BOUNDS.maxX);
+        expect(sz).toBeGreaterThanOrEqual(HUST_CAMPUS_BOUNDS.minZ);
+        expect(sz).toBeLessThanOrEqual(HUST_CAMPUS_BOUNDS.maxZ);
+      }
+    }
+
+    const byCode = new Map(HUST_DEFAULT_BUILDINGS.map((b) => [b.code, b]));
+    expect(byCode.get('C2')?.roofStyle).toBe('sloped');
+    expect(byCode.get('C7')?.parts?.some((p) => p.kind === 'louvre')).toBe(true);
+    expect(byCode.get('TQB')?.parts?.some((p) => p.kind === 'portico')).toBe(true);
+    expect(byCode.get('D9')?.parts?.some((p) => p.kind === 'canopy')).toBe(true);
+
+    // Every building has >= 3 architectural parts, roof cornices use parapet (never accent), and vertices stay inside local envelope
+    for (const building of HUST_DEFAULT_BUILDINGS) {
+      expect(building.parts?.length ?? 0).toBeGreaterThanOrEqual(3);
+      const maxRadius = Math.hypot(building.footprintW, building.footprintD) * 0.65 + 1.5;
+      for (const part of building.parts ?? []) {
+        if (part.id.endsWith('-cornice') || part.id === 'tqb-crown') {
+          expect(part.material, `Part ${part.id} should use architectural parapet material`).toBe('parapet');
+        }
+        for (const [vx, vz] of part.polygon) {
+          expect(
+            Math.hypot(vx, vz),
+            `Part ${part.id} on ${building.code} vertex (${vx},${vz}) exceeds envelope`,
+          ).toBeLessThanOrEqual(maxRadius);
+        }
+      }
+    }
+
+    // Verify rotateLocalPoint matches Three.js Y-up rotation sign
+    const [rx, rz] = rotateLocalPoint(10, 0, Math.PI / 2);
+    expect(rx).toBeCloseTo(0, 5);
+    expect(rz).toBeCloseTo(-10, 5);
+  });
+
+  it('keeps 3-species trees, shrubs, benches, lamps, parking, and urban blocks clear of buildings, Ho Tien water, and roads', () => {
+    expect(HUST_CAMPUS_ZONES.length).toBeGreaterThanOrEqual(12);
+    expect(HUST_PARKING_ZONES.length).toBeGreaterThanOrEqual(3);
+    expect(HUST_SPORTS_COURTS.length).toBeGreaterThanOrEqual(2);
+    expect(HUST_URBAN_CONTEXT_BLOCKS.length).toBeGreaterThanOrEqual(40);
+
+    const speciesSet = new Set(HUST_CAMPUS_TREES.map((t) => t.species));
+    expect(speciesSet.has(0)).toBe(true);
+    expect(speciesSet.has(1)).toBe(true);
+    expect(speciesSet.has(2)).toBe(true);
+
+    const hoTien = HUST_LANDMARKS.find((l) => l.id === 'ho-tien')!;
+    const hoTienWorldPoly = (hoTien.polygon ?? []).map(
+      ([dx, dz]) => [hoTien.position[0] + dx, hoTien.position[1] + dz] as const,
+    );
+
+    const assertClearOfCampusObstacles = (label: string, x: number, z: number): void => {
+      // Clear of Ho Tien water body
+      expect(
+        isPointInPolygon(x, z, hoTienWorldPoly),
+        `${label} at (${x}, ${z}) overlaps Ho Tien`,
+      ).toBe(false);
+
+      // Clear of all 14 building polygons
+      for (const b of HUST_DEFAULT_BUILDINGS) {
+        const poly = (b.footprintPolygon ?? []).map(
+          ([dx, dz]) => [b.mapX + dx, b.mapZ + dz] as const,
+        );
+        expect(
+          isPointInPolygon(x, z, poly),
+          `${label} at (${x}, ${z}) overlaps building ${b.code}`,
+        ).toBe(false);
+      }
+
+      // Clear of all 5 street corridors
+      for (const street of HUST_STREETS) {
+        for (let i = 0; i < street.points.length - 1; i += 1) {
+          const a = street.points[i]!;
+          const b = street.points[i + 1]!;
+          const dist = distancePointToSegment(x, z, a[0], a[1], b[0], b[1]);
+          expect(
+            dist,
+            `${label} at (${x}, ${z}) is inside street ${street.id}`,
+          ).toBeGreaterThanOrEqual(street.width * 0.5 + 0.35);
+        }
+      }
+
+      // Clear of parking zones
+      for (const p of HUST_PARKING_ZONES) {
+        const insideParking =
+          Math.abs(x - p.x) < p.width * 0.5 && Math.abs(z - p.z) < p.depth * 0.5;
+        expect(insideParking, `${label} at (${x}, ${z}) overlaps parking ${p.id}`).toBe(false);
+      }
+    };
+
+    HUST_CAMPUS_TREES.forEach((t, idx) => {
+      assertClearOfCampusObstacles(`tree#${idx}`, t.x, t.z);
+      // Keep trees clear of the Tran Dai Nghia road banner corridor near [15.8, -12.0]
+      expect(Math.hypot(t.x - 15.8, t.z - -12.0), `tree#${idx} overlaps TDN banner`).toBeGreaterThanOrEqual(2.5);
+    });
+    HUST_CAMPUS_SHRUBS.forEach((s, idx) => assertClearOfCampusObstacles(`shrub#${idx}`, s.x, s.z));
+    HUST_CAMPUS_BENCHES.forEach((b, idx) => assertClearOfCampusObstacles(`bench#${idx}`, b.x, b.z));
+    HUST_CAMPUS_LAMPS.forEach((l, idx) => assertClearOfCampusObstacles(`lamp#${idx}`, l.x, l.z));
+
+    // All urban context blocks sit outside the 5 bounding avenues, stay subtle in height/footprint, and clear of campus obstacles
+    for (const block of HUST_URBAN_CONTEXT_BLOCKS) {
+      assertClearOfCampusObstacles(`context-${block.id}`, block.x, block.z);
+      const outsideCoreCampus =
+        block.x <= -66 || block.x >= 50 || block.z <= -64 || block.z >= 64;
+      expect(outsideCoreCampus, `Context block ${block.id} sits inside campus`).toBe(true);
+      expect(block.height).toBeGreaterThanOrEqual(1.1);
+      expect(block.height).toBeLessThanOrEqual(2.7);
+      expect(block.width).toBeLessThanOrEqual(14);
+      expect(block.depth).toBeLessThanOrEqual(13);
     }
   });
 });
