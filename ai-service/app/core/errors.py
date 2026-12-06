@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 logger = logging.getLogger("app.core.errors")
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
-PROBLEM_TYPE_PREFIX = "https://powerlink.hust.edu.vn/problems/"
+PROBLEM_TYPE_PREFIX = "https://hustpower.id.vn/problems/"
 
 _MESSAGES: dict[str, dict[str, tuple[str, str]]] = {
     "UNAUTHORIZED_STAFF": {
@@ -24,6 +24,65 @@ _MESSAGES: dict[str, dict[str, tuple[str, str]]] = {
         "vi": ("Không đủ quyền truy cập", "Bạn không có quyền thực hiện thao tác này."),
         "en": ("Forbidden", "You do not have permission to perform this operation."),
         "ja": ("アクセス拒否", "この操作を実行する権限がありません。"),
+    },
+    "FORBIDDEN_WALK_IN_DISABLED": {
+        "vi": (
+            "Không cho phép mượn trực tiếp",
+            "Quầy hiện tắt cho mượn trực tiếp đối với sinh viên chưa đăng ký tài khoản "
+            "(vui lòng đăng ký hoặc giữ pin 5 phút trước).",
+        ),
+        "en": (
+            "Walk-in checkout disabled",
+            "Walk-in checkout for unregistered students is disabled at this counter "
+            "(please register or place a 5-minute hold first).",
+        ),
+        "ja": (
+            "飛び込み貸出は無効です",
+            "未登録学生の飛び込み貸出は無効です"
+            "（事前にアカウント登録または5分間仮予約を行ってください）。",
+        ),
+    },
+    "CONFLICT_WRONG_COUNTER": {
+        "vi": (
+            "Sai quầy nhận pin",
+            "Phiếu giữ chỗ này thuộc về quầy khác; không thể giao pin từ quầy hiện tại.",
+        ),
+        "en": (
+            "Wrong lending counter",
+            "This reservation belongs to a different counter and cannot be checked out here.",
+        ),
+        "ja": (
+            "カウンター不一致",
+            "この予約は別のカウンター宛てのため、現在のカウンターでは貸出できません。",
+        ),
+    },
+    "FORBIDDEN_COUNTER_SCOPE": {
+        "vi": (
+            "Sai phạm vi quầy trực",
+            "Tài khoản nhân viên chỉ được phép thao tác trên quầy trực được phân công.",
+        ),
+        "en": (
+            "Counter scope forbidden",
+            "Staff accounts may only operate on their assigned lending counter.",
+        ),
+        "ja": (
+            "カウンター権限エラー",
+            "スタッフアカウントは割り当てられたカウンターのみ操作できます。",
+        ),
+    },
+    "SERVICE_UNAVAILABLE": {
+        "vi": (
+            "Dịch vụ tạm thời không khả dụng",
+            "Xác thực JWT của dịch vụ AI chưa sẵn sàng vì HUST_POWER_AUTH_SECRET chưa được cấu hình.",
+        ),
+        "en": (
+            "Service unavailable",
+            "AI service JWT verification is unavailable because HUST_POWER_AUTH_SECRET is not configured.",
+        ),
+        "ja": (
+            "サービス利用不可",
+            "HUST_POWER_AUTH_SECRET が未設定のため、AIサービスのJWT検証を利用できません。",
+        ),
     },
     "FORBIDDEN_GUEST_CHAT": {
         "vi": (

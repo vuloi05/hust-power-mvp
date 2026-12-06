@@ -218,6 +218,11 @@ _TOOL_LABELS: dict[str, dict[str, str]] = {
         "en": "Loading counter loan records",
         "ja": "カウンター貸出一覧を取得中",
     },
+    "list_counter_holds": {
+        "vi": "Đang tải danh sách lượt giữ pin tại quầy",
+        "en": "Loading counter pending holds",
+        "ja": "カウンター予約一覧を取得中",
+    },
     "lookup_student_lending": {
         "vi": "Đang tra cứu hồ sơ giữ pin/mượn pin sinh viên",
         "en": "Looking up student hold & loan records",
