@@ -5,7 +5,6 @@ import java.util.Arrays;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -98,8 +97,6 @@ public class SecurityConfig {
             TokenService tokenService,
             AppUserRepository appUserRepository,
             StaffUserRepository staffUserRepository,
-            PowerlinkSecurityProperties securityProperties,
-            Environment environment,
             PowerlinkRateLimitProperties rateLimitProperties,
             ProblemResponseWriter problemResponseWriter
     ) {
@@ -115,8 +112,6 @@ public class SecurityConfig {
                 tokenService,
                 appUserRepository,
                 staffUserRepository,
-                securityProperties,
-                environment,
                 problemResponseWriter
         );
 
@@ -156,8 +151,7 @@ public class SecurityConfig {
                                     "/api/v1/auth/google",
                                     "/api/v1/auth/refresh",
                                     "/api/v1/auth/logout",
-                                    "/api/v1/auth/staff-login",
-                                    "/api/v1/auth/student-session"
+                                    "/api/v1/auth/staff-login"
                             ).permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated()
                             .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup-password").authenticated()

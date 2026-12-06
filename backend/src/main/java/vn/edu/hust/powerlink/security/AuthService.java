@@ -31,7 +31,6 @@ import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 public class AuthService {
 
     private static final String ROLE_PREFIX = "ROLE_";
-    private static final String ROLE_EXTERNAL_STUDENT = "STUDENT";
     private static final String ROLE_EXTERNAL_STAFF = "STAFF";
     private static final String CODE_DUPLICATE_USER = "DUPLICATE_USER";
     private static final String MSG_INVALID_LOGIN = "Invalid username or password.";
@@ -280,14 +279,12 @@ public class AuthService {
         if (authentication == null || !authentication.isAuthenticated()) {
             throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
         }
-        if (authentication.getPrincipal() instanceof StudentPrincipal student && student.demoStudentSession()) {
-            throw new ForbiddenScopeException(
-                    "Password setup is not allowed for ephemeral student-session tokens."
-            );
-        }
         InputGuards.rejectNullBytes(FIELD_NEW_PASSWORD, newPassword);
         InputGuards.rejectOversizedPasswordBytes(FIELD_NEW_PASSWORD, newPassword);
         String username = extractSubject(authentication);
+        if (username == null || username.isBlank()) {
+            throw new UnauthorizedStaffException("Account not found for password setup.");
+        }
         AppUserEntity user = appUserRepository.findByUsernameForUpdate(username)
                 .orElseThrow(() -> new UnauthorizedStaffException("Account not found for password setup."));
         if (!user.isEnabled()) {
@@ -351,32 +348,6 @@ public class AuthService {
     }
 
     @Transactional(readOnly = true)
-    public StudentSessionResult createStudentSession(String rawStudentCode) {
-        if (googleOAuthService.isProdProfileActive() || !securityProperties.demoSeedAuthEnabled()) {
-            throw new ForbiddenScopeException(
-                    "Ephemeral student session endpoint is disabled in this environment."
-            );
-        }
-        InputGuards.rejectNullBytes(FIELD_STUDENT_CODE, rawStudentCode);
-        String studentCode = rawStudentCode.trim();
-        Optional<AppUserAccountView> existingAccount = appUserRepository.findAccountByUsername(studentCode);
-        if (existingAccount.isPresent()) {
-            AppUserAccountView account = existingAccount.get();
-            if (!account.isEnabled() || !TokenService.ROLE_STUDENT.equals(account.getRole())) {
-                throw new ForbiddenScopeException(
-                        "Student session cannot be issued for non-student or disabled account."
-                );
-            }
-        }
-        if (staffUserRepository.findAccountByUsername(studentCode).isPresent()) {
-            throw new ForbiddenScopeException("Student session cannot be issued for staff account.");
-        }
-        long tokenVersion = existingAccount.map(account -> account.getTokenVersion()).orElse(1L);
-        TokenService.IssuedToken issued = tokenService.issueStudentToken(studentCode, tokenVersion);
-        return new StudentSessionResult(issued.token(), studentCode, issued.expiresAt());
-    }
-
-    @Transactional(readOnly = true)
     public StaffLoginResult staffLogin(String rawUsername, String rawPassword) {
         InputGuards.rejectNullBytes(FIELD_USERNAME, rawUsername);
         InputGuards.rejectNullBytes(FIELD_PASSWORD, rawPassword);
@@ -429,7 +400,13 @@ public class AuthService {
 
     @Transactional(readOnly = true)
     public AuthUserView resolveAuthenticatedUser(Authentication authentication) {
+        if (authentication == null) {
+            throw new InvalidCredentialsException(MSG_AUTH_REQUIRED);
+        }
         Object principal = authentication.getPrincipal();
+        if (principal == null) {
+            throw new InvalidCredentialsException(MSG_AUTH_REQUIRED);
+        }
         String principalRole = switch (principal) {
             case AdminPrincipal _ -> TokenService.ROLE_ADMIN;
             case StaffPrincipal _ -> TokenService.ROLE_STAFF;
@@ -462,26 +439,6 @@ public class AuthService {
                         null,
                         staffAccount.getCounterId(),
                         staffAccount.getCounterCode(),
-                        AppUserEntity.PROVIDER_LOCAL,
-                        false
-                );
-            }
-            case StudentPrincipal student -> {
-                if (!student.demoStudentSession()
-                        || googleOAuthService.isProdProfileActive()
-                        || !securityProperties.demoSeedAuthEnabled()
-                        || staffUserRepository.findAccountByUsername(student.studentCode()).isPresent()) {
-                    throw new InvalidCredentialsException(MSG_AUTH_REQUIRED);
-                }
-                yield new AuthUserView(
-                        null,
-                        student.studentCode(),
-                        ROLE_EXTERNAL_STUDENT,
-                        student.studentCode(),
-                        student.studentCode(),
-                        null,
-                        null,
-                        null,
                         AppUserEntity.PROVIDER_LOCAL,
                         false
                 );
@@ -633,6 +590,9 @@ public class AuthService {
 
     private static String extractSubject(Authentication authentication) {
         Object principal = authentication.getPrincipal();
+        if (principal == null) {
+            return authentication.getName();
+        }
         return switch (principal) {
             case AdminPrincipal admin -> admin.username();
             case StaffPrincipal staff -> staff.username();
@@ -680,9 +640,6 @@ public class AuthService {
             TokenService.IssuedToken refreshToken,
             AuthUserView user
     ) {
-    }
-
-    public record StudentSessionResult(String token, String studentCode, Instant expiresAt) {
     }
 
     public record StaffLoginResult(

@@ -2,6 +2,7 @@ package vn.edu.hust.powerlink.admin;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -89,6 +90,24 @@ public class AdminController {
     ) {
         String adminUsername = extractAdminUsername(authentication);
         return ResponseEntity.ok(adminService.triageReport(id, requestBody, adminUsername));
+    }
+
+    @GetMapping("/lending-settings")
+    public ResponseEntity<LendingSettingsView> getLendingSettings() {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(adminService.getLendingSettings());
+    }
+
+    @PatchMapping("/lending-settings")
+    public ResponseEntity<LendingSettingsView> patchLendingSettings(
+            @Valid @RequestBody AdminLendingSettingsPatchRequest requestBody,
+            Authentication authentication
+    ) {
+        String adminUsername = extractAdminUsername(authentication);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(adminService.patchLendingSettings(requestBody, adminUsername));
     }
 
     private static String extractAdminUsername(Authentication authentication) {

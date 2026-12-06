@@ -18,7 +18,7 @@ class PasswordResetMailServiceTest {
     @Test
     void sandboxModeReturnsPreviewCodeInNonProdWithoutCallingSmtp() {
         PowerlinkMailProperties props = new PowerlinkMailProperties(
-                "sandbox", "", 587, "", "", "no-reply@powerlink.hust.edu.vn", true, false
+                "sandbox", "", 587, "", "", "no-reply@hustpower.id.vn", true, false
         );
         MailSender sender = mock(MailSender.class);
         MockEnvironment devEnv = new MockEnvironment();
@@ -37,7 +37,7 @@ class PasswordResetMailServiceTest {
     @Test
     void prodProfileStrictlyBlocksSandboxEvenWhenModeIsSandbox() {
         PowerlinkMailProperties props = new PowerlinkMailProperties(
-                "sandbox", "smtp.hust.edu.vn", 587, "", "", "no-reply@powerlink.hust.edu.vn", true, false
+                "sandbox", "smtp.hust.edu.vn", 587, "", "", "no-reply@hustpower.id.vn", true, false
         );
         MailSender sender = mock(MailSender.class);
         MockEnvironment prodEnv = new MockEnvironment();
@@ -57,7 +57,7 @@ class PasswordResetMailServiceTest {
     @Test
     void prodProfileAllowsSmtpAndNeverReturnsPreviewCode() {
         PowerlinkMailProperties props = new PowerlinkMailProperties(
-                "smtp", "smtp.hust.edu.vn", 587, "user", "pass", "no-reply@powerlink.hust.edu.vn", true, false
+                "smtp", "smtp.hust.edu.vn", 587, "user", "pass", "no-reply@hustpower.id.vn", true, false
         );
         MailSender sender = mock(MailSender.class);
         MockEnvironment prodEnv = new MockEnvironment();
@@ -81,7 +81,7 @@ class PasswordResetMailServiceTest {
     @Test
     void smtpFailurePropagatesMailDeliveryException() {
         PowerlinkMailProperties props = new PowerlinkMailProperties(
-                "smtp", "smtp.hust.edu.vn", 587, "", "", "no-reply@powerlink.hust.edu.vn", true, false
+                "smtp", "smtp.hust.edu.vn", 587, "", "", "no-reply@hustpower.id.vn", true, false
         );
         MailSender sender = mock(MailSender.class);
         doThrow(new MailDeliveryException("Connection refused")).when(sender).send(any());

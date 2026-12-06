@@ -59,6 +59,9 @@ public class AppUserEntity {
     @Column(name = "enabled", nullable = false)
     private boolean enabled;
 
+    @Column(name = "bootstrap_disabled", nullable = false)
+    private boolean bootstrapDisabled;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -195,6 +198,14 @@ public class AppUserEntity {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public boolean isBootstrapDisabled() {
+        return bootstrapDisabled;
+    }
+
+    public void setBootstrapDisabled(boolean bootstrapDisabled) {
+        this.bootstrapDisabled = bootstrapDisabled;
     }
 
     public Instant getCreatedAt() {

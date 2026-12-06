@@ -24,9 +24,13 @@ import org.springframework.test.web.servlet.client.RestTestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
+import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
+import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -60,6 +64,15 @@ class LendingLifecycleIT {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Autowired
+    private AppUserRepository appUserRepository;
+
+    @Autowired
+    private TokenService tokenService;
+
+    @Autowired
+    private PowerlinkSecurityProperties securityProperties;
+
     @AfterEach
     void restoreBaselineState() {
         jdbcTemplate.update("DELETE FROM power_loans WHERE student_code LIKE '2028%' OR student_code = ?",
@@ -67,6 +80,8 @@ class LendingLifecycleIT {
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '2028%' OR student_code = ?",
                 UNSEEDED_MSSV);
         jdbcTemplate.update("DELETE FROM battery_units WHERE serial_code LIKE '%-R%'");
+        jdbcTemplate.update("UPDATE lending_settings SET allow_walk_in_unregistered_checkout = FALSE WHERE id = 1");
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2028%");
 
         restoreCounter("D9-T1", 6, 10, 5, 8);
         restoreCounter("TC-T1", 5, 8, 4, 6);
@@ -130,6 +145,7 @@ class LendingLifecycleIT {
         long d9Id = findCounter(allCounters, "D9-T1").get("id").asLong();
         long tcId = findCounter(allCounters, "TC-T1").get("id").asLong();
         String staffToken = issueStaffToken();
+        String tcStaffToken = loginUser("staff_tc", securityProperties.staffBootstrapPassword());
         String studentTokenA = issueStudentToken(STUDENT_A);
         String studentTokenB = issueStudentToken(STUDENT_B);
 
@@ -191,9 +207,18 @@ class LendingLifecycleIT {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("studentCodeOrQr", qrPayload, "counterId", tcId, "holdId", hold2Id))
                 .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_COUNTER_SCOPE");
+
+        restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCodeOrQr", qrPayload, "counterId", tcId, "holdId", hold2Id))
+                .exchange()
                 .expectStatus().isEqualTo(409)
                 .expectBody()
-                .jsonPath("$.code").isEqualTo("INVALID_STATE_TRANSITION");
+                .jsonPath("$.code").isEqualTo("CONFLICT_WRONG_COUNTER");
 
         byte[] loanBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
@@ -270,7 +295,7 @@ class LendingLifecycleIT {
         byte[] swapBytes = restTestClient.post().uri("/api/v1/staff/loans/" + loanId + "/swap")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("counterId", d9Id))
+                .body(Map.of("counterId", d9Id, "returnedUnitStatus", "AVAILABLE"))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -281,11 +306,15 @@ class LendingLifecycleIT {
         String swappedSerial = jsonMapper.readTree(swapBytes).get("batterySerial").asString();
         assertThat(swappedSerial).isNotEqualTo(firstSerial);
 
-        // 6. Cross-counter return at TC-T1 preserves battery & cord DB invariants!
+        // 6. Cross-counter return at TC-T1 (authorized by tcStaffToken) preserves battery & cord DB invariants!
         restTestClient.post().uri("/api/v1/staff/loans/" + loanId + "/return")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("counterId", tcId, "conditionNote", "Returned at TC-T1"))
+                .body(Map.of(
+                        "counterId", tcId,
+                        "conditionNote", "Returned at TC-T1",
+                        "returnedUnitStatus", "AVAILABLE"
+                ))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -473,7 +502,7 @@ class LendingLifecycleIT {
         );
 
         byte[] walkInLoanBody = restTestClient.post().uri("/api/v1/staff/loans/checkout")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("studentCodeOrQr", STUDENT_A, "counterId", tcId, "needExtensionCord", false))
                 .exchange()
@@ -488,10 +517,11 @@ class LendingLifecycleIT {
                 "SELECT status FROM power_holds WHERE id = ?", String.class, staleHoldId
         )).isEqualTo("EXPIRED");
 
-        // Cross-counter swap (TC-T1 loan -> D9-T1) + /api/v1/student/loans/{id}/extend + swap OUT_OF_STOCK.
+        // Cross-counter swap (TC-T1 loan -> D9-T1 by staff_d9) + extend + swap OUT_OF_STOCK.
         long tqbT4Id = findCounter(allCounters, "TQB-T4").get("id").asLong();
+        String tqb4StaffToken = loginUser("staff_tqb4", securityProperties.staffBootstrapPassword());
         restTestClient.post().uri("/api/v1/staff/loans/" + walkInLoanId + "/swap")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tqb4StaffToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("counterId", tqbT4Id))
                 .exchange()
@@ -606,7 +636,26 @@ class LendingLifecycleIT {
         );
         assertThat(bogusLoans).isZero();
 
-        // 2. Unseeded 8-digit MSSV 20235776 walk-in checkout -> 201 + cross-counter GET /staff/loans lookup.
+        // 2. Unregistered walk-in MSSV 20235776 fails 403 when flag=false, succeeds once admin enables it.
+        restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCodeOrQr", UNSEEDED_MSSV, "counterId", d9Id, "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_WALK_IN_DISABLED");
+
+        String adminToken = loginUser("admin_hust", securityProperties.adminBootstrapPassword());
+        restTestClient.patch().uri("/api/v1/admin/lending-settings")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("allowWalkInUnregisteredCheckout", true))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.allowWalkInUnregisteredCheckout").isEqualTo(true);
+
         byte[] walkInBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -631,14 +680,23 @@ class LendingLifecycleIT {
                 .jsonPath("$[0].loanId").isEqualTo(walkInLoanId)
                 .jsonPath("$[0].counterCode").isEqualTo("D9-T1");
 
+        String tcStaffToken = loginUser("staff_tc", securityProperties.staffBootstrapPassword());
         restTestClient.post().uri("/api/v1/staff/loans/" + walkInLoanId + "/return")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("counterId", tcId, "conditionNote", "Cross-counter return"))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.status").isEqualTo("RETURNED");
+                .jsonPath("$.status").isEqualTo("RETURNED")
+                .jsonPath("$.batteryChargePercent").isEqualTo(20);
+
+        restTestClient.patch().uri("/api/v1/admin/lending-settings")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("allowWalkInUnregisteredCheckout", false))
+                .exchange()
+                .expectStatus().isOk();
 
         // 3. Canonical powerlink://hold/<pickupCode>/<studentCode> checkout (mixed case + trailing slash) -> 201.
         String studentTokenA = issueStudentToken(STUDENT_A);
@@ -709,7 +767,7 @@ class LendingLifecycleIT {
         String legacyPickup = holdLegacy.get("pickupCode").asString();
 
         byte[] legacyLoanBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of(
                         "studentCodeOrQr",
@@ -727,11 +785,394 @@ class LendingLifecycleIT {
         long legacyLoanId = jsonMapper.readTree(legacyLoanBytes).get("loanId").asLong();
 
         restTestClient.post().uri("/api/v1/staff/loans/" + legacyLoanId + "/return")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("counterId", tcId))
                 .exchange()
                 .expectStatus().isOk();
+    }
+
+    @Test
+    void enforcesStaffCounterScopingHoldsQueueAndChargingDefaultOnReturn() {
+        JsonNode allCounters = jsonMapper.readTree(
+                restTestClient.get().uri("/api/v1/counters")
+                        .exchange()
+                        .expectStatus().isOk()
+                        .expectBody()
+                        .returnResult()
+                        .getResponseBody()
+        );
+        long d9Id = findCounter(allCounters, "D9-T1").get("id").asLong();
+        long tcId = findCounter(allCounters, "TC-T1").get("id").asLong();
+        String d9StaffToken = issueStaffToken();
+        String tcStaffToken = loginUser("staff_tc", securityProperties.staffBootstrapPassword());
+        String studentToken = issueStudentToken(STUDENT_A);
+
+        restTestClient.get().uri("/api/v1/staff/lending-settings")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.allowWalkInUnregisteredCheckout").isEqualTo(false)
+                .jsonPath("$.maxRestockDelta").isEqualTo(50);
+
+        restTestClient.get().uri("/api/v1/staff/loans?counterId=" + tcId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_COUNTER_SCOPE");
+
+        restTestClient.get().uri("/api/v1/staff/holds?counterId=" + tcId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_COUNTER_SCOPE");
+
+        restTestClient.get().uri("/api/v1/staff/counters/" + tcId + "/units")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_COUNTER_SCOPE");
+
+        // Student creates D9-T1 hold -> D9 staff sees it via /staff/holds, TC staff does not.
+        byte[] holdBytes = restTestClient.post().uri("/api/v1/holds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", d9Id, "studentCode", STUDENT_A, "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        long holdId = jsonMapper.readTree(holdBytes).get("holdId").asLong();
+
+        restTestClient.get().uri("/api/v1/staff/holds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(1)
+                .jsonPath("$[0].holdId").isEqualTo(holdId);
+
+        restTestClient.get().uri("/api/v1/staff/holds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(0);
+
+        byte[] checkedOutBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCodeOrQr", STUDENT_A, "counterId", d9Id, "holdId", holdId))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        JsonNode checkedOut = jsonMapper.readTree(checkedOutBytes);
+        long loanId = checkedOut.get("loanId").asLong();
+        String loanSerial = checkedOut.get("batterySerial").asString();
+
+        // Reject LOANED or MAINTENANCE on return.
+        restTestClient.post().uri("/api/v1/staff/loans/" + loanId + "/return")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", d9Id, "returnedUnitStatus", "LOANED"))
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        // Default return marks unit CHARGING (20%) and does NOT increment available_batteries (stays 5).
+        restTestClient.post().uri("/api/v1/staff/loans/" + loanId + "/return")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", d9Id))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("RETURNED")
+                .jsonPath("$.batteryChargePercent").isEqualTo(20);
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT available_batteries FROM lending_counters WHERE id = ?", Integer.class, d9Id
+        )).isEqualTo(5);
+
+        byte[] unitsBytes = restTestClient.get().uri("/api/v1/staff/counters/" + d9Id + "/units")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        JsonNode returnedUnit = findUnitBySerial(jsonMapper.readTree(unitsBytes), loanSerial);
+        assertThat(returnedUnit.get("status").asString()).isEqualTo("CHARGING");
+        long returnedUnitId = returnedUnit.get("id").asLong();
+        assertThat(returnedUnitId).isPositive();
+
+        // Staff marks unit AVAILABLE -> chargePercent=100, available_batteries increments back to 6.
+        restTestClient.patch().uri("/api/v1/staff/counters/" + d9Id + "/units/" + returnedUnitId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("status", "AVAILABLE"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE")
+                .jsonPath("$.chargePercent").isEqualTo(100);
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT available_batteries FROM lending_counters WHERE id = ?", Integer.class, d9Id
+        )).isEqualTo(6);
+
+        restTestClient.post().uri("/api/v1/staff/counters/" + d9Id + "/restock")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("addedBatteries", 51, "addedExtensionCords", 0))
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+    }
+
+    @Test
+    void supportsNarrowCrossCounterLoanLookupWhileKeepingListingCounterScoped() {
+        JsonNode allCounters = jsonMapper.readTree(
+                restTestClient.get().uri("/api/v1/counters")
+                        .exchange()
+                        .expectStatus().isOk()
+                        .expectBody()
+                        .returnResult()
+                        .getResponseBody()
+        );
+        long d9Id = findCounter(allCounters, "D9-T1").get("id").asLong();
+        long tcId = findCounter(allCounters, "TC-T1").get("id").asLong();
+        String d9StaffToken = issueStaffToken();
+        String tcStaffToken = loginUser("staff_tc", securityProperties.staffBootstrapPassword());
+        String studentTokenA = issueStudentToken(STUDENT_A);
+
+        byte[] holdBytes = restTestClient.post().uri("/api/v1/holds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("counterId", d9Id, "studentCode", STUDENT_A, "needExtensionCord", false))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        JsonNode holdJson = jsonMapper.readTree(holdBytes);
+        String qrPayload = holdJson.get("qrPayload").asString();
+        String pickupCode = holdJson.get("pickupCode").asString();
+
+        byte[] loanBytes = restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCodeOrQr", qrPayload, "counterId", d9Id))
+                .exchange()
+                .expectStatus().isCreated()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        long loanId = jsonMapper.readTree(loanBytes).get("loanId").asLong();
+
+        // Standard listing remains strictly counter-scoped for ROLE_STAFF.
+        restTestClient.get()
+                .uri("/api/v1/staff/loans?studentCode=" + STUDENT_A + "&status=ACTIVE,OVERDUE")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(0);
+
+        // Narrow lookup finds D9-T1 loan for TC-T1 staff via studentCode OR loanQr without extra fields.
+        byte[] lookupByStudent = restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?studentCode=" + STUDENT_A)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(1)
+                .jsonPath("$[0].loanId").isEqualTo(loanId)
+                .jsonPath("$[0].studentCode").isEqualTo(STUDENT_A)
+                .jsonPath("$[0].counterCode").isEqualTo("D9-T1")
+                .returnResult()
+                .getResponseBody();
+        JsonNode lookupItem = jsonMapper.readTree(lookupByStudent).get(0);
+        assertThat(lookupItem.has("conditionNote")).isFalse();
+        assertThat(lookupItem.has("extensionCount")).isFalse();
+        assertThat(lookupItem.has("batteryChargePercent")).isFalse();
+
+        restTestClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/api/v1/staff/loans/lookup")
+                        .queryParam("loanQr", qrPayload).build())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(1)
+                .jsonPath("$[0].loanId").isEqualTo(loanId);
+
+        // Bare pickup code, legacy hold URIs, numeric loanId, serials, and wildcards MUST be rejected (400).
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?loanQr=" + pickupCode)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?loanQr=powerlink:hold:1:" + pickupCode)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?loanQr=powerlink:hold:" + pickupCode)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?loanQr=" + loanId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?loanQr=PL-D9-T1-01")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/api/v1/staff/loans/lookup")
+                        .queryParam("loanQr", "powerlink://hold/" + pickupCode + "/2021%").build())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        // Student-bound hold QR with wrong studentCode must NOT match the active loan.
+        restTestClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/api/v1/staff/loans/lookup")
+                        .queryParam("loanQr", "powerlink://hold/" + pickupCode + "/20229999").build())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(0);
+
+        // Missing params, both params, or malformed QR -> 400 VALIDATION_ERROR.
+        restTestClient.get().uri("/api/v1/staff/loans/lookup")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/api/v1/staff/loans/lookup")
+                        .queryParam("studentCode", STUDENT_A)
+                        .queryParam("loanQr", qrPayload)
+                        .build())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get().uri("/api/v1/staff/loans/lookup?loanQr=INVALID_QR")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        // Unregistered walk-in refusal -> 403 FORBIDDEN_WALK_IN_DISABLED.
+        restTestClient.post().uri("/api/v1/staff/loans/checkout")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCodeOrQr", UNSEEDED_MSSV, "counterId", tcId))
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_WALK_IN_DISABLED");
+
+        // Lookup resists wildcard/partial MSSV enumeration; out-of-scope return gets 403 FORBIDDEN_COUNTER_SCOPE.
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?studentCode=2028%25")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?studentCode=202800")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(0);
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?studentCode=202800__")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(0);
+
+        restTestClient.post().uri("/api/v1/staff/loans/" + loanId + "/return")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + d9StaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "counterId", tcId,
+                        "conditionNote", "D9 staff attempting return at TC counter",
+                        "returnedUnitStatus", "AVAILABLE"
+                ))
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("FORBIDDEN_COUNTER_SCOPE");
+
+        // Cross-counter return at TC-T1 closes the loan and excludes it from future lookup results.
+        restTestClient.post().uri("/api/v1/staff/loans/" + loanId + "/return")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "counterId", tcId,
+                        "conditionNote", "Returned cross-counter at TC-T1",
+                        "returnedUnitStatus", "AVAILABLE"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("RETURNED");
+
+        restTestClient.get()
+                .uri("/api/v1/staff/loans/lookup?studentCode=" + STUDENT_A)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tcStaffToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.length()").isEqualTo(0);
     }
 
     private String postOutOfStockHoldAndReadDetail(long counterId, String lang) {
@@ -759,6 +1200,15 @@ class LendingLifecycleIT {
             }
         }
         throw new AssertionError("Missing counter " + code);
+    }
+
+    private JsonNode findUnitBySerial(JsonNode array, String serialCode) {
+        for (JsonNode item : array) {
+            if (serialCode.equals(item.get("serialCode").asString())) {
+                return item;
+            }
+        }
+        throw new AssertionError("Missing battery unit " + serialCode);
     }
 
     private void restoreCounter(String code, int availBat, int totalBat, int availCord, int totalCord) {
@@ -815,15 +1265,19 @@ class LendingLifecycleIT {
         return jsonMapper.readTree(res).get("token").asString();
     }
 
-    private String issueStudentToken(String studentCode) {
-        byte[] res = restTestClient.post().uri("/api/v1/auth/student-session")
+    private String loginUser(String username, String password) {
+        byte[] res = restTestClient.post().uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", studentCode))
+                .body(Map.of("username", username, "password", password))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
                 .returnResult()
                 .getResponseBody();
         return jsonMapper.readTree(res).get("token").asString();
+    }
+
+    private String issueStudentToken(String studentCode) {
+        return TestStudentAuthHelper.ensureStudentAndIssueToken(appUserRepository, tokenService, studentCode);
     }
 }

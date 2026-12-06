@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -18,12 +19,18 @@ import org.springframework.transaction.annotation.Transactional;
 import vn.edu.hust.powerlink.common.exception.BadRequestException;
 import vn.edu.hust.powerlink.common.exception.ConflictException;
 import vn.edu.hust.powerlink.common.exception.FieldViolation;
+import vn.edu.hust.powerlink.common.exception.ForbiddenCounterScopeException;
 import vn.edu.hust.powerlink.common.exception.ForbiddenScopeException;
+import vn.edu.hust.powerlink.common.exception.ForbiddenWalkInException;
 import vn.edu.hust.powerlink.common.exception.ResourceNotFoundException;
 import vn.edu.hust.powerlink.common.exception.SuggestedAlternative;
+import vn.edu.hust.powerlink.common.exception.UnauthorizedStaffException;
 import vn.edu.hust.powerlink.common.util.PgErrorUtils;
 import vn.edu.hust.powerlink.common.validation.InputGuards;
 import vn.edu.hust.powerlink.common.validation.StudentCodeValidator;
+import vn.edu.hust.powerlink.config.PowerlinkLendingProperties;
+import vn.edu.hust.powerlink.security.AdminPrincipal;
+import vn.edu.hust.powerlink.security.StaffPrincipal;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
 
 @Service
@@ -33,14 +40,24 @@ public class LendingService {
     private static final Duration LOAN_TTL = Duration.ofMinutes(120);
     private static final int MAX_EXTENSIONS = 2;
     private static final int FULL_CHARGE_PERCENT = 100;
+    private static final int DEFAULT_CHARGING_RETURN_PERCENT = 20;
 
     private static final String CODE_OUT_OF_STOCK = "OUT_OF_STOCK";
     private static final String CODE_ACTIVE_LIMIT_REACHED = "ACTIVE_LIMIT_REACHED";
     private static final String CODE_HOLD_EXPIRED = "HOLD_EXPIRED";
     private static final String CODE_INVALID_STATE_TRANSITION = "INVALID_STATE_TRANSITION";
+    private static final String CODE_CONFLICT_WRONG_COUNTER = "CONFLICT_WRONG_COUNTER";
     private static final String FIELD_STUDENT_CODE = "studentCode";
+    private static final String FIELD_LOAN_QR = "loanQr";
     private static final String FIELD_STUDENT_CODE_OR_QR = "studentCodeOrQr";
+    private static final int MAX_LOAN_QR_LENGTH = 160;
     private static final String FIELD_CONDITION_NOTE = "conditionNote";
+    private static final String FIELD_STATUS = "status";
+    private static final String FIELD_CHARGE_PERCENT = "chargePercent";
+    private static final String FIELD_RETURNED_UNIT_STATUS = "returnedUnitStatus";
+    private static final String FIELD_RETURNED_CHARGE_PERCENT = "returnedChargePercent";
+    private static final String FIELD_ADDED_BATTERIES = "addedBatteries";
+    private static final String FIELD_ADDED_EXTENSION_CORDS = "addedExtensionCords";
 
     private static final String MSG_COUNTER_NOT_FOUND = "Counter not found: ";
     private static final String MSG_HOLD_NOT_FOUND = "Hold not found: ";
@@ -58,11 +75,16 @@ public class LendingService {
             "^PL-\\d+$",
             Pattern.CASE_INSENSITIVE
     );
+    private static final Pattern LOOKUP_HOLD_URI_PATTERN = Pattern.compile(
+            "^powerlink://hold/(PL-\\d{3,})/([A-Za-z0-9_-]{4,32})/?$",
+            Pattern.CASE_INSENSITIVE
+    );
 
     private final LendingRepository lendingRepository;
     private final CounterService counterService;
     private final StudentIdentityResolver studentIdentityResolver;
     private final Clock clock;
+    private final PowerlinkLendingProperties lendingProperties;
 
     public LendingService(
             LendingRepository lendingRepository,
@@ -70,10 +92,28 @@ public class LendingService {
             StudentIdentityResolver studentIdentityResolver,
             Clock clock
     ) {
+        this(
+                lendingRepository,
+                counterService,
+                studentIdentityResolver,
+                clock,
+                new PowerlinkLendingProperties()
+        );
+    }
+
+    @Autowired
+    public LendingService(
+            LendingRepository lendingRepository,
+            CounterService counterService,
+            StudentIdentityResolver studentIdentityResolver,
+            Clock clock,
+            PowerlinkLendingProperties lendingProperties
+    ) {
         this.lendingRepository = lendingRepository;
         this.counterService = counterService;
         this.studentIdentityResolver = studentIdentityResolver;
         this.clock = clock;
+        this.lendingProperties = lendingProperties != null ? lendingProperties : new PowerlinkLendingProperties();
     }
 
     @Transactional
@@ -262,16 +302,98 @@ public class LendingService {
     }
 
     @Transactional(readOnly = true)
-    public List<LoanResponse> listStaffLoans(Long counterId, List<LoanStatus> statuses, String studentCode) {
+    public List<LoanResponse> listStaffLoans(
+            Long counterId,
+            List<LoanStatus> statuses,
+            String studentCode,
+            Authentication authentication
+    ) {
         InputGuards.rejectNullBytes(FIELD_STUDENT_CODE, studentCode);
-        return lendingRepository.findStaffLoans(counterId, statuses, studentCode);
+        Long scopedCounterId = resolveScopedCounterId(authentication, counterId, false);
+        return lendingRepository.findStaffLoans(scopedCounterId, statuses, studentCode);
+    }
+
+    @Transactional(readOnly = true)
+    public List<StaffLoanLookupView> lookupCrossCounterLoans(
+            String studentCode,
+            String loanQr,
+            Authentication authentication
+    ) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            throw new UnauthorizedStaffException("Staff or admin authentication required.");
+        }
+        Object principal = authentication.getPrincipal();
+        if (!(principal instanceof AdminPrincipal) && !(principal instanceof StaffPrincipal)) {
+            throw new ForbiddenScopeException("Staff or admin privileges required.");
+        }
+        InputGuards.rejectNullBytes(FIELD_STUDENT_CODE, studentCode);
+        InputGuards.rejectNullBytes(FIELD_LOAN_QR, loanQr);
+        String normalizedStudent = InputGuards.trimToNull(studentCode);
+        String normalizedQr = InputGuards.trimToNull(loanQr);
+        if (normalizedStudent == null && normalizedQr == null) {
+            throw new BadRequestException(
+                    "Either studentCode or loanQr must be provided.",
+                    List.of(new FieldViolation(FIELD_STUDENT_CODE, "must provide either studentCode or loanQr"))
+            );
+        }
+        if (normalizedStudent != null && normalizedQr != null) {
+            throw new BadRequestException(
+                    "Provide only one of studentCode or loanQr.",
+                    List.of(new FieldViolation(FIELD_LOAN_QR, "must not be combined with studentCode"))
+            );
+        }
+        if (normalizedStudent != null) {
+            if (!StudentCodeValidator.isValidFormat(normalizedStudent)) {
+                throw new BadRequestException(
+                        "Invalid studentCode.",
+                        List.of(new FieldViolation(FIELD_STUDENT_CODE, "must match HUST student code format"))
+                );
+            }
+            return lendingRepository.lookupCrossCounterActiveLoansByStudentCode(normalizedStudent);
+        }
+        if (normalizedQr == null || normalizedQr.length() > MAX_LOAN_QR_LENGTH) {
+            throw invalidLoanQrException();
+        }
+        Matcher holdUriMatcher = LOOKUP_HOLD_URI_PATTERN.matcher(normalizedQr);
+        if (holdUriMatcher.matches()) {
+            String pickupCode = holdUriMatcher.group(1).toUpperCase(Locale.ROOT);
+            String embeddedStudent = holdUriMatcher.group(2);
+            if (!StudentCodeValidator.isValidFormat(embeddedStudent)) {
+                throw invalidLoanQrException();
+            }
+            String canonicalQr = HOLD_QR_PREFIX + pickupCode + "/" + embeddedStudent;
+            return lendingRepository.lookupCrossCounterActiveLoansByHoldQr(
+                    canonicalQr, pickupCode, embeddedStudent
+            );
+        }
+        throw invalidLoanQrException();
+    }
+
+    @Transactional(readOnly = true)
+    public List<StaffHoldView> listStaffHolds(
+            Long counterId,
+            String studentCode,
+            HoldStatus status,
+            Authentication authentication
+    ) {
+        InputGuards.rejectNullBytes(FIELD_STUDENT_CODE, studentCode);
+        Long scopedCounterId = resolveScopedCounterId(authentication, counterId, false);
+        return lendingRepository.findStaffHolds(scopedCounterId, studentCode, status, Instant.now(clock));
+    }
+
+    @Transactional(readOnly = true)
+    public StaffLendingSettingsResponse getStaffLendingSettings() {
+        return new StaffLendingSettingsResponse(
+                lendingRepository.isWalkInUnregisteredCheckoutAllowed(),
+                lendingProperties.maxRestockDelta()
+        );
     }
 
     @Transactional
-    public LoanResponse staffCheckout(StaffCheckoutRequest requestBody) {
+    public LoanResponse staffCheckout(StaffCheckoutRequest requestBody, Authentication authentication) {
         InputGuards.rejectNullBytes(FIELD_STUDENT_CODE_OR_QR, requestBody.studentCodeOrQr());
+        long counterId = resolveScopedCounterId(authentication, requestBody.counterId(), true);
         Instant now = Instant.now(clock);
-        long counterId = requestBody.counterId();
         NormalizedCheckoutLookup lookup = normalizeCheckoutLookup(requestBody.studentCodeOrQr());
         if (lookup.kind() == LookupKind.INVALID) {
             throw invalidCheckoutLookupException();
@@ -284,6 +406,14 @@ public class LendingService {
 
         acquireAdvisoryLockForCheckout(effectiveHoldId, lookup);
         CheckoutTarget target = resolveCheckoutTarget(effectiveHoldId, lookup, counterId, now);
+
+        if (target.hold() == null
+                && !lendingRepository.isWalkInUnregisteredCheckoutAllowed()
+                && !lendingRepository.isRegisteredActiveStudent(target.studentCode())) {
+            throw new ForbiddenWalkInException(
+                    "Walk-in checkout for unregistered students is disabled."
+            );
+        }
 
         // Lock lending_counters after power_holds (global lock DAG: holds -> loans -> counters -> units).
         lendingRepository.lockCounterForUpdate(counterId)
@@ -323,10 +453,16 @@ public class LendingService {
     }
 
     @Transactional
-    public LoanResponse staffReturn(long loanId, StaffReturnRequest requestBody) {
+    public LoanResponse staffReturn(long loanId, StaffReturnRequest requestBody, Authentication authentication) {
         InputGuards.rejectNullBytes(FIELD_CONDITION_NOTE, requestBody.conditionNote());
+        long returnCounterId = resolveScopedCounterId(authentication, requestBody.counterId(), true);
+        ResolvedReturnedUnit returnedUnit = resolveReturnedUnitState(
+                requestBody.returnedUnitStatus(),
+                requestBody.returnedChargePercent(),
+                FIELD_RETURNED_UNIT_STATUS,
+                FIELD_RETURNED_CHARGE_PERCENT
+        );
         Instant now = Instant.now(clock);
-        long returnCounterId = requestBody.counterId();
 
         LendingRepository.LoanLockRow loan = lendingRepository.lockLoanByIdForUpdate(loanId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_LOAN_NOT_FOUND + loanId));
@@ -352,14 +488,21 @@ public class LendingService {
         lendingRepository.updateBatteryUnitState(
                 unit.id(),
                 returnCounterId,
-                FULL_CHARGE_PERCENT,
-                BatteryUnitStatus.AVAILABLE
+                returnedUnit.chargePercent(),
+                returnedUnit.status()
         );
 
+        boolean becomesAvailable = returnedUnit.status() == BatteryUnitStatus.AVAILABLE;
         if (unit.counterId() == returnCounterId) {
-            lendingRepository.restoreCounterStock(returnCounterId, 1, 0);
+            if (becomesAvailable) {
+                lendingRepository.restoreCounterStock(returnCounterId, 1, 0);
+            }
         } else {
-            lendingRepository.transferBatteryAcrossCountersOnReturn(unit.counterId(), returnCounterId);
+            lendingRepository.transferBatteryAcrossCountersOnReturn(
+                    unit.counterId(),
+                    returnCounterId,
+                    becomesAvailable
+            );
         }
 
         if (loan.hasExtensionCord()) {
@@ -378,8 +521,14 @@ public class LendingService {
     }
 
     @Transactional
-    public LoanResponse staffSwap(long loanId, StaffSwapRequest requestBody) {
-        long swapCounterId = requestBody.counterId();
+    public LoanResponse staffSwap(long loanId, StaffSwapRequest requestBody, Authentication authentication) {
+        long swapCounterId = resolveScopedCounterId(authentication, requestBody.counterId(), true);
+        ResolvedReturnedUnit returnedUnit = resolveReturnedUnitState(
+                requestBody.returnedUnitStatus(),
+                requestBody.returnedChargePercent(),
+                FIELD_RETURNED_UNIT_STATUS,
+                FIELD_RETURNED_CHARGE_PERCENT
+        );
 
         LendingRepository.LoanLockRow loan = lendingRepository.lockLoanByIdForUpdate(loanId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_LOAN_NOT_FOUND + loanId));
@@ -434,11 +583,14 @@ public class LendingService {
         lendingRepository.updateBatteryUnitState(
                 oldUnit.id(),
                 swapCounterId,
-                FULL_CHARGE_PERCENT,
-                BatteryUnitStatus.AVAILABLE
+                returnedUnit.chargePercent(),
+                returnedUnit.status()
         );
         if (oldUnit.counterId() != swapCounterId) {
             lendingRepository.transferUnitAcrossCountersOnSwap(oldUnit.counterId(), swapCounterId);
+        }
+        if (returnedUnit.status() != BatteryUnitStatus.AVAILABLE) {
+            lendingRepository.adjustAvailableBatteries(swapCounterId, -1);
         }
 
         lendingRepository.updateLoanSwappedBattery(loanId, replacement.id());
@@ -449,18 +601,189 @@ public class LendingService {
     }
 
     @Transactional
-    public CounterSummaryResponse staffRestock(long counterId, StaffRestockRequest requestBody) {
+    public CounterSummaryResponse staffRestock(
+            long counterId,
+            StaffRestockRequest requestBody,
+            Authentication authentication
+    ) {
+        long scopedCounterId = resolveScopedCounterId(authentication, counterId, true);
         int addedBatteries = requestBody.addedBatteries() == null ? 0 : requestBody.addedBatteries();
         int addedCords = requestBody.addedExtensionCords() == null ? 0 : requestBody.addedExtensionCords();
+        int maxDelta = lendingProperties.maxRestockDelta();
+        if (addedBatteries > maxDelta) {
+            throw new BadRequestException(
+                    "addedBatteries exceeds maximum allowed restock delta (" + maxDelta + ").",
+                    List.of(new FieldViolation(FIELD_ADDED_BATTERIES, "must be <= " + maxDelta))
+            );
+        }
+        if (addedCords > maxDelta) {
+            throw new BadRequestException(
+                    "addedExtensionCords exceeds maximum allowed restock delta (" + maxDelta + ").",
+                    List.of(new FieldViolation(FIELD_ADDED_EXTENSION_CORDS, "must be <= " + maxDelta))
+            );
+        }
 
-        LendingRepository.CounterLockState counter = lendingRepository.lockCounterForUpdate(counterId)
-                .orElseThrow(() -> new ResourceNotFoundException(MSG_COUNTER_NOT_FOUND + counterId));
+        LendingRepository.CounterLockState counter = lendingRepository.lockCounterForUpdate(scopedCounterId)
+                .orElseThrow(() -> new ResourceNotFoundException(MSG_COUNTER_NOT_FOUND + scopedCounterId));
 
-        lendingRepository.restockCounter(counterId, addedBatteries, addedCords);
-        lendingRepository.insertRestockedBatteries(counterId, counter.code(), addedBatteries);
+        lendingRepository.restockCounter(scopedCounterId, addedBatteries, addedCords);
+        lendingRepository.insertRestockedBatteries(scopedCounterId, counter.code(), addedBatteries);
         counterService.evictCountersAfterCommit();
 
-        return counterService.getCounterSummaryUncached(counterId);
+        return counterService.getCounterSummaryUncached(scopedCounterId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<BatteryUnitView> listCounterBatteryUnits(long counterId, Authentication authentication) {
+        long scopedCounterId = resolveScopedCounterId(authentication, counterId, true);
+        lendingRepository.findCounterById(scopedCounterId)
+                .orElseThrow(() -> new ResourceNotFoundException(MSG_COUNTER_NOT_FOUND + scopedCounterId));
+        return lendingRepository.findBatteryUnitsByCounter(scopedCounterId);
+    }
+
+    @Transactional
+    public BatteryUnitView updateCounterBatteryUnit(
+            long counterId,
+            long unitId,
+            StaffBatteryUnitPatchRequest requestBody,
+            Authentication authentication
+    ) {
+        long scopedCounterId = resolveScopedCounterId(authentication, counterId, true);
+        BatteryUnitStatus targetStatus = requestBody.status();
+        if (targetStatus == BatteryUnitStatus.LOANED) {
+            throw new BadRequestException(
+                    "Cannot manually transition a battery unit to LOANED.",
+                    List.of(new FieldViolation(FIELD_STATUS, "must be AVAILABLE, CHARGING, DAMAGED, or MAINTENANCE"))
+            );
+        }
+
+        // Strict lock DAG: lock lending_counters BEFORE battery_units.
+        lendingRepository.lockCounterForUpdate(scopedCounterId)
+                .orElseThrow(() -> new ResourceNotFoundException(MSG_COUNTER_NOT_FOUND + scopedCounterId));
+        LendingRepository.BatteryUnitRow unit = lendingRepository
+                .lockBatteryUnitByIdAndCounterForUpdate(unitId, scopedCounterId)
+                .orElseThrow(() -> new ResourceNotFoundException("Battery unit not found: " + unitId));
+        if (unit.status() == BatteryUnitStatus.LOANED) {
+            throw new ConflictException(
+                    CODE_INVALID_STATE_TRANSITION,
+                    "Cannot manually update a currently loaned battery unit."
+            );
+        }
+
+        int nextCharge = resolvePatchedChargePercent(targetStatus, requestBody.chargePercent(), unit);
+        lendingRepository.updateBatteryUnitState(unit.id(), scopedCounterId, nextCharge, targetStatus);
+        if (unit.status() != BatteryUnitStatus.AVAILABLE && targetStatus == BatteryUnitStatus.AVAILABLE) {
+            lendingRepository.adjustAvailableBatteries(scopedCounterId, 1);
+        } else if (unit.status() == BatteryUnitStatus.AVAILABLE && targetStatus != BatteryUnitStatus.AVAILABLE) {
+            lendingRepository.adjustAvailableBatteries(scopedCounterId, -1);
+        }
+        counterService.evictCountersAfterCommit();
+        return new BatteryUnitView(unit.id(), scopedCounterId, unit.serialCode(), nextCharge, targetStatus);
+    }
+
+    private Long resolveScopedCounterId(
+            Authentication authentication,
+            Long requestedCounterId,
+            boolean requireCounterId
+    ) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            throw new UnauthorizedStaffException("Staff or admin authentication required.");
+        }
+        Object principal = authentication.getPrincipal();
+        if (principal instanceof AdminPrincipal) {
+            if (requireCounterId && requestedCounterId == null) {
+                throw new BadRequestException(
+                        "counterId is required.",
+                        List.of(new FieldViolation("counterId", "must not be null"))
+                );
+            }
+            return requestedCounterId;
+        }
+        if (principal instanceof StaffPrincipal staff) {
+            if (staff.counterCode() == null || staff.counterCode().isBlank()) {
+                throw new ForbiddenCounterScopeException("Staff account is not assigned to a lending counter.");
+            }
+            long assignedCounterId = lendingRepository.findCounterIdByCode(staff.counterCode())
+                    .orElseThrow(() -> new ForbiddenCounterScopeException(
+                            "Assigned lending counter not found for staff account."
+                    ));
+            if (requestedCounterId != null && !Objects.equals(requestedCounterId, assignedCounterId)) {
+                throw new ForbiddenCounterScopeException(
+                        "Staff account is restricted to its assigned lending counter."
+                );
+            }
+            return assignedCounterId;
+        }
+        throw new ForbiddenScopeException("Staff or admin privileges required.");
+    }
+
+    private static ResolvedReturnedUnit resolveReturnedUnitState(
+            BatteryUnitStatus requestedStatus,
+            Integer requestedChargePercent,
+            String statusField,
+            String chargeField
+    ) {
+        BatteryUnitStatus effectiveStatus = requestedStatus == null
+                ? BatteryUnitStatus.CHARGING
+                : requestedStatus;
+        if (effectiveStatus == BatteryUnitStatus.LOANED || effectiveStatus == BatteryUnitStatus.MAINTENANCE) {
+            throw new BadRequestException(
+                    "Invalid returnedUnitStatus.",
+                    List.of(new FieldViolation(statusField, "must be CHARGING, AVAILABLE, or DAMAGED"))
+            );
+        }
+        int effectiveCharge;
+        if (requestedChargePercent == null) {
+            effectiveCharge = switch (effectiveStatus) {
+                case CHARGING -> DEFAULT_CHARGING_RETURN_PERCENT;
+                case DAMAGED -> 0;
+                case AVAILABLE -> FULL_CHARGE_PERCENT;
+                default -> 0;
+            };
+        } else {
+            if (requestedChargePercent < 0 || requestedChargePercent > FULL_CHARGE_PERCENT) {
+                throw new BadRequestException(
+                        "Invalid returnedChargePercent.",
+                        List.of(new FieldViolation(chargeField, "must be between 0 and 100"))
+                );
+            }
+            if (effectiveStatus == BatteryUnitStatus.AVAILABLE && requestedChargePercent != FULL_CHARGE_PERCENT) {
+                throw new BadRequestException(
+                        "AVAILABLE returned unit must have 100% charge.",
+                        List.of(new FieldViolation(chargeField, "must be 100 when status is AVAILABLE"))
+                );
+            }
+            effectiveCharge = requestedChargePercent;
+        }
+        return new ResolvedReturnedUnit(effectiveStatus, effectiveCharge);
+    }
+
+    private static int resolvePatchedChargePercent(
+            BatteryUnitStatus targetStatus,
+            Integer requestedChargePercent,
+            LendingRepository.BatteryUnitRow currentUnit
+    ) {
+        if (requestedChargePercent == null) {
+            return targetStatus == BatteryUnitStatus.AVAILABLE
+                    ? FULL_CHARGE_PERCENT
+                    : currentUnit.chargePercent();
+        }
+        if (requestedChargePercent < 0 || requestedChargePercent > FULL_CHARGE_PERCENT) {
+            throw new BadRequestException(
+                    "Invalid chargePercent.",
+                    List.of(new FieldViolation(FIELD_CHARGE_PERCENT, "must be between 0 and 100"))
+            );
+        }
+        if (targetStatus == BatteryUnitStatus.AVAILABLE && requestedChargePercent != FULL_CHARGE_PERCENT) {
+            throw new BadRequestException(
+                    "AVAILABLE battery unit must have 100% charge.",
+                    List.of(new FieldViolation(FIELD_CHARGE_PERCENT, "must be 100 when status is AVAILABLE"))
+            );
+        }
+        return requestedChargePercent;
+    }
+
+    private record ResolvedReturnedUnit(BatteryUnitStatus status, int chargePercent) {
     }
 
     static NormalizedCheckoutLookup normalizeCheckoutLookup(String rawLookup) {
@@ -587,7 +910,7 @@ public class LendingService {
                 throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
             }
             if (hold.counterId() != counterId) {
-                throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+                throw new ConflictException(CODE_CONFLICT_WRONG_COUNTER, "Hold belongs to another counter.");
             }
             if (!hold.expiresAt().isAfter(now)) {
                 throw new ConflictException(CODE_HOLD_EXPIRED, null);
@@ -636,7 +959,7 @@ public class LendingService {
             Instant now
     ) {
         if (hold.counterId() != counterId) {
-            throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+            throw new ConflictException(CODE_CONFLICT_WRONG_COUNTER, "Hold belongs to another counter.");
         }
         if (hold.status() == HoldStatus.EXPIRED
                 || (hold.status() == HoldStatus.HELD && !hold.expiresAt().isAfter(now))) {
@@ -666,6 +989,16 @@ public class LendingService {
                 List.of(new FieldViolation(
                         FIELD_STUDENT_CODE_OR_QR,
                         "must be valid student code or active hold QR"
+                ))
+        );
+    }
+
+    private static BadRequestException invalidLoanQrException() {
+        return new BadRequestException(
+                "Invalid loanQr: provide exact studentCode or full student-bound hold QR payload.",
+                List.of(new FieldViolation(
+                        FIELD_LOAN_QR,
+                        "must be a valid student-bound hold QR (powerlink://hold/PL-xxxx/studentCode)"
                 ))
         );
     }

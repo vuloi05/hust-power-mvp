@@ -358,13 +358,14 @@ public class AdminRepository {
     }
 
     public Optional<LockedReportRow> lockReportForUpdate(long reportId) {
-        String sql = "SELECT id, desk_id, status FROM desk_reports WHERE id = :id FOR UPDATE";
+        String sql = "SELECT id, desk_id, status, reported_status FROM desk_reports WHERE id = :id FOR UPDATE";
         return jdbcClient.sql(sql)
                 .param(PARAM_ID, reportId)
                 .query((rs, _) -> new LockedReportRow(
                         rs.getLong(PARAM_ID),
                         rs.getLong("desk_id"),
-                        ReportTriageStatus.valueOf(rs.getString(PARAM_STATUS))
+                        ReportTriageStatus.valueOf(rs.getString(PARAM_STATUS)),
+                        ReportableDeskStatus.valueOf(rs.getString("reported_status"))
                 ))
                 .optional();
     }
@@ -379,6 +380,7 @@ public class AdminRepository {
         String sql = """
                 UPDATE desk_reports
                 SET status = :status,
+                    consensus_active = FALSE,
                     resolved_at = :resolvedAt,
                     resolved_by = :resolvedBy,
                     resolution_note = :resolutionNote
@@ -393,11 +395,44 @@ public class AdminRepository {
         jdbcTemplate.update(sql, params);
     }
 
+    public int dismissSiblingOpenReports(
+            long deskId,
+            long excludedReportId,
+            Instant resolvedAt,
+            String resolvedBy,
+            String resolutionNote,
+            boolean includeMaintenance
+    ) {
+        String sql = """
+                UPDATE desk_reports
+                SET status = 'DISMISSED',
+                    consensus_active = FALSE,
+                    resolved_at = :resolvedAt,
+                    resolved_by = :resolvedBy,
+                    resolution_note = :resolutionNote
+                WHERE desk_id = :deskId
+                  AND id <> :excludedReportId
+                  AND status = 'OPEN'
+                  AND created_at <= :resolvedAt
+                  AND (:includeMaintenance = TRUE OR reported_status <> 'MAINTENANCE')
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("deskId", deskId)
+                .addValue("excludedReportId", excludedReportId)
+                .addValue("resolvedAt", JdbcTimeConverters.toOffsetDateTime(resolvedAt))
+                .addValue("resolvedBy", resolvedBy)
+                .addValue("resolutionNote", resolutionNote)
+                .addValue("includeMaintenance", includeMaintenance);
+        return jdbcTemplate.update(sql, params);
+    }
+
     public void updateNoOutletDeskStatus(long deskId, DeskStatus targetStatus, Instant now) {
         String sql = """
                 UPDATE desks
                 SET status = :status,
                     free_ports = 0,
+                    crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL,
                     last_verified_at = :now
                 WHERE id = :id
                   AND has_outlet = FALSE
@@ -407,6 +442,49 @@ public class AdminRepository {
                 .addValue(PARAM_STATUS, targetStatus.name())
                 .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
         jdbcTemplate.update(sql, params);
+    }
+
+    public LendingSettingsRow findLendingSettings() {
+        String sql = """
+                SELECT allow_walk_in_unregistered_checkout,
+                       updated_by,
+                       updated_at
+                FROM lending_settings
+                WHERE id = 1
+                """;
+        return jdbcClient.sql(sql)
+                .query((rs, _) -> new LendingSettingsRow(
+                        rs.getBoolean("allow_walk_in_unregistered_checkout"),
+                        rs.getString("updated_by"),
+                        JdbcTimeConverters.toInstant(rs.getObject("updated_at", OffsetDateTime.class))
+                ))
+                .optional()
+                .orElseGet(() -> new LendingSettingsRow(false, null, null));
+    }
+
+    public LendingSettingsRow updateLendingSettings(
+            boolean allowWalkInUnregisteredCheckout,
+            String updatedBy,
+            Instant now
+    ) {
+        String sql = """
+                UPDATE lending_settings
+                SET allow_walk_in_unregistered_checkout = :allowWalkIn,
+                    updated_by = :updatedBy,
+                    updated_at = :now
+                WHERE id = 1
+                RETURNING allow_walk_in_unregistered_checkout, updated_by, updated_at
+                """;
+        return jdbcClient.sql(sql)
+                .param("allowWalkIn", allowWalkInUnregisteredCheckout)
+                .param("updatedBy", updatedBy)
+                .param(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
+                .query((rs, _) -> new LendingSettingsRow(
+                        rs.getBoolean("allow_walk_in_unregistered_checkout"),
+                        rs.getString("updated_by"),
+                        JdbcTimeConverters.toInstant(rs.getObject("updated_at", OffsetDateTime.class))
+                ))
+                .single();
     }
 
     private AdminBuildingView mapBuildingView(ResultSet rs) throws SQLException {
@@ -491,9 +569,21 @@ public class AdminRepository {
     ) {
     }
 
-    public record LockedReportRow(long id, long deskId, ReportTriageStatus status) {
+    public record LockedReportRow(
+            long id,
+            long deskId,
+            ReportTriageStatus status,
+            ReportableDeskStatus reportedStatus
+    ) {
     }
 
     public record LockedUserRoleRow(long id, String role, boolean enabled) {
+    }
+
+    public record LendingSettingsRow(
+            boolean allowWalkInUnregisteredCheckout,
+            String updatedBy,
+            Instant updatedAt
+    ) {
     }
 }

@@ -1,6 +1,7 @@
 package vn.edu.hust.powerlink.outlet;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -23,6 +24,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.security.core.Authentication;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import vn.edu.hust.powerlink.common.exception.ConflictException;
 import vn.edu.hust.powerlink.config.CacheNames;
 import vn.edu.hust.powerlink.config.TimeConfig;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
@@ -131,7 +133,9 @@ class DeskLifecycleServiceUnitTest {
         verify(repository).lockDeskForUpdate(99L);
         verify(repository, never()).applyReportState(anyLong(), any(), any());
         verify(repository).touchDeskLastVerifiedAt(99L, fixedNow);
-        verify(repository).insertDeskReport(99L, "20225678", ReportableDeskStatus.AVAILABLE, "no socket", fixedNow);
+        verify(repository).insertDeskReport(
+                99L, "20225678", ReportableDeskStatus.AVAILABLE, "no socket", fixedNow, fixedNow.plusSeconds(3600L)
+        );
     }
 
     @Test
@@ -183,6 +187,125 @@ class DeskLifecycleServiceUnitTest {
                 .forEach(sync -> sync.afterCommit());
         verify(buildingsCache).clear();
         verify(roomsCache).clear();
+    }
+
+    @Test
+    void enforcesSingleOpenReportDedupConsensusThresholdAndPermanentMaintenanceSafety() {
+        DeskMutationRepository repository = mock(DeskMutationRepository.class);
+        ShiftService shiftService = mock(ShiftService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+        CacheManager cacheManager = mock(CacheManager.class);
+        Instant fixedNow = Instant.parse("2026-12-02T04:30:00Z"); // 11:30 ICT
+        Clock fixedClock = Clock.fixed(fixedNow, TimeConfig.HUST_ZONE);
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        Authentication auth = mock(Authentication.class);
+        when(resolver.assertStudentScope(request, auth, "20225678")).thenReturn("20225678");
+        when(repository.lockDeskForUpdate(10L)).thenReturn(Optional.of(
+                new DeskMutationRepository.DeskLockState(
+                        10L, "D9-501", "A1", true, DeskStatus.AVAILABLE, 2, 2, null
+                )
+        ));
+        when(repository.findActiveHolderByDeskId(10L)).thenReturn(Optional.empty());
+        when(repository.findOpenReportByDeskAndStudent(10L, "20225678")).thenReturn(Optional.empty());
+        when(repository.countRecentDistinctOpenReporters(
+                10L, ReportableDeskStatus.IN_USE, fixedNow.minusSeconds(3600L), fixedNow))
+                .thenReturn(1)
+                .thenReturn(2);
+        when(shiftService.findActiveShiftEnd(fixedNow)).thenReturn(Optional.of(LocalTime.of(11, 50)));
+        when(repository.findDeskById(10L)).thenReturn(Optional.of(
+                new DeskMutationRepository.DeskRow(
+                        10L, 1L, "A1", 1.0, 1.0, 0.0,
+                        DeskZone.WALL_OUTLET, true, DeskStatus.AVAILABLE, 2, 2, false, fixedNow
+                )
+        ));
+        when(repository.findPortsByDeskId(10L)).thenReturn(List.of());
+
+        DeskLifecycleService service =
+                new DeskLifecycleService(repository, shiftService, resolver, cacheManager, fixedClock);
+
+        // 1st distinct report does not trigger crowd override.
+        service.report(10L, new DeskReportRequest("20225678", ReportableDeskStatus.IN_USE, "busy"), request, auth);
+        verify(repository, never()).applyCrowdOverrideState(anyLong(), any(), any(), any());
+
+        // 2nd distinct report hits threshold=2 -> IN_USE capped at 11:50 ICT (20m < 45m).
+        when(resolver.assertStudentScope(request, auth, "20235768")).thenReturn("20235768");
+        when(repository.findOpenReportByDeskAndStudent(10L, "20235768")).thenReturn(Optional.empty());
+        service.report(10L, new DeskReportRequest("20235768", ReportableDeskStatus.IN_USE, "busy"), request, auth);
+        Instant cappedExpiry = fixedNow.plusSeconds(20 * 60L);
+        verify(repository).applyCrowdOverrideState(10L, ReportableDeskStatus.IN_USE, fixedNow, cappedExpiry);
+
+        // Duplicate same-status OPEN report by same student throws 409.
+        when(repository.findOpenReportByDeskAndStudent(10L, "20225678")).thenReturn(
+                Optional.of(new DeskMutationRepository.OpenReportRow(55L, ReportableDeskStatus.IN_USE))
+        );
+        assertThatThrownBy(() -> service.report(
+                10L, new DeskReportRequest("20225678", ReportableDeskStatus.IN_USE, "dup"), request, auth
+        ))
+                .isInstanceOf(ConflictException.class)
+                .hasFieldOrPropertyWithValue("code", "INVALID_STATE_TRANSITION");
+
+        // Different-status report by same student supersedes old OPEN report and frees crowd override.
+        when(repository.lockDeskForUpdate(10L)).thenReturn(Optional.of(
+                new DeskMutationRepository.DeskLockState(
+                        10L, "D9-501", "A1", true, DeskStatus.IN_USE, 2, 0, "IN_USE"
+                )
+        ));
+        when(repository.countRecentDistinctOpenReporters(
+                10L, ReportableDeskStatus.IN_USE, fixedNow.minusSeconds(3600L), fixedNow))
+                .thenReturn(1);
+        when(repository.countRecentDistinctOpenReporters(
+                10L, ReportableDeskStatus.AVAILABLE, fixedNow.minusSeconds(3600L), fixedNow))
+                .thenReturn(1);
+        service.report(10L, new DeskReportRequest("20225678", ReportableDeskStatus.AVAILABLE, "free"), request, auth);
+        verify(repository).supersedeOpenReport(55L, fixedNow);
+        verify(repository).clearCrowdOverrideToAvailable(10L, fixedNow);
+    }
+
+    @Test
+    void allowsReReportingAfterStaleMaintenanceReportIsDeactivatedInline() {
+        DeskMutationRepository repository = mock(DeskMutationRepository.class);
+        ShiftService shiftService = mock(ShiftService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+        CacheManager cacheManager = mock(CacheManager.class);
+        Instant fixedNow = Instant.parse("2026-12-02T04:30:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, TimeConfig.HUST_ZONE);
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        Authentication auth = mock(Authentication.class);
+        when(resolver.assertStudentScope(request, auth, "20225678")).thenReturn("20225678");
+        when(repository.lockDeskForUpdate(10L)).thenReturn(Optional.of(
+                new DeskMutationRepository.DeskLockState(
+                        10L, "D9-501", "A1", true, DeskStatus.MAINTENANCE, 2, 0, "MAINTENANCE"
+                )
+        ));
+        when(repository.findActiveHolderByDeskId(10L)).thenReturn(Optional.empty());
+        when(repository.expireStaleOpenReportsForDeskAndStudent(
+                10L, "20225678", fixedNow, fixedNow.minusSeconds(3600L)))
+                .thenReturn(1);
+        when(repository.findOpenReportByDeskAndStudent(10L, "20225678")).thenReturn(Optional.empty());
+        when(repository.countRecentDistinctOpenReporters(
+                10L, ReportableDeskStatus.MAINTENANCE, fixedNow.minusSeconds(3600L), fixedNow))
+                .thenReturn(1)
+                .thenReturn(2);
+        when(repository.findDeskById(10L)).thenReturn(Optional.of(
+                new DeskMutationRepository.DeskRow(
+                        10L, 1L, "A1", 1.0, 1.0, 0.0,
+                        DeskZone.WALL_OUTLET, true, DeskStatus.MAINTENANCE, 2, 0, false, fixedNow
+                )
+        ));
+        when(repository.findPortsByDeskId(10L)).thenReturn(List.of());
+
+        DeskLifecycleService service =
+                new DeskLifecycleService(repository, shiftService, resolver, cacheManager, fixedClock);
+        service.report(10L, new DeskReportRequest("20225678", ReportableDeskStatus.MAINTENANCE, "still broken"),
+                request, auth);
+
+        verify(repository).clearCrowdOverrideToAvailable(10L, fixedNow);
+        verify(repository).insertDeskReport(
+                10L, "20225678", ReportableDeskStatus.MAINTENANCE, "still broken", fixedNow,
+                fixedNow.plusSeconds(3600L)
+        );
     }
 
     private static DeskMutationRepository.NearbyRoomCandidate candidate(

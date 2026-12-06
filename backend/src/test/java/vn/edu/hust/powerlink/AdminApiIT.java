@@ -3,8 +3,12 @@ package vn.edu.hust.powerlink;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -30,7 +34,11 @@ import vn.edu.hust.powerlink.admin.AdminUserView;
 import vn.edu.hust.powerlink.common.exception.ConflictException;
 import vn.edu.hust.powerlink.config.CacheNames;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
+import vn.edu.hust.powerlink.scheduler.DeskAutoResetSweeper;
+import vn.edu.hust.powerlink.security.AppUserRepository;
+import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -57,18 +65,52 @@ class AdminApiIT {
     @Autowired
     private PowerlinkSecurityProperties securityProperties;
 
+    @Autowired
+    private DeskAutoResetSweeper deskAutoResetSweeper;
+
+    @Autowired
+    private AppUserRepository appUserRepository;
+
+    @Autowired
+    private TokenService tokenService;
+
+    @Autowired
+    private Clock clock;
+
     @AfterEach
     void restoreAdminTestState() {
         jdbcTemplate.update(
                 "UPDATE app_users SET enabled = TRUE, role = 'ROLE_ADMIN' WHERE username = 'admin_hust'"
         );
+        jdbcTemplate.update("UPDATE lending_settings SET allow_walk_in_unregistered_checkout = FALSE WHERE id = 1");
         jdbcTemplate.update("UPDATE buildings SET powerlink_enabled = FALSE WHERE code = 'C7'");
         jdbcTemplate.update(
                 "DELETE FROM app_users WHERE username IN ("
                         + "'staff_tc_test', 'admin_demote_test', 'staff_reassign_test',"
                         + " 'staff_unassigned_test', 'admin_race_2', 'staff_concurrent_patch')"
         );
-        jdbcTemplate.update("DELETE FROM desk_reports WHERE student_code = '20225551'");
+        jdbcTemplate.update("DELETE FROM desk_reports WHERE student_code LIKE '202611%' OR student_code = '20225551'");
+        jdbcTemplate.update("DELETE FROM desk_sessions WHERE student_code LIKE '202611%' OR student_code = '20225551'");
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "202611%");
+        jdbcTemplate.update("""
+                UPDATE desks d
+                SET status = 'AVAILABLE',
+                    free_ports = d.total_ports,
+                    crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL
+                FROM rooms r
+                WHERE d.room_id = r.id
+                  AND r.code = 'D9-306'
+                  AND d.has_outlet = TRUE
+                """);
+        jdbcTemplate.update("""
+                UPDATE outlet_ports op
+                SET status = 'AVAILABLE'
+                FROM desks d
+                JOIN rooms r ON r.id = d.room_id
+                WHERE op.desk_id = d.id
+                  AND r.code = 'D9-306'
+                """);
         jdbcTemplate.update("""
                 UPDATE desks d
                 SET status = 'MAINTENANCE',
@@ -124,8 +166,10 @@ class AdminApiIT {
         // Warm BUILDINGS and ROOMS caches before toggling C7.
         restTestClient.get().uri("/api/v1/topology/buildings").exchange().expectStatus().isOk();
         restTestClient.get().uri("/api/v1/rooms?buildingCode=D9").exchange().expectStatus().isOk();
-        Cache buildingsCache = cacheManager.getCache(CacheNames.BUILDINGS);
-        Cache roomsCache = cacheManager.getCache(CacheNames.ROOMS);
+        Cache buildingsCache = Objects.requireNonNull(
+                cacheManager.getCache(CacheNames.BUILDINGS), "Missing buildings cache");
+        Cache roomsCache = Objects.requireNonNull(
+                cacheManager.getCache(CacheNames.ROOMS), "Missing rooms cache");
         assertThat(buildingsCache).isNotNull();
         assertThat(roomsCache).isNotNull();
         assertThat(buildingsCache.get("all")).isNotNull();
@@ -472,11 +516,10 @@ class AdminApiIT {
                 .returnResult()
                 .getResponseBody();
         long adminRace2Id = jsonMapper.readTree(createdAdminBody).get("id").asLong();
-        Long adminHustId = jdbcTemplate.queryForObject(
+        long adminHustId = Objects.requireNonNull(jdbcTemplate.queryForObject(
                 "SELECT id FROM app_users WHERE username = 'admin_hust'",
                 Long.class
-        );
-        assertThat(adminHustId).isNotNull();
+        ), "Missing admin_hust id");
 
         Integer activeAdminsBefore = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM app_users WHERE role = 'ROLE_ADMIN' AND enabled = TRUE",
@@ -783,6 +826,873 @@ class AdminApiIT {
         assertThat(updatedUser.get("enabled").asBoolean()).isFalse();
     }
 
+    @Test
+    void togglesLendingSettingsAndPersistsAcrossReads() {
+        String adminToken = loginAsAdmin();
+
+        restTestClient.get().uri("/api/v1/admin/lending-settings")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.allowWalkInUnregisteredCheckout").isEqualTo(false)
+                .jsonPath("$.maxRestockDelta").isEqualTo(50);
+
+        restTestClient.patch().uri("/api/v1/admin/lending-settings")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("allowWalkInUnregisteredCheckout", true))
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.allowWalkInUnregisteredCheckout").isEqualTo(true)
+                .jsonPath("$.updatedBy").isEqualTo("admin_hust");
+    }
+
+    @Test
+    void resolvedKeepOnCrowdOverridePreservesAutoResetAndStateChangingTriageClosesSiblings() {
+        String adminToken = loginAsAdmin();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261101"
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261102"
+        );
+        Long deskA2Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "IN_USE", "note", "Seat occupied 1"))
+                .exchange()
+                .expectStatus().isOk();
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "IN_USE", "note", "Seat occupied 2"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("IN_USE")
+                .jsonPath("$.freePorts").isEqualTo(0);
+
+        List<Long> openReportIds = jdbcTemplate.queryForList(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND status = 'OPEN' ORDER BY id ASC",
+                Long.class,
+                deskA2Id
+        );
+        assertThat(openReportIds).hasSize(2);
+
+        // RESOLVED + KEEP must preserve crowd_override_status & expiry so sweeper still resets later.
+        restTestClient.patch().uri("/api/v1/admin/reports/" + openReportIds.getFirst())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "RESOLVED",
+                        "deskStatusAction", "KEEP",
+                        "resolutionNote", "Keep temporary crowd occupancy until TTL"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("RESOLVED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("IN_USE");
+
+        String overrideAfterKeep = jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?",
+                String.class,
+                deskA2Id
+        );
+        OffsetDateTime expiryAfterKeep = jdbcTemplate.queryForObject(
+                "SELECT crowd_override_expires_at FROM desks WHERE id = ?",
+                OffsetDateTime.class,
+                deskA2Id
+        );
+        assertThat(overrideAfterKeep).isEqualTo("IN_USE");
+        assertThat(expiryAfterKeep).isNotNull();
+
+        jdbcTemplate.update(
+                "UPDATE desks SET crowd_override_expires_at = ? WHERE id = ?",
+                OffsetDateTime.ofInstant(clock.instant().minusSeconds(60L), ZoneOffset.UTC),
+                deskA2Id
+        );
+        deskAutoResetSweeper.sweepOnce();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desks WHERE id = ?", String.class, deskA2Id
+        )).isEqualTo("AVAILABLE");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT free_ports FROM desks WHERE id = ?", Integer.class, deskA2Id
+        )).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?", String.class, deskA2Id
+        )).isNull();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM desk_reports WHERE desk_id = ? AND status = 'OPEN'",
+                Integer.class,
+                deskA2Id
+        )).isZero();
+
+        // State-changing triage (SET_AVAILABLE) closes sibling OPEN reports on the same desk.
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Fault 1"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "Fault 2"))
+                .exchange()
+                .expectStatus().isOk();
+
+        List<Long> maintOpenIds = jdbcTemplate.queryForList(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND status = 'OPEN' ORDER BY id ASC",
+                Long.class,
+                deskA2Id
+        );
+        assertThat(maintOpenIds).hasSize(2);
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + maintOpenIds.getFirst())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "RESOLVED",
+                        "deskStatusAction", "SET_AVAILABLE",
+                        "resolutionNote", "Checked outlet works"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.currentDeskStatus").isEqualTo("AVAILABLE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM desk_reports WHERE desk_id = ? AND status = 'OPEN'",
+                Integer.class,
+                deskA2Id
+        )).isZero();
+    }
+
+    @Test
+    void resolvedKeepMaintenanceDismissedKeepWithActiveSessionAndSplitReportsWorkSafely() {
+        String adminToken = loginAsAdmin();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261101"
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261102"
+        );
+        Long deskA2Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+
+        // 1. Two MAINTENANCE reports set temporary crowd override; RESOLVED + KEEP keeps TTL auto-reset alive.
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Port loose 1"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "Port loose 2"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("MAINTENANCE")
+                .jsonPath("$.freePorts").isEqualTo(0);
+
+        List<Long> maintOpenIds = jdbcTemplate.queryForList(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND status = 'OPEN' ORDER BY id ASC",
+                Long.class,
+                deskA2Id
+        );
+        assertThat(maintOpenIds).hasSize(2);
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + maintOpenIds.getFirst())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "RESOLVED",
+                        "deskStatusAction", "KEEP",
+                        "resolutionNote", "Monitor until crowd TTL"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.currentDeskStatus").isEqualTo("MAINTENANCE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?",
+                String.class,
+                deskA2Id
+        )).isEqualTo("MAINTENANCE");
+
+        jdbcTemplate.update(
+                "UPDATE desks SET crowd_override_expires_at = ? WHERE id = ?",
+                OffsetDateTime.ofInstant(clock.instant().minusSeconds(60L), ZoneOffset.UTC),
+                deskA2Id
+        );
+        deskAutoResetSweeper.sweepOnce();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desks WHERE id = ?", String.class, deskA2Id
+        )).isEqualTo("AVAILABLE");
+        // OPEN MAINTENANCE sibling stays OPEN (with consensus deactivated) after override expiry.
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE desk_id = ? AND student_code = '20261102'",
+                String.class,
+                deskA2Id
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE desk_id = ? AND student_code = '20261102'",
+                Boolean.class,
+                deskA2Id
+        )).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE desk_id = ? AND student_code = '20261102'",
+                String.class,
+                deskA2Id
+        )).isNull();
+
+        // 2. Active session + DISMISSED + KEEP preserves active session and IN_USE status while clearing override.
+        OffsetDateTime sessionStart = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        OffsetDateTime sessionReset = sessionStart.plusMinutes(90L);
+        jdbcTemplate.update(
+                "INSERT INTO desk_sessions (desk_id, student_code, shift_id, port_count, status,"
+                        + " checked_in_at, auto_reset_at) VALUES (?, ?, 1, 2, 'ACTIVE', ?, ?)",
+                deskA2Id,
+                "20261101",
+                sessionStart,
+                sessionReset
+        );
+        jdbcTemplate.update(
+                "UPDATE desks SET status = 'IN_USE', free_ports = 0,"
+                        + " crowd_override_status = 'IN_USE', crowd_override_expires_at = ? WHERE id = ?",
+                sessionReset,
+                deskA2Id
+        );
+        jdbcTemplate.update(
+                "UPDATE outlet_ports SET status = 'IN_USE' WHERE desk_id = ?",
+                deskA2Id
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "False alarm"))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("INVALID_STATE_TRANSITION");
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Holder check"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("IN_USE");
+
+        Long activeDeskReportId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+        restTestClient.patch().uri("/api/v1/admin/reports/" + activeDeskReportId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "DISMISSED",
+                        "deskStatusAction", "KEEP",
+                        "resolutionNote", "Active check-in holder present"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.currentDeskStatus").isEqualTo("IN_USE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM desk_sessions WHERE desk_id = ? AND status = 'ACTIVE'",
+                Integer.class,
+                deskA2Id
+        )).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?",
+                String.class,
+                deskA2Id
+        )).isNull();
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/leave")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101"))
+                .exchange()
+                .expectStatus().isOk();
+
+        // 3. Split IN_USE + MAINTENANCE reports -> RESOLVED + SET_MAINTENANCE closes sibling OPEN report.
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "IN_USE", "note", "Someone seated"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE");
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "Socket dead"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE");
+
+        Long splitMaintReportId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' "
+                        + "AND status = 'OPEN' ORDER BY id DESC LIMIT 1",
+                Long.class,
+                deskA2Id
+        );
+        restTestClient.patch().uri("/api/v1/admin/reports/" + splitMaintReportId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "RESOLVED",
+                        "deskStatusAction", "SET_MAINTENANCE",
+                        "resolutionNote", "Confirmed dead outlet"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.currentDeskStatus").isEqualTo("MAINTENANCE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM desk_reports WHERE desk_id = ? AND status = 'OPEN'",
+                Integer.class,
+                deskA2Id
+        )).isZero();
+    }
+
+    @Test
+    void nonMaintenanceTriagePreservesOpenMaintenanceSibling() {
+        String adminToken = loginAsAdmin();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261101"
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261102"
+        );
+        Long deskA2Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Sparking socket"))
+                .exchange()
+                .expectStatus().isOk();
+
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "IN_USE", "note", "Occupied"))
+                .exchange()
+                .expectStatus().isOk();
+
+        Long inUseReportId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + inUseReportId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "DISMISSED",
+                        "deskStatusAction", "SET_AVAILABLE",
+                        "resolutionNote", "False occupancy report"
+                ))
+                .exchange()
+                .expectStatus().isOk();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE desk_id = ? AND student_code = '20261101'",
+                String.class,
+                deskA2Id
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE desk_id = ? AND student_code = '20261101'",
+                Boolean.class,
+                deskA2Id
+        )).isTrue();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE desk_id = ? AND student_code = '20261101'",
+                String.class,
+                deskA2Id
+        )).isNull();
+    }
+
+    @Test
+    void dismissedKeepPreservesMaintenanceSiblingAndReevaluatesRemainingConsensus() {
+        String adminToken = loginAsAdmin();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261101"
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261102"
+        );
+        String studentTokenC = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261103"
+        );
+        Long deskA2Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+
+        // 1. Two MAINTENANCE reports (A="bogus", B="real") -> consensus sets desk MAINTENANCE.
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "bogus"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "real"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("MAINTENANCE")
+                .jsonPath("$.freePorts").isEqualTo(0);
+
+        Long reportAId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+        Long reportBId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+
+        // DISMISSED + KEEP clears override (1 remaining < 2) while leaving B OPEN in the admin queue.
+        restTestClient.patch().uri("/api/v1/admin/reports/" + reportAId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "DISMISSED",
+                        "deskStatusAction", "KEEP",
+                        "resolutionNote", "Bogus report dismissed"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("DISMISSED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("AVAILABLE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?", String.class, deskA2Id
+        )).isNull();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, reportBId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, reportBId
+        )).isTrue();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, reportBId
+        )).isNull();
+
+        byte[] openQueueBody = restTestClient.get().uri("/api/v1/admin/reports?status=OPEN")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        assertThat(hasReportWithId(jsonMapper.readTree(openQueueBody).get("reports"), reportBId)).isTrue();
+
+        // 2. With 3 active MAINTENANCE reports (B + A_new + C), dismissing A_new leaves 2 >= threshold.
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Duplicate A"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("MAINTENANCE");
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenC)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261103", "reportedStatus", "MAINTENANCE", "note", "Confirmed C"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("MAINTENANCE");
+
+        Long reportANewId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+        Long reportCId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261103' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + reportANewId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "DISMISSED",
+                        "deskStatusAction", "KEEP",
+                        "resolutionNote", "Dismissing duplicate A while B and C remain"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("DISMISSED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("MAINTENANCE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?", String.class, deskA2Id
+        )).isEqualTo("MAINTENANCE");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, reportBId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, reportCId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, reportBId
+        )).isNull();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, reportCId
+        )).isNull();
+    }
+
+    @Test
+    void dismissedSetAvailableAndSetMaintenanceNeverCloseOpenMaintenanceSiblings() {
+        String adminToken = loginAsAdmin();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261101"
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261102"
+        );
+        String studentTokenC = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261103"
+        );
+        Long deskA2Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+        Long deskA3Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A3'",
+                Long.class
+        );
+
+        // 1. DISMISSED + SET_AVAILABLE: dismisses IN_USE sibling C, preserves MAINTENANCE sibling B.
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Fault A"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "Fault B"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenC)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261103", "reportedStatus", "IN_USE", "note", "Occupied C"))
+                .exchange()
+                .expectStatus().isOk();
+
+        Long reportAId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+        Long reportBId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+        Long reportCId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261103' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + reportAId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "DISMISSED",
+                        "deskStatusAction", "SET_AVAILABLE",
+                        "resolutionNote", "Dismiss A and reopen desk"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("DISMISSED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("AVAILABLE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, reportCId
+        )).isEqualTo("DISMISSED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, reportBId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, reportBId
+        )).isNull();
+
+        byte[] openQueueBody = restTestClient.get().uri("/api/v1/admin/reports?status=OPEN")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult()
+                .getResponseBody();
+        assertThat(hasReportWithId(jsonMapper.readTree(openQueueBody).get("reports"), reportBId)).isTrue();
+
+        // 2. DISMISSED + SET_MAINTENANCE on A3: desk becomes MAINTENANCE while B remains OPEN.
+        restTestClient.post().uri("/api/v1/desks/" + deskA3Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Fault A3-A"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA3Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "Fault A3-B"))
+                .exchange()
+                .expectStatus().isOk();
+
+        Long a3ReportAId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA3Id
+        );
+        Long a3ReportBId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' AND status = 'OPEN'",
+                Long.class,
+                deskA3Id
+        );
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + a3ReportAId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "DISMISSED",
+                        "deskStatusAction", "SET_MAINTENANCE",
+                        "resolutionNote", "Dismiss A3-A but keep desk in maintenance"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("DISMISSED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("MAINTENANCE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, a3ReportBId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, a3ReportBId
+        )).isNull();
+    }
+
+    @Test
+    void resolvedSetAvailableAndSetMaintenanceCloseMaintenanceSiblingsOnlyWhenResolved() {
+        String adminToken = loginAsAdmin();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261101"
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20261102"
+        );
+        Long deskA2Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+        Long deskA3Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A3'",
+                Long.class
+        );
+        Long deskA4Id = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A4'",
+                Long.class
+        );
+
+        // 1. RESOLVED + SET_AVAILABLE on MAINTENANCE report closes sibling MAINTENANCE report.
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Broken A"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA2Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "Broken B"))
+                .exchange()
+                .expectStatus().isOk();
+        Long a2ReportAId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+        Long a2ReportBId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' AND status = 'OPEN'",
+                Long.class,
+                deskA2Id
+        );
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + a2ReportAId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "RESOLVED",
+                        "deskStatusAction", "SET_AVAILABLE",
+                        "resolutionNote", "Repaired outlet"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("RESOLVED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("AVAILABLE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, a2ReportBId
+        )).isEqualTo("DISMISSED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, a2ReportBId
+        )).isEqualTo("admin_hust");
+
+        // 2. RESOLVED + SET_AVAILABLE on IN_USE report preserves unrelated OPEN MAINTENANCE sibling.
+        restTestClient.post().uri("/api/v1/desks/" + deskA3Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Sparking"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA3Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "IN_USE", "note", "Someone seated"))
+                .exchange()
+                .expectStatus().isOk();
+        Long a3MaintId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA3Id
+        );
+        Long a3InUseId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' AND status = 'OPEN'",
+                Long.class,
+                deskA3Id
+        );
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + a3InUseId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "RESOLVED",
+                        "deskStatusAction", "SET_AVAILABLE",
+                        "resolutionNote", "Seat vacated"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("RESOLVED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("AVAILABLE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, a3MaintId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, a3MaintId
+        )).isNull();
+
+        // 3. RESOLVED + SET_MAINTENANCE closes sibling MAINTENANCE report.
+        restTestClient.post().uri("/api/v1/desks/" + deskA4Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261101", "reportedStatus", "MAINTENANCE", "note", "Dead A"))
+                .exchange()
+                .expectStatus().isOk();
+        restTestClient.post().uri("/api/v1/desks/" + deskA4Id + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20261102", "reportedStatus", "MAINTENANCE", "note", "Dead B"))
+                .exchange()
+                .expectStatus().isOk();
+        Long a4ReportAId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261101' AND status = 'OPEN'",
+                Long.class,
+                deskA4Id
+        );
+        Long a4ReportBId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20261102' AND status = 'OPEN'",
+                Long.class,
+                deskA4Id
+        );
+
+        restTestClient.patch().uri("/api/v1/admin/reports/" + a4ReportAId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "status", "RESOLVED",
+                        "deskStatusAction", "SET_MAINTENANCE",
+                        "resolutionNote", "Confirmed dead"
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("RESOLVED")
+                .jsonPath("$.currentDeskStatus").isEqualTo("MAINTENANCE");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, a4ReportBId
+        )).isEqualTo("DISMISSED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, a4ReportBId
+        )).isEqualTo("admin_hust");
+    }
+
     private static void awaitLatch(CountDownLatch latch) {
         try {
             assertThat(latch.await(5L, TimeUnit.SECONDS)).isTrue();
@@ -846,6 +1756,15 @@ class AdminApiIT {
             }
         }
         throw new AssertionError("Missing report for " + roomCode + " " + deskCode);
+    }
+
+    private boolean hasReportWithId(JsonNode reports, long reportId) {
+        for (JsonNode report : reports) {
+            if (report.get("id").asLong() == reportId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void clearCache(String cacheName) {

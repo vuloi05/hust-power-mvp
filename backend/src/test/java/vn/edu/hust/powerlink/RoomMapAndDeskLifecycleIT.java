@@ -2,7 +2,10 @@ package vn.edu.hust.powerlink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Timestamp;
+import java.time.Clock;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -23,16 +26,23 @@ import org.springframework.test.web.servlet.client.RestTestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.scheduler.DeskAutoResetSweeper;
+import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
 import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
 @ActiveProfiles("test")
 @Import(PostgresTestcontainersConfig.class)
-@TestPropertySource(properties = "powerlink.rate-limit.enabled=false")
+@TestPropertySource(properties = {
+    "powerlink.rate-limit.enabled=false",
+    "powerlink.scheduler.enabled=false",
+    "powerlink.time.fixed-instant=2026-12-03T03:00:00Z"
+})
 class RoomMapAndDeskLifecycleIT {
 
     private static final String STUDENT_A = "20226101";
@@ -51,6 +61,9 @@ class RoomMapAndDeskLifecycleIT {
     private JsonMapper jsonMapper;
 
     @Autowired
+    private AppUserRepository appUserRepository;
+
+    @Autowired
     private StaffUserRepository staffUserRepository;
 
     @Autowired
@@ -58,6 +71,12 @@ class RoomMapAndDeskLifecycleIT {
 
     @Autowired
     private TokenService tokenService;
+
+    @Autowired
+    private DeskAutoResetSweeper deskAutoResetSweeper;
+
+    @Autowired
+    private Clock clock;
 
     @AfterEach
     void restoreTestDesksAndCleanTestSessions() {
@@ -71,10 +90,13 @@ class RoomMapAndDeskLifecycleIT {
                 STUDENT_A,
                 STUDENT_B
         );
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "202261%");
         jdbcTemplate.update("""
                 UPDATE desks d
                 SET status = 'AVAILABLE',
-                    free_ports = d.total_ports
+                    free_ports = d.total_ports,
+                    crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL
                 FROM rooms r
                 WHERE d.room_id = r.id
                   AND r.code = 'D9-306'
@@ -111,7 +133,10 @@ class RoomMapAndDeskLifecycleIT {
         assertThat(d7.get("status").asString()).isEqualTo("MAINTENANCE");
         assertThat(d7.get("freePorts").asInt()).isZero();
 
-        String etag = d9501Result.getResponseHeaders().getETag();
+        String etag = Objects.requireNonNull(
+                d9501Result.getResponseHeaders().getETag(),
+                "Missing ETag header");
+        assertThat(etag).isNotBlank();
         restTestClient.get().uri("/api/v1/rooms/D9-501/map")
                 .header(HttpHeaders.IF_NONE_MATCH, etag)
                 .exchange()
@@ -148,13 +173,29 @@ class RoomMapAndDeskLifecycleIT {
         Long a1DeskId = findDeskId("D9-306", "A1");
         Long b1NoOutletDeskId = findDeskId("D9-306", "B1");
         Long d9501MaintenanceDeskId = findDeskId("D9-501", "D7");
-        String studentTokenA = tokenService.issueStudentToken(STUDENT_A).token();
-        String studentTokenB = tokenService.issueStudentToken(STUDENT_B).token();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_A
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_B
+        );
 
         // Warm rooms cache before check-in.
         restTestClient.get().uri("/api/v1/rooms?buildingCode=D9")
                 .exchange()
                 .expectStatus().isOk();
+
+        // Check-in for wrong shift CA_1 at pinned 10:00 ICT (CA_2) must fail 409 INVALID_STATE_TRANSITION.
+        restTestClient.post()
+                .uri("/api/v1/desks/" + a1DeskId + "/check-in")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .header("X-Student-Code", STUDENT_A)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "portCount", 1, "shiftCode", "CA_1"))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("INVALID_STATE_TRANSITION");
 
         // Check in 1 port on D9-306 A1 (2 ports total -> 1 free remaining).
         EntityExchangeResult<byte[]> checkInRes = restTestClient.post()
@@ -263,7 +304,7 @@ class RoomMapAndDeskLifecycleIT {
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("INVALID_STATE_TRANSITION");
 
-        // Report MAINTENANCE then restore AVAILABLE.
+        // Single report keeps desk AVAILABLE; duplicate OPEN report returns 409; 2nd distinct reporter flips.
         restTestClient.post().uri("/api/v1/desks/" + a1DeskId + "/report")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
                 .header("X-Student-Code", STUDENT_A)
@@ -272,19 +313,53 @@ class RoomMapAndDeskLifecycleIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.status").isEqualTo("MAINTENANCE")
-                .jsonPath("$.freePorts").isEqualTo(0);
+                .jsonPath("$.status").isEqualTo("AVAILABLE")
+                .jsonPath("$.freePorts").isEqualTo(2);
 
         restTestClient.post().uri("/api/v1/desks/" + a1DeskId + "/report")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
                 .header("X-Student-Code", STUDENT_A)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "AVAILABLE"))
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "MAINTENANCE", "note", "Duplicate"))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("INVALID_STATE_TRANSITION");
+
+        restTestClient.post().uri("/api/v1/desks/" + a1DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .header("X-Student-Code", STUDENT_B)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_B, "reportedStatus", "MAINTENANCE", "note", "Confirmed"))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.status").isEqualTo("AVAILABLE")
-                .jsonPath("$.freePorts").isEqualTo(2);
+                .jsonPath("$.status").isEqualTo("MAINTENANCE")
+                .jsonPath("$.freePorts").isEqualTo(0);
+
+        // Permanent MAINTENANCE desk (D9-501 D7) is NEVER flipped by student reports.
+        restTestClient.post().uri("/api/v1/desks/" + d9501MaintenanceDeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .header("X-Student-Code", STUDENT_A)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "AVAILABLE", "note", "Seems fixed"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("MAINTENANCE")
+                .jsonPath("$.freePorts").isEqualTo(0);
+
+        jdbcTemplate.update(
+                "DELETE FROM desk_reports WHERE student_code IN (?, ?)",
+                STUDENT_A,
+                STUDENT_B
+        );
+        jdbcTemplate.update(
+                "UPDATE desks SET status = 'AVAILABLE', free_ports = total_ports, "
+                        + "crowd_override_status = NULL, crowd_override_expires_at = NULL WHERE id = ?",
+                a1DeskId
+        );
+        jdbcTemplate.update("UPDATE outlet_ports SET status = 'AVAILABLE' WHERE desk_id = ?", a1DeskId);
 
         // Validation and conflict boundary checks.
         restTestClient.post().uri("/api/v1/desks/" + b1NoOutletDeskId + "/check-in")
@@ -324,8 +399,10 @@ class RoomMapAndDeskLifecycleIT {
         // GAP-05: failed/rolled-back check-in must NOT evict warmed buildings/rooms caches prematurely.
         restTestClient.get().uri("/api/v1/topology/buildings").exchange().expectStatus().isOk();
         restTestClient.get().uri("/api/v1/rooms?buildingCode=D9").exchange().expectStatus().isOk();
-        Cache buildingsCache = cacheManager.getCache(CacheNames.BUILDINGS);
-        Cache roomsCache = cacheManager.getCache(CacheNames.ROOMS);
+        Cache buildingsCache = Objects.requireNonNull(
+                cacheManager.getCache(CacheNames.BUILDINGS), "Missing buildings cache");
+        Cache roomsCache = Objects.requireNonNull(
+                cacheManager.getCache(CacheNames.ROOMS), "Missing rooms cache");
         assertThat(buildingsCache).isNotNull();
         assertThat(roomsCache).isNotNull();
         assertThat(buildingsCache.get("all")).isNotNull();
@@ -377,7 +454,9 @@ class RoomMapAndDeskLifecycleIT {
 
     @Test
     void rejectsNullBytesOnRoomSearchAndDeskReportWithValidationError() {
-        String studentTokenA = tokenService.issueStudentToken(STUDENT_A).token();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_A
+        );
         Long a1DeskId = findDeskId("D9-306", "A1");
 
         restTestClient.get()
@@ -404,8 +483,12 @@ class RoomMapAndDeskLifecycleIT {
 
     @Test
     void supportsMultiPortCheckInExplicitShiftMapAndProtectsActiveDeskFromOtherStudentsReport() {
-        String studentTokenA = tokenService.issueStudentToken(STUDENT_A).token();
-        String studentTokenB = tokenService.issueStudentToken(STUDENT_B).token();
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_A
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_B
+        );
         Long a1DeskId = findDeskId("D9-306", "A1");
 
         // Explicit shiftCode query param on room map returns requested shift.
@@ -464,6 +547,268 @@ class RoomMapAndDeskLifecycleIT {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT free_ports FROM desks WHERE id = ?", Integer.class, a1DeskId
         )).isEqualTo(2);
+    }
+
+    @Test
+    void singleStudentReportDoesNotFlipDeskStatusOrPorts() {
+        Long a1DeskId = findDeskId("D9-306", "A1");
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_A
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + a1DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .header("X-Student-Code", STUDENT_A)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "MAINTENANCE", "note", "Single report"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE")
+                .jsonPath("$.freePorts").isEqualTo(2);
+    }
+
+    @Test
+    void openReportSupersedesOnCorrectionClearsCrowdOverrideAndExpiresByTtl() {
+        Long a2DeskId = findDeskId("D9-306", "A2");
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_A
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_B
+        );
+
+        // 1. Two students report IN_USE -> crowd override sets desk IN_USE.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "IN_USE", "note", "Occupied 1"))
+                .exchange()
+                .expectStatus().isOk();
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_B, "reportedStatus", "IN_USE", "note", "Occupied 2"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("IN_USE")
+                .jsonPath("$.freePorts").isEqualTo(0);
+
+        // 2. Same student corrects status to AVAILABLE -> supersedes old report and clears crowd override immediately.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "AVAILABLE", "note", "Actually free"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE")
+                .jsonPath("$.freePorts").isEqualTo(2);
+
+        // 3. Re-trigger IN_USE override, expire student A's report past TTL -> sweeper dismisses and frees desk.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "IN_USE", "note", "Occupied again"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("IN_USE");
+
+        jdbcTemplate.update(
+                "UPDATE desk_reports SET expires_at = ? WHERE desk_id = ? AND student_code = ? AND status = 'OPEN'",
+                Timestamp.from(clock.instant().minusSeconds(30L)),
+                a2DeskId,
+                STUDENT_A
+        );
+        deskAutoResetSweeper.sweepOnce();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desks WHERE id = ?", String.class, a2DeskId
+        )).isEqualTo("AVAILABLE");
+
+        // Student A can submit a new report on the same desk after TTL expiry.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "MAINTENANCE", "note", "New shift report"))
+                .exchange()
+                .expectStatus().isOk();
+    }
+
+    @Test
+    void supersedingToAvailableRejectsSameStatusSpamButAllowsReportingInUseAgain() {
+        Long a2DeskId = findDeskId("D9-306", "A2");
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_A
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_B
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "IN_USE", "note", "Crowd 1"))
+                .exchange()
+                .expectStatus().isOk();
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_B, "reportedStatus", "IN_USE", "note", "Crowd 2"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("IN_USE");
+
+        // Student A supersedes to AVAILABLE -> crowd override clears immediately.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "AVAILABLE", "note", "Seat vacated"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE")
+                .jsonPath("$.freePorts").isEqualTo(2);
+
+        // Same-status re-report in the same window is rejected (409), while status change succeeds.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "AVAILABLE", "note", "Duplicate"))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("INVALID_STATE_TRANSITION");
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "IN_USE", "note", "Occupied later"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("IN_USE");
+    }
+
+    @Test
+    void maintenanceOpenReportStaysOpenAcrossTtlExpiryAndStudentSupersede() {
+        Long a2DeskId = findDeskId("D9-306", "A2");
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_A
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_B
+        );
+
+        // 1. Student A reports MAINTENANCE, then supersedes with AVAILABLE within 60m.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "MAINTENANCE", "note", "Socket sparking"))
+                .exchange()
+                .expectStatus().isOk();
+
+        Long supersededMaintId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = ? "
+                        + "AND reported_status = 'MAINTENANCE' ORDER BY id DESC LIMIT 1",
+                Long.class,
+                a2DeskId,
+                STUDENT_A
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "reportedStatus", "AVAILABLE", "note", "False alarm"))
+                .exchange()
+                .expectStatus().isOk();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, supersededMaintId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, supersededMaintId
+        )).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, supersededMaintId
+        )).isNull();
+
+        // 2. Student B reports MAINTENANCE, expires past TTL, and re-reports without sweeper.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_B, "reportedStatus", "MAINTENANCE", "note", "Loose pin"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE");
+
+        Long expiredMaintId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = ? "
+                        + "AND reported_status = 'MAINTENANCE' ORDER BY id DESC LIMIT 1",
+                Long.class,
+                a2DeskId,
+                STUDENT_B
+        );
+        jdbcTemplate.update(
+                "UPDATE desk_reports SET created_at = ?, expires_at = ? WHERE id = ?",
+                Timestamp.from(clock.instant().minusSeconds(7200L)),
+                Timestamp.from(clock.instant().minusSeconds(60L)),
+                expiredMaintId
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_B, "reportedStatus", "MAINTENANCE", "note", "Still sparking"))
+                .exchange()
+                .expectStatus().isOk();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, expiredMaintId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, expiredMaintId
+        )).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, expiredMaintId
+        )).isNull();
+    }
+
+    @Test
+    void nullExpiresAtReportAtExactTtlBoundaryDoesNotCountTowardConsensus() {
+        Long a2DeskId = findDeskId("D9-306", "A2");
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, STUDENT_B
+        );
+
+        // Seed pre-V10 report with expires_at = NULL created exactly 60 minutes ago (created_at + TTL == now).
+        jdbcTemplate.update(
+                """
+                INSERT INTO desk_reports (
+                    desk_id, student_code, reported_status, note, created_at, expires_at, status, consensus_active
+                )
+                VALUES (?, ?, 'IN_USE', 'Exact TTL boundary null-expiry report', ?, NULL, 'OPEN', TRUE)
+                """,
+                a2DeskId,
+                STUDENT_A,
+                Timestamp.from(clock.instant().minusSeconds(3600L))
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_B, "reportedStatus", "IN_USE", "note", "Second reporter"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE")
+                .jsonPath("$.freePorts").isEqualTo(2);
     }
 
     private long getBuildingAvailablePorts(String buildingCode) {

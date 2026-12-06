@@ -73,6 +73,33 @@ final class ProblemLocalization {
                     "Caller identity or role does not match the requested resource scope.",
                     "要求されたリソースの学生スコープまたは権限が一致しません。"
             )),
+            Map.entry("FORBIDDEN_WALK_IN_DISABLED", new LocalizedCopy(
+                    "Quầy hiện tắt cho mượn trực tiếp",
+                    "Walk-in checkout disabled",
+                    "未登録学生の窓口貸出は無効です",
+                    "Quầy hiện tắt cho mượn trực tiếp đối với sinh viên chưa đăng ký tài khoản "
+                            + "(vui lòng đăng ký hoặc giữ pin 5 phút trước).",
+                    "Walk-in checkout is currently disabled for unregistered students "
+                            + "(please register or place a 5-minute hold first).",
+                    "現在、未登録学生向けの直接貸出は無効です"
+                            + "（事前にアカウント登録または5分間の仮予約を行ってください）。"
+            )),
+            Map.entry("CONFLICT_WRONG_COUNTER", new LocalizedCopy(
+                    "Phiếu giữ chỗ thuộc về quầy khác",
+                    "Reservation belongs to another counter",
+                    "別カウンターの仮予約です",
+                    "Phiếu giữ chỗ này thuộc về quầy khác; không thể giao pin từ quầy hiện tại.",
+                    "This hold belongs to a different counter and cannot be checked out here.",
+                    "この仮予約は別のカウンターで作成されたため、現在のカウンターでは貸出できません。"
+            )),
+            Map.entry("FORBIDDEN_COUNTER_SCOPE", new LocalizedCopy(
+                    "Thao tác ngoài phạm vi quầy được phân công",
+                    "Counter scope forbidden",
+                    "担当外のカウンター操作は禁止されています",
+                    "Tài khoản nhân viên chỉ được phép thao tác trên quầy trực được phân công.",
+                    "Staff accounts are restricted to operations on their assigned lending counter.",
+                    "スタッフアカウントは割り当てられたカウンターでのみ操作できます。"
+            )),
             Map.entry("RESOURCE_NOT_FOUND", new LocalizedCopy(
                     "Không tìm thấy tài nguyên",
                     "Resource not found",

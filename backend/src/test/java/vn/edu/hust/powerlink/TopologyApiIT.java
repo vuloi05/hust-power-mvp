@@ -2,6 +2,7 @@ package vn.edu.hust.powerlink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,29 +32,28 @@ class TopologyApiIT {
     private JsonMapper jsonMapper;
 
     @Test
-    void currentShiftReturnsActiveOrTransitionAndSupportsEtag304() {
+    void currentShiftReturnsActiveOrTransitionWithCheckInOpenAndNoStoreHeader() {
+        Instant beforeRequest = Instant.now();
         EntityExchangeResult<byte[]> result = restTestClient.get().uri("/api/v1/shifts/current")
                 .exchange()
                 .expectStatus().isOk()
-                .expectHeader().exists(HttpHeaders.ETAG)
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
                 .expectBody()
                 .jsonPath("$.currentShift.code").isNotEmpty()
                 .jsonPath("$.currentShift.nextShiftCode").isNotEmpty()
+                .jsonPath("$.checkInOpen").isBoolean()
+                .jsonPath("$.nextBoundaryAt").isNotEmpty()
                 .jsonPath("$.allShifts.length()").isEqualTo(5)
                 .returnResult();
 
         JsonNode root = jsonMapper.readTree(result.getResponseBody());
+        assertThat(root.has("activeCheckInShiftCode")).isTrue();
+        String nextBoundaryRaw = root.get("nextBoundaryAt").asString();
+        assertThat(nextBoundaryRaw).endsWith("Z");
+        assertThat(Instant.parse(nextBoundaryRaw)).isAfter(beforeRequest);
         for (JsonNode item : root.get("allShifts")) {
             assertThat(item.has("nextShiftCode")).isFalse();
         }
-
-        String etag = result.getResponseHeaders().getETag();
-        assertThat(etag).isNotBlank();
-
-        restTestClient.get().uri("/api/v1/shifts/current")
-                .header(HttpHeaders.IF_NONE_MATCH, etag)
-                .exchange()
-                .expectStatus().isNotModified();
     }
 
     @Test

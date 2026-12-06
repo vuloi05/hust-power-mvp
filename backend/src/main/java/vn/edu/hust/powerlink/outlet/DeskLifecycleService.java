@@ -8,6 +8,7 @@ import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.CacheManager;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
@@ -20,6 +21,7 @@ import vn.edu.hust.powerlink.common.util.PgErrorUtils;
 import vn.edu.hust.powerlink.common.util.PostCommitCacheEvictor;
 import vn.edu.hust.powerlink.common.validation.InputGuards;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.config.PowerlinkOutletProperties;
 import vn.edu.hust.powerlink.config.TimeConfig;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
 import vn.edu.hust.powerlink.topology.ShiftResolution;
@@ -36,12 +38,15 @@ public class DeskLifecycleService {
     private static final String FIELD_NOTE = "note";
     private static final String MSG_DESK_NOT_FOUND = "Desk not found: ";
     private static final String ACTIVE_STUDENT_INDEX_NAME = "ux_desk_sessions_active_student";
+    private static final String OPEN_REPORT_INDEX_NAME = "ux_desk_reports_open_desk_student";
+    private static final long SECONDS_PER_MINUTE = 60L;
 
     private final DeskMutationRepository deskMutationRepository;
     private final ShiftService shiftService;
     private final StudentIdentityResolver studentIdentityResolver;
     private final CacheManager cacheManager;
     private final Clock clock;
+    private final PowerlinkOutletProperties outletProperties;
 
     public DeskLifecycleService(
             DeskMutationRepository deskMutationRepository,
@@ -50,11 +55,31 @@ public class DeskLifecycleService {
             CacheManager cacheManager,
             Clock clock
     ) {
+        this(
+                deskMutationRepository,
+                shiftService,
+                studentIdentityResolver,
+                cacheManager,
+                clock,
+                new PowerlinkOutletProperties()
+        );
+    }
+
+    @Autowired
+    public DeskLifecycleService(
+            DeskMutationRepository deskMutationRepository,
+            ShiftService shiftService,
+            StudentIdentityResolver studentIdentityResolver,
+            CacheManager cacheManager,
+            Clock clock,
+            PowerlinkOutletProperties outletProperties
+    ) {
         this.deskMutationRepository = deskMutationRepository;
         this.shiftService = shiftService;
         this.studentIdentityResolver = studentIdentityResolver;
         this.cacheManager = cacheManager;
         this.clock = clock;
+        this.outletProperties = outletProperties != null ? outletProperties : new PowerlinkOutletProperties();
     }
 
     @Transactional
@@ -72,7 +97,7 @@ public class DeskLifecycleService {
                 requestBody.studentCode()
         );
         int portCount = requestBody.portCount() == null ? 1 : requestBody.portCount();
-        ShiftResolution shiftResolution = shiftService.resolveTargetShift(requestBody.shiftCode());
+        ShiftResolution shiftResolution = shiftService.resolveCheckInShift(requestBody.shiftCode());
         Instant now = shiftResolution.nowIct().toInstant();
         Instant autoResetAt = computeAutoResetAt(shiftResolution.nowIct(), shiftResolution.windowEndTime());
 
@@ -212,20 +237,93 @@ public class DeskLifecycleService {
             );
         }
 
-        // Desks without outlets preserve NO_OUTLET and free_ports=0 while updating last_verified_at and feedback.
-        if (deskState.hasOutlet()) {
-            deskMutationRepository.applyReportState(deskId, requestBody.reportedStatus(), now);
-        } else {
-            deskMutationRepository.touchDeskLastVerifiedAt(deskId, now);
-        }
-        String normalizedNote = InputGuards.trimToNull(requestBody.note());
-        deskMutationRepository.insertDeskReport(
+        long consensusWindowSeconds = outletProperties.consensusWindowMinutes() * SECONDS_PER_MINUTE;
+        Instant cutoff = now.minusSeconds(consensusWindowSeconds);
+        Instant expiresAt = now.plusSeconds(consensusWindowSeconds);
+        int expiredMine = deskMutationRepository.expireStaleOpenReportsForDeskAndStudent(
                 deskId,
                 callerCode,
-                requestBody.reportedStatus(),
-                normalizedNote,
-                now
+                now,
+                cutoff
         );
+        Optional<DeskMutationRepository.OpenReportRow> existingOpen =
+                deskMutationRepository.findOpenReportByDeskAndStudent(deskId, callerCode);
+        boolean superseded = false;
+        if (existingOpen.isPresent()) {
+            if (existingOpen.get().reportedStatus() == requestBody.reportedStatus()) {
+                throw new ConflictException(
+                        CODE_INVALID_STATE_TRANSITION,
+                        "Student already has an open report on this desk."
+                );
+            }
+            deskMutationRepository.supersedeOpenReport(existingOpen.get().id(), now);
+            superseded = true;
+        }
+
+        String normalizedNote = InputGuards.trimToNull(requestBody.note());
+        try {
+            deskMutationRepository.insertDeskReport(
+                    deskId,
+                    callerCode,
+                    requestBody.reportedStatus(),
+                    normalizedNote,
+                    now,
+                    expiresAt
+            );
+        } catch (DataIntegrityViolationException ex) {
+            if (PgErrorUtils.isUniqueViolationForConstraint(ex, OPEN_REPORT_INDEX_NAME)) {
+                ConflictException conflict = new ConflictException(
+                        CODE_INVALID_STATE_TRANSITION,
+                        "Student already has an open report on this desk."
+                );
+                conflict.initCause(ex);
+                throw conflict;
+            }
+            throw ex;
+        }
+
+        boolean permanentMaintenance = deskState.status() == DeskStatus.MAINTENANCE
+                && deskState.crowdOverrideStatus() == null;
+        if (!deskState.hasOutlet() || existingHolder.isPresent() || permanentMaintenance) {
+            // Never alter NO_OUTLET, permanent MAINTENANCE, or active desk_sessions from crowd reports.
+            deskMutationRepository.touchDeskLastVerifiedAt(deskId, now);
+        } else {
+            DeskMutationRepository.DeskLockState effectiveState = deskState;
+            if (effectiveState.crowdOverrideStatus() != null && (superseded || expiredMine > 0)) {
+                ReportableDeskStatus overrideStatus =
+                        ReportableDeskStatus.valueOf(effectiveState.crowdOverrideStatus());
+                int remainingOverrideReporters = deskMutationRepository.countRecentDistinctOpenReporters(
+                        deskId,
+                        overrideStatus,
+                        cutoff,
+                        now
+                );
+                if (remainingOverrideReporters < outletProperties.reportConsensusThreshold()) {
+                    deskMutationRepository.clearCrowdOverrideToAvailable(deskId, now);
+                    effectiveState = new DeskMutationRepository.DeskLockState(
+                            effectiveState.deskId(),
+                            effectiveState.roomCode(),
+                            effectiveState.deskCode(),
+                            effectiveState.hasOutlet(),
+                            DeskStatus.AVAILABLE,
+                            effectiveState.totalPorts(),
+                            effectiveState.totalPorts(),
+                            null
+                    );
+                }
+            }
+            int distinctReporters = deskMutationRepository.countRecentDistinctOpenReporters(
+                    deskId,
+                    requestBody.reportedStatus(),
+                    cutoff,
+                    now
+            );
+            if (distinctReporters >= outletProperties.reportConsensusThreshold()) {
+                applyConsensusTransition(deskId, effectiveState, requestBody.reportedStatus(), now);
+            } else if (effectiveState.equals(deskState)) {
+                deskMutationRepository.touchDeskLastVerifiedAt(deskId, now);
+            }
+        }
 
         DeskMutationRepository.DeskRow updatedDesk = deskMutationRepository.findDeskById(deskId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_DESK_NOT_FOUND + deskId));
@@ -234,6 +332,34 @@ public class DeskLifecycleService {
 
         PostCommitCacheEvictor.evictAfterCommit(cacheManager, CacheNames.BUILDINGS, CacheNames.ROOMS);
         return RoomMapService.toDeskNode(updatedDesk, ports, activeHolder);
+    }
+
+    private void applyConsensusTransition(
+            long deskId,
+            DeskMutationRepository.DeskLockState deskState,
+            ReportableDeskStatus reportedStatus,
+            Instant now
+    ) {
+        if (reportedStatus == ReportableDeskStatus.AVAILABLE) {
+            if (deskState.crowdOverrideStatus() != null) {
+                deskMutationRepository.clearCrowdOverrideToAvailable(deskId, now);
+            } else {
+                deskMutationRepository.touchDeskLastVerifiedAt(deskId, now);
+            }
+            return;
+        }
+        Instant defaultExpiry = now.plusSeconds(outletProperties.crowdOverrideTtlMinutes() * SECONDS_PER_MINUTE);
+        Instant expiresAt = defaultExpiry;
+        if (reportedStatus == ReportableDeskStatus.IN_USE) {
+            Optional<LocalTime> shiftEnd = shiftService.findActiveShiftEnd(now);
+            if (shiftEnd.isPresent()) {
+                Instant shiftEndInstant = computeAutoResetAt(now.atZone(TimeConfig.HUST_ZONE), shiftEnd.get());
+                if (shiftEndInstant.isBefore(defaultExpiry)) {
+                    expiresAt = shiftEndInstant;
+                }
+            }
+        }
+        deskMutationRepository.applyCrowdOverrideState(deskId, reportedStatus, now, expiresAt);
     }
 
     @Transactional(readOnly = true)

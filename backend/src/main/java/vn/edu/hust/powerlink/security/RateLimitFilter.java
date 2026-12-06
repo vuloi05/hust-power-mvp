@@ -37,6 +37,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final String STAFF_LOGIN_PATH = "/api/v1/auth/staff-login";
     private static final String FORGOT_PASSWORD_PATH = "/api/v1/auth/forgot-password";
     private static final String RESET_PASSWORD_PATH = "/api/v1/auth/reset-password";
+    private static final String STAFF_LOAN_LOOKUP_PATH = "/api/v1/staff/loans/lookup";
     private static final String KEY_IP_SEP = ":ip:";
     private static final String KEY_STU_SEP = ":stu:";
     private static final String KEY_USR_SEP = ":usr:";
@@ -100,6 +101,22 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 return;
             }
             response.setHeader(HEADER_RATE_LIMIT_REMAINING, Long.toString(authProbe.getRemainingTokens()));
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        if ((HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method))
+                && STAFF_LOAN_LOOKUP_PATH.equals(uri)) {
+            AuthContext lookupAuth = resolveAuthContext(request);
+            String lookupKey = lookupAuth.privilegedUsername()
+                    .map(user -> BucketGroup.STAFF_LOOKUP.name() + KEY_USR_SEP + user)
+                    .orElseGet(() -> BucketGroup.STAFF_LOOKUP.name() + KEY_IP_SEP + clientIp);
+            ConsumptionProbe lookupProbe = consume(lookupKey, BucketGroup.STAFF_LOOKUP);
+            if (!lookupProbe.isConsumed()) {
+                rejectRateLimited(response, request, lookupProbe);
+                return;
+            }
+            response.setHeader(HEADER_RATE_LIMIT_REMAINING, Long.toString(lookupProbe.getRemainingTokens()));
             filterChain.doFilter(request, response);
             return;
         }
@@ -188,6 +205,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return new AuthContext(Set.of(), Optional.empty());
         }
         TokenService.VerifiedToken token = verified.get();
+        if (TokenService.AUTH_METHOD_STUDENT_SESSION.equals(token.authMethod())) {
+            return new AuthContext(Set.of(), Optional.empty());
+        }
         if ((TokenService.ROLE_STAFF.equals(token.role()) || TokenService.ROLE_ADMIN.equals(token.role()))
                 && token.subject() != null
                 && !token.subject().isBlank()) {
@@ -252,6 +272,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
                     properties.effectiveStaffWriteRefillTokens(),
                     properties.effectiveStaffWriteRefillSeconds()
             );
+            case STAFF_LOOKUP -> buildConfig(
+                    properties.effectiveStaffLookupCapacity(),
+                    properties.effectiveStaffLookupRefillTokens(),
+                    properties.effectiveStaffLookupRefillSeconds()
+            );
             case READ -> buildConfig(
                     properties.readCapacity(),
                     properties.readRefillTokens(),
@@ -290,6 +315,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         WRITE,
         WRITE_IP,
         STAFF_WRITE,
+        STAFF_LOOKUP,
         READ
     }
 }

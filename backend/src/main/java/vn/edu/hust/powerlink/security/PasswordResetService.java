@@ -176,7 +176,13 @@ public class PasswordResetService {
                     MAX_ATTEMPTS
             );
             passwordResetTokenRepository.saveAndFlush(entity);
-            return new IssuedResetContext(user.getId(), user.getEmail(), user.getDisplayName(), rawCode);
+            return new IssuedResetContext(
+                    user.getId(),
+                    user.getEmail(),
+                    user.getDisplayName(),
+                    user.getRole(),
+                    rawCode
+            );
         });
 
         if (issued == null) {
@@ -197,11 +203,15 @@ public class PasswordResetService {
                 language
         );
 
+        String previewCode = TokenService.ROLE_STUDENT.equalsIgnoreCase(issued.role())
+                ? dispatch.sandboxPreviewCode()
+                : null;
+
         return new ForgotPasswordResult(
                 true,
                 RESET_CODE_TTL_MINUTES,
                 dispatch.deliveryMode(),
-                dispatch.sandboxPreviewCode(),
+                previewCode,
                 uniformMessage
         );
     }
@@ -365,7 +375,7 @@ public class PasswordResetService {
         };
     }
 
-    private record IssuedResetContext(long userId, String email, String displayName, String rawCode) {
+    private record IssuedResetContext(long userId, String email, String displayName, String role, String rawCode) {
     }
 
     private record ResetStepResult(boolean succeeded, String username) {

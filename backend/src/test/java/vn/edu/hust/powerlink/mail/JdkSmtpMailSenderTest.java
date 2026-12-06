@@ -46,7 +46,7 @@ class JdkSmtpMailSenderTest {
                     server.getLocalPort(),
                     "mailer",
                     "secret-pass",
-                    "no-reply@powerlink.hust.edu.vn",
+                    "no-reply@hustpower.id.vn",
                     false,
                     false,
                     2000L,
@@ -67,11 +67,11 @@ class JdkSmtpMailSenderTest {
             ));
 
             List<String> transcript = transcriptFuture.get(5L, TimeUnit.SECONDS);
-            assertThat(transcript.get(0)).isEqualTo("EHLO powerlink.hust.edu.vn");
+            assertThat(transcript.get(0)).isEqualTo("EHLO hustpower.id.vn");
             String expectedAuth = "AUTH PLAIN " + Base64.getEncoder()
                     .encodeToString("\0mailer\0secret-pass".getBytes(StandardCharsets.UTF_8));
             assertThat(transcript.get(1)).isEqualTo(expectedAuth);
-            assertThat(transcript.get(2)).isEqualTo("MAIL FROM:<no-reply@powerlink.hust.edu.vn>");
+            assertThat(transcript.get(2)).isEqualTo("MAIL FROM:<no-reply@hustpower.id.vn>");
             assertThat(transcript.get(3)).isEqualTo("RCPT TO:<student@sis.hust.edu.vn>");
             assertThat(transcript.get(4)).isEqualTo("DATA");
             assertThat(transcript).anySatisfy(line -> assertThat(line).startsWith("Subject: =?UTF-8?B?"));
@@ -102,7 +102,7 @@ class JdkSmtpMailSenderTest {
                     server.getLocalPort(),
                     "user_login",
                     "pass_login",
-                    "no-reply@powerlink.hust.edu.vn",
+                    "no-reply@hustpower.id.vn",
                     false,
                     false
             );
@@ -114,7 +114,7 @@ class JdkSmtpMailSenderTest {
                     "AUTH LOGIN",
                     Base64.getEncoder().encodeToString("user_login".getBytes(StandardCharsets.UTF_8)),
                     Base64.getEncoder().encodeToString("pass_login".getBytes(StandardCharsets.UTF_8)),
-                    "MAIL FROM:<no-reply@powerlink.hust.edu.vn>"
+                    "MAIL FROM:<no-reply@hustpower.id.vn>"
             );
         }
     }
@@ -133,7 +133,7 @@ class JdkSmtpMailSenderTest {
                     server.getLocalPort(),
                     "user",
                     "pass",
-                    "no-reply@powerlink.hust.edu.vn",
+                    "no-reply@hustpower.id.vn",
                     true,
                     false
             );
@@ -144,7 +144,7 @@ class JdkSmtpMailSenderTest {
                     .hasMessageContaining("STARTTLS");
 
             List<String> commands = transcriptFuture.get(5L, TimeUnit.SECONDS);
-            assertThat(commands).containsExactly("EHLO powerlink.hust.edu.vn");
+            assertThat(commands).containsExactly("EHLO hustpower.id.vn");
         }
     }
 
@@ -157,7 +157,7 @@ class JdkSmtpMailSenderTest {
                 2525,
                 "user",
                 "pass",
-                "no-reply@powerlink.hust.edu.vn",
+                "no-reply@hustpower.id.vn",
                 false,
                 false
         );
@@ -196,7 +196,7 @@ class JdkSmtpMailSenderTest {
                     server.getLocalPort(),
                     "",
                     "",
-                    "no-reply@powerlink.hust.edu.vn",
+                    "no-reply@hustpower.id.vn",
                     false,
                     false,
                     2000L,
@@ -209,7 +209,7 @@ class JdkSmtpMailSenderTest {
                     .hasMessageContaining("closed connection unexpectedly");
 
             List<String> commands = transcriptFuture.get(5L, TimeUnit.SECONDS);
-            assertThat(commands).containsExactly("EHLO powerlink.hust.edu.vn");
+            assertThat(commands).containsExactly("EHLO hustpower.id.vn");
         }
     }
 
@@ -227,7 +227,7 @@ class JdkSmtpMailSenderTest {
                     server.getLocalPort(),
                     "",
                     "",
-                    "no-reply@powerlink.hust.edu.vn",
+                    "no-reply@hustpower.id.vn",
                     false,
                     false,
                     2000L,
@@ -251,7 +251,7 @@ class JdkSmtpMailSenderTest {
                 65_536,
                 "",
                 "",
-                "no-reply@powerlink.hust.edu.vn",
+                "no-reply@hustpower.id.vn",
                 false,
                 false
         );
@@ -262,10 +262,10 @@ class JdkSmtpMailSenderTest {
                 .hasMessageContaining("1 and 65535");
 
         PowerlinkMailProperties fallbackPlainProps = new PowerlinkMailProperties(
-                "smtp", loopbackHost, -1, "", "", "no-reply@powerlink.hust.edu.vn", true, false
+                "smtp", loopbackHost, -1, "", "", "no-reply@hustpower.id.vn", true, false
         );
         PowerlinkMailProperties fallbackTlsProps = new PowerlinkMailProperties(
-                "smtp", loopbackHost, 0, "", "", "no-reply@powerlink.hust.edu.vn", false, true
+                "smtp", loopbackHost, 0, "", "", "no-reply@hustpower.id.vn", false, true
         );
         assertThat(fallbackPlainProps.effectiveSmtpPort()).isEqualTo(587);
         assertThat(fallbackTlsProps.effectiveSmtpPort()).isEqualTo(465);

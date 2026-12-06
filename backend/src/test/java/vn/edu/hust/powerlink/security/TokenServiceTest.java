@@ -31,8 +31,10 @@ class TokenServiceTest {
                 mapper
         );
 
-        TokenService.IssuedToken studentIssued = service.issueStudentToken("20225678");
-        String[] parts = studentIssued.token().split("\\.");
+        TokenService.IssuedToken accountIssued = service.issueAccessToken(
+                new TestAccountView(7L, "20225678", TokenService.ROLE_STUDENT, 1L)
+        );
+        String[] parts = accountIssued.token().split("\\.");
         assertThat(parts).hasSize(3);
         JsonNode header = mapper.readTree(Base64.getUrlDecoder().decode(parts[0]));
         JsonNode claims = mapper.readTree(Base64.getUrlDecoder().decode(parts[1]));
@@ -42,15 +44,20 @@ class TokenServiceTest {
         assertThat(claims.get("sub").asString()).isEqualTo("20225678");
         assertThat(claims.get("type").asString()).isEqualTo("access");
         assertThat(claims.get("ver").asLong()).isEqualTo(1L);
-        assertThat(claims.get("am").asString()).isEqualTo(TokenService.AUTH_METHOD_STUDENT_SESSION);
+        assertThat(claims.get("am").asString()).isEqualTo(TokenService.AUTH_METHOD_ACCOUNT);
 
-        Optional<TokenService.VerifiedToken> studentVerified = service.verify(studentIssued.token());
-        assertThat(studentVerified).isPresent();
-        assertThat(studentVerified.get().subject()).isEqualTo("20225678");
-        assertThat(studentVerified.get().role()).isEqualTo(TokenService.ROLE_STUDENT);
-        assertThat(studentVerified.get().counterCode()).isNull();
-        assertThat(studentVerified.get().authMethod()).isEqualTo(TokenService.AUTH_METHOD_STUDENT_SESSION);
-        assertThat(studentVerified.get().expiresAt()).isEqualTo(BASE_TIME.plusSeconds(240 * 60L));
+        Optional<TokenService.VerifiedToken> accountVerified = service.verify(accountIssued.token());
+        assertThat(accountVerified).isPresent();
+        assertThat(accountVerified.get().subject()).isEqualTo("20225678");
+        assertThat(accountVerified.get().role()).isEqualTo(TokenService.ROLE_STUDENT);
+        assertThat(accountVerified.get().counterCode()).isNull();
+        assertThat(accountVerified.get().authMethod()).isEqualTo(TokenService.AUTH_METHOD_ACCOUNT);
+        assertThat(accountVerified.get().expiresAt()).isEqualTo(BASE_TIME.plusSeconds(15 * 60L));
+
+        String legacyForged = TestJwtHelper.forgeLegacyStudentSessionJwt(service, fixedClock, mapper, "20225678");
+        Optional<TokenService.VerifiedToken> legacyVerified = service.verify(legacyForged);
+        assertThat(legacyVerified).isPresent();
+        assertThat(legacyVerified.get().authMethod()).isEqualTo(TokenService.AUTH_METHOD_STUDENT_SESSION);
 
         TokenService.IssuedToken staffIssued = service.issueStaffToken("counter_staff", "D9-T1");
         Optional<TokenService.VerifiedToken> staffVerified = service.verify(staffIssued.token());
@@ -59,13 +66,6 @@ class TokenServiceTest {
         assertThat(staffVerified.get().role()).isEqualTo(TokenService.ROLE_STAFF);
         assertThat(staffVerified.get().counterCode()).isEqualTo("D9-T1");
         assertThat(staffVerified.get().authMethod()).isEqualTo(TokenService.AUTH_METHOD_ACCOUNT);
-
-        TokenService.IssuedToken accountIssued = service.issueAccessToken(
-                new TestAccountView(7L, "20225678", TokenService.ROLE_STUDENT, 1L)
-        );
-        Optional<TokenService.VerifiedToken> accountVerified = service.verify(accountIssued.token());
-        assertThat(accountVerified).isPresent();
-        assertThat(accountVerified.get().authMethod()).isEqualTo(TokenService.AUTH_METHOD_ACCOUNT);
     }
 
     @Test
@@ -76,7 +76,9 @@ class TokenServiceTest {
                 new PowerlinkSecurityProperties(TEST_SIGNING_INPUT, 5, 10, "");
 
         TokenService issuer = new TokenService(props, issueClock, mapper);
-        TokenService.IssuedToken issued = issuer.issueStudentToken("20225678");
+        TokenService.IssuedToken issued = issuer.issueAccessToken(
+                new TestAccountView(7L, "20225678", TokenService.ROLE_STUDENT, 1L)
+        );
 
         String tampered = issued.token().substring(0, issued.token().length() - 2) + "AA";
         assertThat(issuer.verify(tampered)).isEmpty();
@@ -92,7 +94,7 @@ class TokenServiceTest {
         assertThat(issuer.verify(algNoneHeader + "." + issuedParts[1] + ".")).isEmpty();
         assertThat(issuer.verify(algNoneHeader + "." + issuedParts[1] + "." + issuedParts[2])).isEmpty();
 
-        Clock expiredClock = Clock.fixed(BASE_TIME.plusSeconds(301), ICT_ZONE);
+        Clock expiredClock = Clock.fixed(BASE_TIME.plusSeconds(16 * 60L), ICT_ZONE);
         TokenService verifierAfterExpiry = new TokenService(props, expiredClock, mapper);
         assertThat(verifierAfterExpiry.verify(issued.token())).isEmpty();
     }
@@ -112,7 +114,9 @@ class TokenServiceTest {
                 mapper
         );
 
-        TokenService.IssuedToken token = serviceA.issueStudentToken("20225678");
+        TokenService.IssuedToken token = serviceA.issueAccessToken(
+                new TestAccountView(7L, "20225678", TokenService.ROLE_STUDENT, 1L)
+        );
         assertThat(serviceA.verify(token.token())).isPresent();
         assertThat(serviceB.verify(token.token())).isEmpty();
     }
@@ -144,7 +148,9 @@ class TokenServiceTest {
                 mapper,
                 prodEnv
         );
-        assertThat(validProdService.verify(validProdService.issueStudentToken("20235768").token())).isPresent();
+        assertThat(validProdService.verify(validProdService.issueAccessToken(
+                new TestAccountView(8L, "20235768", TokenService.ROLE_STUDENT, 1L)
+        ).token())).isPresent();
     }
 
     @Test
@@ -206,7 +212,9 @@ class TokenServiceTest {
                 mapper
         );
 
-        TokenService.IssuedToken studentV3 = service.issueStudentToken("20235768", 3L);
+        TokenService.IssuedToken studentV3 = service.issueAccessToken(
+                new TestAccountView(9L, "20235768", TokenService.ROLE_STUDENT, 3L)
+        );
         Optional<TokenService.VerifiedToken> verifiedStudent = service.verify(studentV3.token());
         assertThat(verifiedStudent).isPresent();
         assertThat(verifiedStudent.get().tokenVersion()).isEqualTo(3L);

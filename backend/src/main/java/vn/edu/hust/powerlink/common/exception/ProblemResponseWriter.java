@@ -19,7 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 public class ProblemResponseWriter {
 
-    private static final URI BASE_PROBLEM_URI = URI.create("https://powerlink.hust.edu.vn/problems/");
+    private static final URI BASE_PROBLEM_URI = URI.create("https://hustpower.id.vn/problems/");
     private static final URI DEFAULT_INSTANCE_URI = URI.create("/");
     private static final String DEFAULT_LANG = "en";
 

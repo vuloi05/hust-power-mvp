@@ -340,14 +340,31 @@ class PasswordResetIT {
 
     @Test
     void syncsStaffUsersPasswordHashWhenResettingLegacyStaffAccount() {
-        EntityExchangeResult<byte[]> forgotRes = restTestClient.post().uri("/api/v1/auth/forgot-password")
+        restTestClient.post().uri("/api/v1/auth/forgot-password")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("identifier", "admin_hust"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.accepted").isEqualTo(true)
+                .jsonPath("$.sandboxPreviewCode").isEmpty();
+
+        restTestClient.post().uri("/api/v1/auth/forgot-password")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("identifier", "counter_staff"))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .returnResult();
-        String code = jsonMapper.readTree(forgotRes.getResponseBody()).get("sandboxPreviewCode").asString();
+                .jsonPath("$.accepted").isEqualTo(true)
+                .jsonPath("$.sandboxPreviewCode").isEmpty();
+
+        String code = "STAFF001";
+        jdbcTemplate.update(
+                "UPDATE password_reset_tokens SET token_hash = ? "
+                        + "WHERE user_id = (SELECT id FROM app_users WHERE username = 'counter_staff') "
+                        + "AND used_at IS NULL",
+                vn.edu.hust.powerlink.security.TokenService.sha256Hex(code)
+        );
 
         restTestClient.post().uri("/api/v1/auth/reset-password")
                 .contentType(MediaType.APPLICATION_JSON)

@@ -4,5 +4,6 @@ public enum BatteryUnitStatus {
     AVAILABLE,
     LOANED,
     CHARGING,
-    MAINTENANCE
+    MAINTENANCE,
+    DAMAGED
 }

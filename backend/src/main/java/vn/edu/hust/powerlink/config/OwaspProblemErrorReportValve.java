@@ -21,7 +21,7 @@ public final class OwaspProblemErrorReportValve extends ErrorReportValve {
 
     private static final Logger log = LoggerFactory.getLogger(OwaspProblemErrorReportValve.class);
     private static final int HTTP_ERROR_THRESHOLD = 400;
-    private static final String PROBLEM_TYPE_PREFIX = "https://powerlink.hust.edu.vn/problems/";
+    private static final String PROBLEM_TYPE_PREFIX = "https://hustpower.id.vn/problems/";
     private static final String VALIDATION_CODE = "VALIDATION_ERROR";
     private static final String VALIDATION_SLUG = "validation-error";
     private static final String INTERNAL_CODE = "INTERNAL_ERROR";

@@ -2,7 +2,12 @@ package vn.edu.hust.powerlink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -27,13 +32,19 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.CacheNames;
+import vn.edu.hust.powerlink.config.PowerlinkOutletProperties;
+import vn.edu.hust.powerlink.outlet.DeskMutationRepository;
 import vn.edu.hust.powerlink.scheduler.DeskAutoResetSweeper;
+import vn.edu.hust.powerlink.scheduler.DeskSweeperRepository;
 import vn.edu.hust.powerlink.scheduler.HoldExpirySweeper;
 import vn.edu.hust.powerlink.scheduler.OverdueLoanSweeper;
+import vn.edu.hust.powerlink.scheduler.PowerlinkSchedulerProperties;
+import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
 import vn.edu.hust.powerlink.security.TokenService;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -41,7 +52,8 @@ import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 @Import(PostgresTestcontainersConfig.class)
 @TestPropertySource(properties = {
     "powerlink.rate-limit.enabled=false",
-    "powerlink.scheduler.enabled=false"
+    "powerlink.scheduler.enabled=false",
+    "powerlink.time.fixed-instant=2026-12-03T03:00:00Z"
 })
 class SweeperIntegrationIT {
 
@@ -64,6 +76,12 @@ class SweeperIntegrationIT {
     private TokenService tokenService;
 
     @Autowired
+    private AppUserRepository appUserRepository;
+
+    @Autowired
+    private Clock clock;
+
+    @Autowired
     private HoldExpirySweeper holdExpirySweeper;
 
     @Autowired
@@ -71,6 +89,15 @@ class SweeperIntegrationIT {
 
     @Autowired
     private DeskAutoResetSweeper deskAutoResetSweeper;
+
+    @Autowired
+    private DeskSweeperRepository deskSweeperRepository;
+
+    @Autowired
+    private DeskMutationRepository deskMutationRepository;
+
+    @Autowired
+    private PowerlinkSchedulerProperties schedulerProperties;
 
     @Autowired
     private StaffUserRepository staffUserRepository;
@@ -82,6 +109,7 @@ class SweeperIntegrationIT {
     void cleanupSweeperState() {
         jdbcTemplate.update("DELETE FROM power_loans WHERE student_code LIKE '2027%'");
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '2027%'");
+        jdbcTemplate.update("DELETE FROM desk_reports WHERE student_code LIKE '2027%'");
         jdbcTemplate.update("DELETE FROM desk_sessions WHERE student_code LIKE '2027%'");
 
         jdbcTemplate.update(
@@ -106,12 +134,15 @@ class SweeperIntegrationIT {
         jdbcTemplate.update("""
                 UPDATE desks d
                 SET status = 'AVAILABLE',
-                    free_ports = d.total_ports
+                    free_ports = d.total_ports,
+                    crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL
                 FROM rooms r
                 WHERE d.room_id = r.id
                   AND r.code = 'D9-306'
                   AND d.has_outlet = TRUE
                 """);
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2027%");
         jdbcTemplate.update("""
                 UPDATE outlet_ports op
                 SET status = 'AVAILABLE'
@@ -144,7 +175,9 @@ class SweeperIntegrationIT {
         Long d9CounterId = jdbcTemplate.queryForObject(
                 "SELECT id FROM lending_counters WHERE code = 'D9-T1'", Long.class
         );
-        String studentToken = tokenService.issueStudentToken("20270001").token();
+        String studentToken = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20270001"
+        );
         byte[] holdBody = restTestClient.post().uri("/api/v1/holds")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
                 .header("X-Student-Code", "20270001")
@@ -172,8 +205,9 @@ class SweeperIntegrationIT {
                 .getETag();
 
         jdbcTemplate.update(
-                "UPDATE power_holds SET held_at = NOW() - INTERVAL '10 minutes', "
-                        + "expires_at = NOW() - INTERVAL '2 minutes' WHERE id = ?",
+                "UPDATE power_holds SET held_at = ?, expires_at = ? WHERE id = ?",
+                Timestamp.from(clock.instant().minusSeconds(600L)),
+                Timestamp.from(clock.instant().minusSeconds(120L)),
                 holdId
         );
 
@@ -206,6 +240,7 @@ class SweeperIntegrationIT {
                 "SELECT id FROM lending_counters WHERE code = 'D9-T1'", Long.class
         );
         String staffToken = issueStaffToken();
+        TestStudentAuthHelper.ensureStudentAndIssueToken(appUserRepository, tokenService, "20270002");
 
         byte[] loanBody = restTestClient.post().uri("/api/v1/staff/loans/checkout")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)
@@ -223,8 +258,9 @@ class SweeperIntegrationIT {
         long loanId = jsonMapper.readTree(loanBody).get("loanId").asLong();
 
         jdbcTemplate.update(
-                "UPDATE power_loans SET checked_out_at = NOW() - INTERVAL '2 hours', "
-                        + "due_at = NOW() - INTERVAL '10 minutes' WHERE id = ?",
+                "UPDATE power_loans SET checked_out_at = ?, due_at = ? WHERE id = ?",
+                Timestamp.from(clock.instant().minusSeconds(7200L)),
+                Timestamp.from(clock.instant().minusSeconds(600L)),
                 loanId
         );
 
@@ -262,7 +298,9 @@ class SweeperIntegrationIT {
                 "SELECT id FROM class_shifts WHERE code = 'CA_1'", Long.class
         );
 
-        String studentToken = tokenService.issueStudentToken("20270003").token();
+        String studentToken = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20270003"
+        );
         byte[] checkInBody = restTestClient.post().uri("/api/v1/desks/" + a1DeskId + "/check-in")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentToken)
                 .header("X-Student-Code", "20270003")
@@ -281,11 +319,26 @@ class SweeperIntegrationIT {
                 INSERT INTO desk_sessions (
                     desk_id, student_code, shift_id, port_count, status, checked_in_at, auto_reset_at
                 )
-                VALUES (?, '20270004', ?, 1, 'ACTIVE', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '5 minutes')
+                VALUES (?, '20270004', ?, 1, 'ACTIVE', ?, ?)
                 """,
                 maintDeskId,
-                shiftId
+                shiftId,
+                Timestamp.from(clock.instant().minusSeconds(7200L)),
+                Timestamp.from(clock.instant().minusSeconds(300L))
         );
+
+        Long a2DeskId = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+        jdbcTemplate.update(
+                "UPDATE desks SET status = 'MAINTENANCE', free_ports = 0, "
+                        + "crowd_override_status = 'MAINTENANCE', crowd_override_expires_at = ? WHERE id = ?",
+                Timestamp.from(clock.instant().minusSeconds(60L)),
+                a2DeskId
+        );
+        jdbcTemplate.update("UPDATE outlet_ports SET status = 'MAINTENANCE' WHERE desk_id = ?", a2DeskId);
 
         // Warm topology caches and capture ETags before sweep.
         String buildingsEtag = restTestClient.get().uri("/api/v1/topology/buildings")
@@ -306,13 +359,21 @@ class SweeperIntegrationIT {
                 .getETag();
 
         jdbcTemplate.update(
-                "UPDATE desk_sessions SET checked_in_at = NOW() - INTERVAL '3 hours', "
-                        + "auto_reset_at = NOW() - INTERVAL '2 minutes' WHERE id = ?",
+                "UPDATE desk_sessions SET checked_in_at = ?, auto_reset_at = ? WHERE id = ?",
+                Timestamp.from(clock.instant().minusSeconds(10800L)),
+                Timestamp.from(clock.instant().minusSeconds(120L)),
                 activeSessionId
         );
 
         int resetCount = deskAutoResetSweeper.sweepOnce();
-        assertThat(resetCount).isEqualTo(2);
+        assertThat(resetCount).isEqualTo(3);
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desks WHERE id = ?", String.class, a2DeskId
+        )).isEqualTo("AVAILABLE");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?", String.class, a2DeskId
+        )).isNull();
 
         String a1Status = jdbcTemplate.queryForObject(
                 "SELECT status FROM desks WHERE id = ?", String.class, a1DeskId
@@ -371,11 +432,13 @@ class SweeperIntegrationIT {
                     status, held_at, expires_at
                 )
                 VALUES (?, '20270011', 'PL-T-9011', 'powerlink://hold/PL-T-9011/20270011', FALSE,
-                        'HELD', NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '5 minutes')
+                        'HELD', ?, ?)
                 RETURNING id
                 """,
                 Long.class,
-                d9CounterId
+                d9CounterId,
+                Timestamp.from(clock.instant().minusSeconds(600L)),
+                Timestamp.from(clock.instant().minusSeconds(300L))
         );
         Long hold2Id = jdbcTemplate.queryForObject(
                 """
@@ -384,11 +447,13 @@ class SweeperIntegrationIT {
                     status, held_at, expires_at
                 )
                 VALUES (?, '20270012', 'PL-T-9012', 'powerlink://hold/PL-T-9012/20270012', FALSE,
-                        'HELD', NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '4 minutes')
+                        'HELD', ?, ?)
                 RETURNING id
                 """,
                 Long.class,
-                d9CounterId
+                d9CounterId,
+                Timestamp.from(clock.instant().minusSeconds(600L)),
+                Timestamp.from(clock.instant().minusSeconds(240L))
         );
 
         CountDownLatch tx1LockedHold = new CountDownLatch(1);
@@ -437,24 +502,28 @@ class SweeperIntegrationIT {
                 INSERT INTO desk_sessions (
                     desk_id, student_code, shift_id, port_count, status, checked_in_at, auto_reset_at
                 )
-                VALUES (?, '20270021', ?, 1, 'ACTIVE', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '5 minutes')
+                VALUES (?, '20270021', ?, 1, 'ACTIVE', ?, ?)
                 RETURNING id
                 """,
                 Long.class,
                 deskA1,
-                shiftId
+                shiftId,
+                Timestamp.from(clock.instant().minusSeconds(7200L)),
+                Timestamp.from(clock.instant().minusSeconds(300L))
         );
         Long session2Id = jdbcTemplate.queryForObject(
                 """
                 INSERT INTO desk_sessions (
                     desk_id, student_code, shift_id, port_count, status, checked_in_at, auto_reset_at
                 )
-                VALUES (?, '20270022', ?, 1, 'ACTIVE', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '4 minutes')
+                VALUES (?, '20270022', ?, 1, 'ACTIVE', ?, ?)
                 RETURNING id
                 """,
                 Long.class,
                 deskA2,
-                shiftId
+                shiftId,
+                Timestamp.from(clock.instant().minusSeconds(7200L)),
+                Timestamp.from(clock.instant().minusSeconds(240L))
         );
 
         CountDownLatch tx1LockedDesk = new CountDownLatch(1);
@@ -484,6 +553,240 @@ class SweeperIntegrationIT {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT status FROM desk_sessions WHERE id = ?", String.class, session2Id
         )).isEqualTo("AUTO_RESET");
+    }
+
+    @Test
+    void expiredMaintenanceOpenReportDeactivatesConsensusWithoutDismissingAndAllowsReReport() {
+        Long a2DeskId = jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        );
+        String studentTokenA = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20270005"
+        );
+        String studentTokenB = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20270006"
+        );
+
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20270005", "reportedStatus", "MAINTENANCE", "note", "Socket sparking"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE");
+
+        Long firstMaintId = jdbcTemplate.queryForObject(
+                "SELECT id FROM desk_reports WHERE desk_id = ? AND student_code = '20270005'",
+                Long.class,
+                a2DeskId
+        );
+        jdbcTemplate.update(
+                "UPDATE desk_reports SET created_at = ?, expires_at = ? WHERE id = ?",
+                Timestamp.from(clock.instant().minusSeconds(7200L)),
+                Timestamp.from(clock.instant().minusSeconds(60L)),
+                firstMaintId
+        );
+
+        Long legacyOpenId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO desk_reports (
+                    desk_id, student_code, reported_status, note, created_at, expires_at, status, consensus_active
+                )
+                VALUES (?, '20270007', 'IN_USE', 'Legacy V10 open report', ?, NULL, 'OPEN', FALSE)
+                RETURNING id
+                """,
+                Long.class,
+                a2DeskId,
+                Timestamp.from(clock.instant().minusSeconds(7200L))
+        );
+
+        deskAutoResetSweeper.sweepOnce();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, firstMaintId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, firstMaintId
+        )).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, firstMaintId
+        )).isNull();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, legacyOpenId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, legacyOpenId
+        )).isNull();
+
+        // A second student's report alone must NOT hit consensus using the deactivated MAINTENANCE report.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20270006", "reportedStatus", "MAINTENANCE", "note", "Confirmed broken"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("AVAILABLE");
+
+        // Same student 20270005 can re-report without 409/unique index collision and now triggers consensus.
+        restTestClient.post().uri("/api/v1/desks/" + a2DeskId + "/report")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", "20270005", "reportedStatus", "MAINTENANCE", "note", "Still sparking"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("MAINTENANCE")
+                .jsonPath("$.freePorts").isEqualTo(0);
+    }
+
+    @Test
+    void nullExpiresAtOpenReportsRespectConfiguredTtlAndPreserveMaintenance() {
+        long a2DeskId = Objects.requireNonNull(jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A2'",
+                Long.class
+        ));
+        long a3DeskId = Objects.requireNonNull(jdbcTemplate.queryForObject(
+                "SELECT d.id FROM desks d JOIN rooms r ON r.id = d.room_id "
+                        + "WHERE r.code = 'D9-306' AND d.desk_code = 'A3'",
+                Long.class
+        ));
+
+        OffsetDateTime ninetyMinsAgo = OffsetDateTime.ofInstant(clock.instant().minusSeconds(5400L), ZoneOffset.UTC);
+        OffsetDateTime thirtyMinsAgo = OffsetDateTime.ofInstant(clock.instant().minusSeconds(1800L), ZoneOffset.UTC);
+        OffsetDateTime thirtyMinsAhead = OffsetDateTime.ofInstant(clock.instant().plusSeconds(1800L), ZoneOffset.UTC);
+
+        jdbcTemplate.update(
+                "UPDATE desks SET status = 'IN_USE', free_ports = 0, "
+                        + "crowd_override_status = 'IN_USE', crowd_override_expires_at = ? WHERE id = ?",
+                thirtyMinsAhead,
+                a2DeskId
+        );
+        jdbcTemplate.update("UPDATE outlet_ports SET status = 'IN_USE' WHERE desk_id = ?", a2DeskId);
+
+        Long expiredNullInUseId1 = insertNullExpiryReport(a2DeskId, "20270101", "IN_USE", ninetyMinsAgo, true);
+        Long expiredNullInUseId2 = insertNullExpiryReport(a2DeskId, "20270105", "IN_USE", ninetyMinsAgo, true);
+        Long expiredNullMaintId = insertNullExpiryReport(a2DeskId, "20270102", "MAINTENANCE", ninetyMinsAgo, true);
+        Long activeNullInUseId = insertNullExpiryReport(a2DeskId, "20270103", "IN_USE", thirtyMinsAgo, true);
+        Long inactiveNullInUseId = insertNullExpiryReport(a2DeskId, "20270104", "IN_USE", ninetyMinsAgo, false);
+
+        deskAutoResetSweeper.sweepOnce();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, expiredNullInUseId1
+        )).isEqualTo("DISMISSED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, expiredNullInUseId1
+        )).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, expiredNullInUseId1
+        )).isEqualTo("system_ttl");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, expiredNullInUseId2
+        )).isEqualTo("DISMISSED");
+
+        // MAINTENANCE with expires_at IS NULL must stay OPEN while deactivating consensus.
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, expiredNullMaintId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, expiredNullMaintId
+        )).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, expiredNullMaintId
+        )).isNull();
+
+        // Within TTL (30m < 60m) and pre-deactivated (consensus_active = FALSE) remain untouched.
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, activeNullInUseId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, activeNullInUseId
+        )).isTrue();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, inactiveNullInUseId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, inactiveNullInUseId
+        )).isFalse();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, inactiveNullInUseId
+        )).isNull();
+
+        // Crowd override on A2 had only 1 remaining IN_USE report (< threshold 2), so it clears to AVAILABLE.
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desks WHERE id = ?", String.class, a2DeskId
+        )).isEqualTo("AVAILABLE");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT crowd_override_status FROM desks WHERE id = ?", String.class, a2DeskId
+        )).isNull();
+
+        // Verify custom TTL (30m) and exact boundary equality (created_at + 30m == now).
+        Long customBoundaryExpiredId = insertNullExpiryReport(
+                a3DeskId,
+                "20270106",
+                "IN_USE",
+                OffsetDateTime.ofInstant(clock.instant().minusSeconds(1800L), ZoneOffset.UTC),
+                true
+        );
+        Long customWithinTtlId = insertNullExpiryReport(
+                a3DeskId,
+                "20270107",
+                "IN_USE",
+                OffsetDateTime.ofInstant(clock.instant().minusSeconds(1799L), ZoneOffset.UTC),
+                true
+        );
+        DeskAutoResetSweeper customTtlSweeper = new DeskAutoResetSweeper(
+                deskSweeperRepository,
+                deskMutationRepository,
+                transactionTemplate,
+                cacheManager,
+                schedulerProperties,
+                clock,
+                new PowerlinkOutletProperties(2, 30, 45)
+        );
+        customTtlSweeper.sweepOnce();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, customBoundaryExpiredId
+        )).isEqualTo("DISMISSED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT resolved_by FROM desk_reports WHERE id = ?", String.class, customBoundaryExpiredId
+        )).isEqualTo("system_ttl");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM desk_reports WHERE id = ?", String.class, customWithinTtlId
+        )).isEqualTo("OPEN");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, customWithinTtlId
+        )).isTrue();
+    }
+
+    private Long insertNullExpiryReport(
+            long deskId,
+            String studentCode,
+            String reportedStatus,
+            OffsetDateTime createdAt,
+            boolean consensusActive
+    ) {
+        return jdbcTemplate.queryForObject(
+                """
+                INSERT INTO desk_reports (
+                    desk_id, student_code, reported_status, note, created_at, expires_at, status, consensus_active
+                )
+                VALUES (?, ?, ?, 'Pre-V10 null expiry report', ?, NULL, 'OPEN', ?)
+                RETURNING id
+                """,
+                Long.class,
+                deskId,
+                studentCode,
+                reportedStatus,
+                createdAt,
+                consensusActive
+        );
     }
 
     private void awaitLatch(CountDownLatch latch) {
