@@ -83,12 +83,25 @@ try {
         throw "Forbidden staged files detected:`n$($forbiddenStaged -join "`n")"
     }
 
-    $secretMatches = & git grep -I -nE '(BEGIN (RSA|EC|OPENSSH|PGP|PRIVATE) KEY|sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})'
+    $secretRegex = '(^|[^A-Za-z0-9_])(BEGIN (RSA|EC|OPENSSH|PGP|PRIVATE) KEY|sk-(orca|or-v1|proj|ant|svcacct|live|test)-[-A-Za-z0-9_]{16,}|sk-[A-Za-z0-9]{20,}|GOCSPX-[-A-Za-z0-9_]{20,}|gsk_[-A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,})'
+    $secretMatches = & git grep -I -nE $secretRegex
     if ($LASTEXITCODE -eq 0 -and $secretMatches) {
         throw "High-confidence secret pattern detected in tracked files:`n$($secretMatches -join "`n")"
     }
     if ($LASTEXITCODE -gt 1) {
         throw "git grep failed with exit code $LASTEXITCODE"
+    }
+    $gitBash = 'C:\Program Files\Git\bin\bash.exe'
+    if (Test-Path $gitBash) {
+        Invoke-Checked { & $gitBash scripts/ci/test-secret-scan.sh }
+        Invoke-Checked { & $gitBash scripts/ci/test-backup-restore.sh }
+    } elseif ($IsLinux -or $IsMacOS) {
+        Invoke-Checked { bash scripts/ci/test-secret-scan.sh }
+        Invoke-Checked { bash scripts/ci/test-backup-restore.sh }
+    } else {
+        Invoke-Checked {
+            docker run --rm -v "${RepoRoot}:/workspace:ro" -w /workspace python:3.12.16-slim-bookworm bash -c "bash scripts/ci/test-secret-scan.sh && bash scripts/ci/test-backup-restore.sh"
+        }
     }
     Write-Host 'Hygiene & secret scan OK.'
 

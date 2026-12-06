@@ -1,0 +1,18 @@
+[Unit]
+Description=Hust Power PostgreSQL Daily Backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+UMask=0077
+WorkingDirectory=/opt/hust-power
+Environment=HUST_POWER_DEPLOY_PROD=true
+ExecStart=/opt/hust-power/scripts/backup-db.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

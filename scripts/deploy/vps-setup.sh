@@ -271,4 +271,14 @@ EOF
 chmod 0755 "${HOOK_FILE}"
 
 systemctl enable --now certbot.timer
+
+chmod 0755 "${DEPLOY_DIR}/scripts/backup-db.sh" "${DEPLOY_DIR}/scripts/restore-db.sh"
+if [[ -f "${DEPLOY_DIR}/scripts/deploy/hust-power-backup.service" && -f "${DEPLOY_DIR}/scripts/deploy/hust-power-backup.timer" ]]; then
+  install -m 0644 "${DEPLOY_DIR}/scripts/deploy/hust-power-backup.service" /etc/systemd/system/hust-power-backup.service
+  install -m 0644 "${DEPLOY_DIR}/scripts/deploy/hust-power-backup.timer" /etc/systemd/system/hust-power-backup.timer
+  systemctl daemon-reload
+  systemctl enable --now hust-power-backup.timer
+  log "Installed and enabled daily hust-power-backup.timer."
+fi
+
 log "VPS bootstrap complete."
