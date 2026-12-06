@@ -1,6 +1,11 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readSpatialThemePalette, useSpatialThemePalette } from './campusTheme';
+import {
+  getBuildingArchitecturalPalette,
+  readCampusEnvironmentPalette,
+  readSpatialThemePalette,
+  useSpatialThemePalette,
+} from './campusTheme';
 
 afterEach(() => {
   cleanup();
@@ -16,6 +21,23 @@ function PaletteProbe() {
   const palette = useSpatialThemePalette();
   return <div data-testid="palette-theme">{palette.isDark ? 'dark' : 'light'}</div>;
 }
+
+const ALL_14_CODES = [
+  'C1',
+  'C2',
+  'C7',
+  'D3',
+  'D3-5',
+  'D5',
+  'D4',
+  'D6',
+  'D7',
+  'D8',
+  'D9',
+  'TQB',
+  'B1',
+  'TC',
+] as const;
 
 describe('campusTheme', () => {
   it('reads light and dark palettes safely in jsdom with zero warnings and zero raw hex literals', () => {
@@ -74,5 +96,66 @@ describe('campusTheme', () => {
 
     expect(warnSpy).not.toHaveBeenCalled();
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('provides distinct Light and Dark architectural palettes for all 14 HUST buildings and fallback', () => {
+    for (const code of ALL_14_CODES) {
+      const light = getBuildingArchitecturalPalette(code, false);
+      const dark = getBuildingArchitecturalPalette(code, true);
+
+      // Heritage masonry and modern cladding walls stay bright enough to avoid dark-block collapse.
+      expect(light.wall.getHexString()).not.toBe('000000');
+      expect(dark.wall.getHexString()).not.toBe('000000');
+      expect(light.wall.r + light.wall.g + light.wall.b).toBeGreaterThan(1.9);
+      expect(dark.wall.r + dark.wall.g + dark.wall.b).toBeGreaterThan(0.95);
+      expect(light.glass.b).toBeGreaterThan(light.glass.r);
+      expect(dark.glass.b).toBeGreaterThan(dark.glass.r);
+    }
+
+    // Specific R18-D2 / Iteration 2 landmark expectations
+    const c7Light = getBuildingArchitecturalPalette('C7', false);
+    expect(c7Light.isGlassTower).toBe(true);
+    expect(c7Light.wall.getHexString()).toBe('f2f6fa');
+    expect(c7Light.glass.getHexString()).toBe('70b6e8');
+    expect(c7Light.trim.getHexString()).toBe('c2cedc');
+    expect(c7Light.parapet.getHexString()).toBe('dcd7cc');
+
+    const tqbLight = getBuildingArchitecturalPalette('TQB', false);
+    expect(tqbLight.isPowerLink).toBe(true);
+    expect(tqbLight.isGlassTower).toBe(true);
+    expect(tqbLight.wall.getHexString()).toBe('ece6d8');
+    expect(tqbLight.glass.getHexString()).toBe('60a8dc');
+    expect(tqbLight.trim.getHexString()).toBe('a6192e');
+
+    const d9Dark = getBuildingArchitecturalPalette('d9', true);
+    expect(d9Dark.isPowerLink).toBe(true);
+    expect(d9Dark.wall.getHexString()).toBe('cadaee');
+    expect(d9Dark.trim.getHexString()).toBe('f27484');
+    expect(d9Dark.parapet.getHexString()).toBe('4c5c74');
+
+    // Unknown building code falls back cleanly without throwing
+    const unknown = getBuildingArchitecturalPalette('UNKNOWN', false);
+    expect(unknown.isPowerLink).toBe(false);
+    expect(unknown.wall.r).toBeGreaterThan(0.7);
+  });
+
+  it('provides coherent Light and Dark CampusEnvironmentPalette tokens for terrain, Ho Tien water, sky, fog, and foliage', () => {
+    const lightEnv = readCampusEnvironmentPalette(false);
+    expect(lightEnv.isDark).toBe(false);
+    expect(lightEnv.waterDeep.getHexString()).toBe('2694cc');
+    expect(lightEnv.waterShallow.getHexString()).toBe('4cbae6');
+    expect(lightEnv.grassLight.g).toBeGreaterThan(lightEnv.grassLight.r);
+    expect(lightEnv.skyHorizon.getHexString()).toBe(lightEnv.fogColor.getHexString());
+
+    const darkEnv = readCampusEnvironmentPalette(true);
+    expect(darkEnv.isDark).toBe(true);
+    // Dark theme outer context & ground stay lifted charcoal-slate (not pitch black) and Ho Tien stays vivid blue-teal
+    expect(darkEnv.urbanGround.getHexString()).toBe('2a374e');
+    expect(darkEnv.urbanBlockLight.getHexString()).toBe('40506c');
+    expect(darkEnv.plazaStone.getHexString()).toBe('38465c');
+    expect(darkEnv.waterDeep.getHexString()).toBe('1c7ab4');
+    expect(darkEnv.waterShallow.getHexString()).toBe('36a2da');
+    expect(darkEnv.skyHorizon.getHexString()).toBe(darkEnv.fogColor.getHexString());
+    expect(darkEnv.treeBroadFoliage.g).toBeGreaterThan(darkEnv.treeBroadFoliage.r);
   });
 });

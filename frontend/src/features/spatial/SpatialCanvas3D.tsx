@@ -2,9 +2,15 @@ import { Canvas, extend, useFrame, useStore, useThree } from '@react-three/fiber
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { pickLocalizedName, useI18n } from '../../i18n';
 import { BuildingCutaway3D } from './BuildingCutaway3D';
+import {
+  resolveCampusLabelLayout,
+  type ProjectedBuildingAnchor,
+  type ScreenBox,
+} from './campusLabelLayout';
 import { CampusScene3D } from './CampusScene3D';
-import { useSpatialThemePalette } from './campusTheme';
+import { useSpatialThemePalette, readCampusEnvironmentPalette } from './campusTheme';
 import type {
   CampusBuildingItem,
   CounterFloorItem,
@@ -14,9 +20,13 @@ import type {
   RoomLandmarkLabels,
   SpatialLevel,
 } from './contracts';
+import { HUST_LANDMARKS } from './hustCampusLayout';
 import { RoomBlueprint3D } from './RoomBlueprint3D';
 import {
+  CAMPUS_CAMERA_FOV,
+  CAMPUS_DEFAULT_CAMERA_POSITION,
   buildCameraPresetKey,
+  computeCampusFramingScale,
   computeZoomedCameraPosition,
   getCameraPreset,
   type CameraPreset,
@@ -58,6 +68,7 @@ export interface SpatialCanvas3DProps {
 }
 
 const FIRST_FRAME_WATCHDOG_MS = 4000;
+const BUILDING_BASE_Y = 0.05;
 
 function FirstFrameNotifier({ onFirstFrame }: { readonly onFirstFrame: () => void }) {
   const notifiedRef = useRef(false);
@@ -116,17 +127,283 @@ function SceneInvalidator({
   return null;
 }
 
+function getBuildingExtentBounds(building: CampusBuildingItem): {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+} {
+  if (building.footprintPolygon && building.footprintPolygon.length > 0) {
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minZ = Number.POSITIVE_INFINITY;
+    let maxZ = Number.NEGATIVE_INFINITY;
+    for (const [dx, dz] of building.footprintPolygon) {
+      if (dx < minX) minX = dx;
+      if (dx > maxX) maxX = dx;
+      if (dz < minZ) minZ = dz;
+      if (dz > maxZ) maxZ = dz;
+    }
+    return { minX, maxX, minZ, maxZ };
+  }
+  const hw = Math.max(2, building.footprintW * 0.5);
+  const hd = Math.max(2, building.footprintD * 0.5);
+  return { minX: -hw, maxX: hw, minZ: -hd, maxZ: hd };
+}
+
+function computeProjectedBuildingAnchors(
+  buildings: readonly CampusBuildingItem[],
+  selectedBuildingCode: string | null,
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+): ProjectedBuildingAnchor[] {
+  if (width <= 0 || height <= 0) {
+    return [];
+  }
+  if (typeof camera.updateMatrixWorld === 'function') {
+    camera.updateMatrixWorld();
+  }
+
+  const cornerVec = new THREE.Vector3();
+  const anchorVec = new THREE.Vector3();
+
+  return buildings.map((building) => {
+    const maxY = BUILDING_BASE_Y + Math.max(2, building.height) + 0.45;
+    const ys = [BUILDING_BASE_Y, maxY];
+
+    let x0 = Number.POSITIVE_INFINITY;
+    let y0 = Number.POSITIVE_INFINITY;
+    let x1 = Number.NEGATIVE_INFINITY;
+    let y1 = Number.NEGATIVE_INFINITY;
+    let hasCornerInFront = false;
+
+    const projectWorldPoint = (wx: number, wy: number, wz: number): void => {
+      cornerVec.set(wx, wy, wz);
+      cornerVec.project(camera);
+      if (cornerVec.z >= -1 && cornerVec.z <= 1) {
+        hasCornerInFront = true;
+      }
+      const sx = (cornerVec.x * 0.5 + 0.5) * width;
+      const sy = (0.5 - cornerVec.y * 0.5) * height;
+      if (sx < x0) x0 = sx;
+      if (sx > x1) x1 = sx;
+      if (sy < y0) y0 = sy;
+      if (sy > y1) y1 = sy;
+    };
+
+    if (building.footprintPolygon && building.footprintPolygon.length >= 3) {
+      for (const [px, pz] of building.footprintPolygon) {
+        const wx = building.mapX + px;
+        const wz = building.mapZ + pz;
+        for (const ly of ys) {
+          projectWorldPoint(wx, ly, wz);
+        }
+      }
+    } else {
+      const ext = getBuildingExtentBounds(building);
+      const rotY = building.rotationY ?? 0;
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
+      for (const lx of [ext.minX, ext.maxX]) {
+        for (const lz of [ext.minZ, ext.maxZ]) {
+          const wx = building.mapX + lx * cosY + lz * sinY;
+          const wz = building.mapZ - lx * sinY + lz * cosY;
+          for (const ly of ys) {
+            projectWorldPoint(wx, ly, wz);
+          }
+        }
+      }
+    }
+
+    const roofAnchorY =
+      BUILDING_BASE_Y +
+      Math.max(2, building.height) +
+      (building.powerLinkEnabled ? 0.75 : 0.35);
+    anchorVec.set(building.mapX, roofAnchorY, building.mapZ);
+    anchorVec.project(camera);
+
+    const anchorX = (anchorVec.x * 0.5 + 0.5) * width;
+    const anchorY = (0.5 - anchorVec.y * 0.5) * height;
+    const inDepthFrustum = anchorVec.z >= -1 && anchorVec.z <= 1 && hasCornerInFront;
+    const inHorizontalBounds = x1 >= 0 && x0 <= width && y1 >= 0 && y0 <= height;
+    const visible =
+      inDepthFrustum &&
+      inHorizontalBounds &&
+      Number.isFinite(anchorX) &&
+      Number.isFinite(anchorY);
+
+    const buildingBox: ScreenBox = {
+      x0: Number.isFinite(x0) ? x0 : anchorX - 12,
+      y0: Number.isFinite(y0) ? y0 : anchorY - 12,
+      x1: Number.isFinite(x1) ? x1 : anchorX + 12,
+      y1: Number.isFinite(y1) ? y1 : anchorY + 12,
+    };
+
+    return {
+      code: building.code,
+      powerLinkEnabled: building.powerLinkEnabled,
+      availablePortsCount: building.availablePortsCount,
+      isSelected: building.code === selectedBuildingCode,
+      visible,
+      anchorX,
+      anchorY,
+      buildingBox,
+    };
+  });
+}
+
+function computeProjectedObstacleBoxes(
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+): readonly ScreenBox[] {
+  if (width <= 0 || height <= 0) {
+    return [];
+  }
+  const hoTien = HUST_LANDMARKS.find((item) => item.id === 'ho-tien');
+  if (!hoTien) {
+    return [];
+  }
+  camera.updateMatrixWorld();
+  const hw = hoTien.footprint[0] * 0.5;
+  const hd = hoTien.footprint[1] * 0.5;
+  const vec = new THREE.Vector3();
+  let x0 = Number.POSITIVE_INFINITY;
+  let y0 = Number.POSITIVE_INFINITY;
+  let x1 = Number.NEGATIVE_INFINITY;
+  let y1 = Number.NEGATIVE_INFINITY;
+  let hasInFront = false;
+
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      vec.set(hoTien.position[0] + sx * hw, 0.1, hoTien.position[1] + sz * hd);
+      vec.project(camera);
+      if (vec.z >= -1 && vec.z <= 1) {
+        hasInFront = true;
+      }
+      const px = (vec.x * 0.5 + 0.5) * width;
+      const py = (0.5 - vec.y * 0.5) * height;
+      x0 = Math.min(x0, px);
+      x1 = Math.max(x1, px);
+      y0 = Math.min(y0, py);
+      y1 = Math.max(y1, py);
+    }
+  }
+
+  if (!hasInFront || !Number.isFinite(x0) || !Number.isFinite(y0)) {
+    return [];
+  }
+  return [{ x0, y0, x1, y1 }];
+}
+
+function buildQuantizedAnchorKey(
+  anchors: readonly ProjectedBuildingAnchor[],
+  width: number,
+  height: number,
+): string {
+  return (
+    `${Math.round(width)}x${Math.round(height)}|` +
+    anchors
+      .map(
+        (a) =>
+          `${a.code}:${a.visible ? 1 : 0}:${a.isSelected ? 1 : 0}:${a.availablePortsCount}:` +
+          `${Math.round(a.anchorX)},${Math.round(a.anchorY)},` +
+          `${Math.round(a.buildingBox.x0)},${Math.round(a.buildingBox.y0)},` +
+          `${Math.round(a.buildingBox.x1)},${Math.round(a.buildingBox.y1)}`,
+      )
+      .join(';')
+  );
+}
+
+function CampusPinProjector({
+  active,
+  buildings,
+  selectedBuildingCode,
+  viewportWidth,
+  viewportHeight,
+  onProjectionChange,
+}: {
+  readonly active: boolean;
+  readonly buildings: readonly CampusBuildingItem[];
+  readonly selectedBuildingCode: string | null;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly onProjectionChange: (
+    anchors: readonly ProjectedBuildingAnchor[],
+    obstacleBoxes: readonly ScreenBox[],
+  ) => void;
+}) {
+  const store = useStore();
+  const threeSize = useThree((state) => state.size);
+  const lastKeyRef = useRef<string>('');
+
+  const syncProjection = useCallback(
+    (cam: THREE.Camera | undefined) => {
+      if (!active) {
+        if (lastKeyRef.current !== 'inactive') {
+          lastKeyRef.current = 'inactive';
+          onProjectionChange([], []);
+        }
+        return;
+      }
+      if (!cam || typeof (cam as { projectionMatrix?: unknown }).projectionMatrix === 'undefined') {
+        return;
+      }
+      const w = viewportWidth > 0 ? viewportWidth : (threeSize?.width ?? 0);
+      const h = viewportHeight > 0 ? viewportHeight : (threeSize?.height ?? 0);
+      if (w <= 0 || h <= 0) {
+        return;
+      }
+      const nextAnchors = computeProjectedBuildingAnchors(
+        buildings,
+        selectedBuildingCode,
+        cam,
+        w,
+        h,
+      );
+      const nextObstacles = computeProjectedObstacleBoxes(cam, w, h);
+      const nextKey = buildQuantizedAnchorKey(nextAnchors, w, h);
+      if (nextKey !== lastKeyRef.current) {
+        lastKeyRef.current = nextKey;
+        onProjectionChange(nextAnchors, nextObstacles);
+      }
+    },
+    [
+      active,
+      buildings,
+      onProjectionChange,
+      selectedBuildingCode,
+      threeSize?.height,
+      threeSize?.width,
+      viewportHeight,
+      viewportWidth,
+    ],
+  );
+
+  useEffect(() => {
+    const cam = store.getState().camera;
+    syncProjection(cam);
+  }, [store, syncProjection]);
+
+  useFrame((state) => {
+    syncProjection(state.camera);
+  });
+
+  return null;
+}
+
 function CameraRig({
   preset,
   presetKey,
+  allowAspectReframe,
   reducedMotion,
   cameraSignal,
 }: {
   readonly preset: CameraPreset;
   readonly presetKey: string;
+  readonly allowAspectReframe: boolean;
   readonly reducedMotion: boolean;
-  readonly hasActiveDeskFilter?: boolean;
-  readonly roomLandmarkLabels?: RoomLandmarkLabels;
   readonly cameraSignal: CameraControlSignal;
 }) {
   const store = useStore();
@@ -135,16 +412,23 @@ function CameraRig({
   const desiredPosRef = useRef(new THREE.Vector3(...preset.position));
   const desiredTargetRef = useRef(new THREE.Vector3(...preset.target));
   const isTransitioningRef = useRef(true);
+  const userHasInteractedRef = useRef(false);
+  const hasSnappedInitialAspectRef = useRef(false);
   const prevPresetKeyRef = useRef(presetKey);
   const prevSignalSeqRef = useRef(cameraSignal.seq);
+  const prevPresetPosKeyRef = useRef(preset.position.join(','));
 
   useEffect(() => {
     const presetChanged = prevPresetKeyRef.current !== presetKey;
     const signalChanged = prevSignalSeqRef.current !== cameraSignal.seq;
+    const presetPosKey = preset.position.join(',');
+    const aspectChanged = prevPresetPosKeyRef.current !== presetPosKey;
+    prevPresetPosKeyRef.current = presetPosKey;
 
     if (presetChanged) {
       prevPresetKeyRef.current = presetKey;
       prevSignalSeqRef.current = cameraSignal.seq;
+      userHasInteractedRef.current = false;
       const [px, py, pz] = preset.position;
       const [tx, ty, tz] = preset.target;
       desiredPosRef.current.set(px, py, pz);
@@ -157,11 +441,13 @@ function CameraRig({
     if (signalChanged) {
       prevSignalSeqRef.current = cameraSignal.seq;
       if (cameraSignal.zoomFactor === 1) {
+        userHasInteractedRef.current = false;
         const [px, py, pz] = preset.position;
         const [tx, ty, tz] = preset.target;
         desiredPosRef.current.set(px, py, pz);
         desiredTargetRef.current.set(tx, ty, tz);
       } else {
+        userHasInteractedRef.current = true;
         const activeCamera = store.getState().camera;
         const activeControls = controlsRef.current;
         const currentTarget: readonly [number, number, number] = isTransitioningRef.current
@@ -196,8 +482,27 @@ function CameraRig({
       }
       isTransitioningRef.current = true;
       invalidate();
+      return;
     }
-  }, [cameraSignal, invalidate, preset, presetKey, store]);
+
+    if (aspectChanged && allowAspectReframe && !userHasInteractedRef.current) {
+      const [px, py, pz] = preset.position;
+      const [tx, ty, tz] = preset.target;
+      desiredPosRef.current.set(px, py, pz);
+      desiredTargetRef.current.set(tx, ty, tz);
+      if (!hasSnappedInitialAspectRef.current) {
+        hasSnappedInitialAspectRef.current = true;
+        const activeCamera = store.getState().camera;
+        activeCamera.position.set(px, py, pz);
+        controlsRef.current?.target.set(tx, ty, tz);
+        controlsRef.current?.update();
+        isTransitioningRef.current = false;
+      } else {
+        isTransitioningRef.current = true;
+      }
+      invalidate();
+    }
+  }, [allowAspectReframe, cameraSignal, invalidate, preset, presetKey, store]);
 
   useEffect(() => {
     const controls = controlsRef.current;
@@ -205,6 +510,7 @@ function CameraRig({
       return undefined;
     }
     const handleStart = (): void => {
+      userHasInteractedRef.current = true;
       isTransitioningRef.current = false;
     };
     const handleChange = (): void => {
@@ -262,10 +568,54 @@ function CameraRig({
     [camera, domElement],
   );
 
+  // Only zoom the 3D scene on intentional Ctrl/Meta + wheel so plain vertical scroll stays unlocked.
+  useEffect(() => {
+    const targetElement = domElement;
+    if (!targetElement || typeof targetElement.addEventListener !== 'function') {
+      return undefined;
+    }
+    const handleWheel = (event: WheelEvent): void => {
+      if (!event.ctrlKey && !event.metaKey) {
+        // Stop OrbitControls from zooming on plain wheel while leaving browser page scrolling unprevented.
+        event.stopImmediatePropagation();
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const activeCamera = store.getState().camera;
+      const activeControls = controlsRef.current;
+      const zoomFactor = event.deltaY < 0 ? 0.88 : 1.14;
+      const currentTarget: readonly [number, number, number] = activeControls
+        ? [activeControls.target.x, activeControls.target.y, activeControls.target.z]
+        : preset.target;
+      const [nx, ny, nz] = computeZoomedCameraPosition({
+        currentPosition: [activeCamera.position.x, activeCamera.position.y, activeCamera.position.z],
+        currentTarget,
+        fallbackPosition: preset.position,
+        fallbackTarget: preset.target,
+        zoomFactor,
+        minDistance: preset.minDistance,
+        maxDistance: preset.maxDistance,
+      });
+      activeCamera.position.set(nx, ny, nz);
+      desiredPosRef.current.set(nx, ny, nz);
+      desiredTargetRef.current.set(currentTarget[0], currentTarget[1], currentTarget[2]);
+      isTransitioningRef.current = false;
+      activeControls?.update();
+      invalidate();
+    };
+    targetElement.addEventListener('wheel', handleWheel, { passive: false, capture: true });
+    return () => {
+      targetElement.removeEventListener('wheel', handleWheel, { capture: true });
+    };
+  }, [domElement, invalidate, preset, store]);
+
   return (
     <OrbitControlsElement
       ref={controlsRef}
       args={orbitArgs}
+      enableZoom={true}
+      touches={{ ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN }}
       enableDamping={!reducedMotion}
       dampingFactor={0.08}
       minDistance={preset.minDistance}
@@ -297,6 +647,7 @@ function SceneLevelContent({
   reducedMotion,
   hasActiveDeskFilter,
   roomLandmarkLabels,
+  framingScale,
 }: {
   readonly level: SpatialLevel;
   readonly buildings: readonly CampusBuildingItem[];
@@ -318,6 +669,7 @@ function SceneLevelContent({
   readonly reducedMotion: boolean;
   readonly hasActiveDeskFilter: boolean;
   readonly roomLandmarkLabels?: RoomLandmarkLabels;
+  readonly framingScale: number;
 }) {
   const invalidate = useThree((state) => state.invalidate);
 
@@ -330,6 +682,7 @@ function SceneLevelContent({
           onSelectBuilding={onSelectBuilding}
           palette={palette}
           reducedMotion={reducedMotion}
+          framingScale={framingScale}
           onInvalidate={invalidate}
         />
       )}
@@ -392,6 +745,7 @@ export default function SpatialCanvas3D({
   loadingLabel = 'Loading 3D scene...',
   ariaLabel,
 }: SpatialCanvas3DProps) {
+  const { language, t } = useI18n();
   const palette = useSpatialThemePalette();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasCleanupRef = useRef<(() => void) | null>(null);
@@ -400,6 +754,25 @@ export default function SpatialCanvas3D({
   const onWebGLContextRestoredRef = useRef(onWebGLContextRestored);
   const onRenderStallRef = useRef(onRenderStall);
   const [isFirstFrameReady, setIsFirstFrameReady] = useState(false);
+  const [viewportSize, setViewportSize] = useState<{
+    readonly width: number;
+    readonly height: number;
+  }>({ width: 0, height: 0 });
+  const [projectedAnchors, setProjectedAnchors] = useState<
+    readonly ProjectedBuildingAnchor[]
+  >([]);
+  const [projectedObstacles, setProjectedObstacles] = useState<readonly ScreenBox[]>([]);
+
+  const handleProjectionChange = useCallback(
+    (
+      nextAnchors: readonly ProjectedBuildingAnchor[],
+      nextObstacles: readonly ScreenBox[],
+    ) => {
+      setProjectedAnchors(nextAnchors);
+      setProjectedObstacles(nextObstacles);
+    },
+    [],
+  );
 
   useEffect(() => {
     onWebGLContextLostRef.current = onWebGLContextLost;
@@ -417,6 +790,17 @@ export default function SpatialCanvas3D({
       return undefined;
     }
 
+    const syncHostSize = (): void => {
+      const nextW = hostEl.clientWidth;
+      const nextH = hostEl.clientHeight;
+      setViewportSize((prev) =>
+        prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH },
+      );
+    };
+    syncHostSize();
+
     const handleCreationError = (event: Event): void => {
       event.preventDefault();
       (onRenderStallRef.current ?? onWebGLContextLostRef.current)();
@@ -426,6 +810,7 @@ export default function SpatialCanvas3D({
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver === 'function') {
       observer = new ResizeObserver(() => {
+        syncHostSize();
         invalidateRef.current?.();
       });
       observer.observe(hostEl);
@@ -462,6 +847,11 @@ export default function SpatialCanvas3D({
     [buildings, selectedBuildingCode],
   );
 
+  const buildingByCode = useMemo(
+    () => new Map(buildings.map((item) => [item.code, item])),
+    [buildings],
+  );
+
   const hasSelectedBuilding = selectedBuilding !== null;
   const buildingMapX = selectedBuilding?.mapX ?? null;
   const buildingMapZ = selectedBuilding?.mapZ ?? null;
@@ -475,6 +865,13 @@ export default function SpatialCanvas3D({
     selectedRoom,
   );
 
+  const viewportAspect =
+    viewportSize.width > 0 && viewportSize.height > 0
+      ? viewportSize.width / viewportSize.height
+      : undefined;
+
+  const framingScale = computeCampusFramingScale(viewportAspect);
+
   const cameraPreset = useMemo(
     () =>
       getCameraPreset({
@@ -485,6 +882,7 @@ export default function SpatialCanvas3D({
         buildingFloors,
         selectedFloorNumber,
         hasSelectedRoom,
+        viewportAspect,
       }),
     [
       level,
@@ -494,8 +892,26 @@ export default function SpatialCanvas3D({
       buildingFloors,
       selectedFloorNumber,
       hasSelectedRoom,
+      viewportAspect,
     ],
   );
+
+  const envPalette = useMemo(
+    () => readCampusEnvironmentPalette(palette.isDark),
+    [palette.isDark],
+  );
+
+  const labelLayout = useMemo(() => {
+    if (level !== 'campus' || projectedAnchors.length === 0) {
+      return { placed: [], omittedCodes: [] };
+    }
+    const w = viewportSize.width > 0 ? viewportSize.width : 989;
+    const h = viewportSize.height > 0 ? viewportSize.height : 320;
+    return resolveCampusLabelLayout(projectedAnchors, w, h, projectedObstacles);
+  }, [level, projectedAnchors, projectedObstacles, viewportSize.height, viewportSize.width]);
+
+  const effectiveOverlayW = viewportSize.width > 0 ? viewportSize.width : 989;
+  const effectiveOverlayH = viewportSize.height > 0 ? viewportSize.height : 320;
 
   return (
     <div ref={hostRef} className="pl-spatial-canvas-host" role="region" aria-label={ariaLabel}>
@@ -508,11 +924,22 @@ export default function SpatialCanvas3D({
         frameloop="demand"
         shadows
         dpr={[1, 1.5]}
-        camera={{ position: [0, 58, 72], fov: 42, near: 0.5, far: 400 }}
+        camera={{
+          position: [
+            CAMPUS_DEFAULT_CAMERA_POSITION[0],
+            CAMPUS_DEFAULT_CAMERA_POSITION[1],
+            CAMPUS_DEFAULT_CAMERA_POSITION[2],
+          ],
+          fov: CAMPUS_CAMERA_FOV,
+          near: 0.5,
+          far: 1400,
+        }}
         gl={{
           antialias: true,
           powerPreference: 'high-performance',
           preserveDrawingBuffer: false,
+          toneMapping: THREE.ACESFilmicToneMapping,
+          toneMappingExposure: palette.isDark ? 1.0 : 1.04,
         }}
         onCreated={({ gl, invalidate }) => {
           invalidateRef.current = invalidate;
@@ -549,22 +976,42 @@ export default function SpatialCanvas3D({
           desks={desks}
           isDark={palette.isDark}
         />
-        <color attach="background" args={[palette.bgCanvas.getHex()]} />
-        <ambientLight intensity={palette.isDark ? 0.65 : 0.78} />
+        <color attach="background" args={[envPalette.fogColor.getHex()]} />
+        <ambientLight intensity={palette.isDark ? 0.42 : 0.26} />
         <directionalLight
-          position={[48, 74, 38]}
-          intensity={palette.isDark ? 0.95 : 1.15}
+          color={envPalette.sunColor}
+          position={[58, 78, 52]}
+          intensity={palette.isDark ? 1.08 : 1.42}
           castShadow
-          shadow-mapSize-width={1024}
-          shadow-mapSize-height={1024}
+          shadow-mapSize={[1024, 1024]}
+          shadow-bias={-0.0004}
+          shadow-normalBias={0.03}
+          shadow-camera-left={-76}
+          shadow-camera-right={76}
+          shadow-camera-top={76}
+          shadow-camera-bottom={-76}
+          shadow-camera-near={10}
+          shadow-camera-far={230}
         />
-        <hemisphereLight args={[palette.bgSurface, palette.bgSubtle, 0.45]} />
+        <hemisphereLight
+          args={[envPalette.hemiSky, envPalette.hemiGround, palette.isDark ? 0.85 : 0.68]}
+        />
 
         <CameraRig
           preset={cameraPreset}
           presetKey={cameraPresetKey}
+          allowAspectReframe={level === 'campus' && !hasSelectedBuilding}
           reducedMotion={reducedMotion}
           cameraSignal={cameraSignal}
+        />
+
+        <CampusPinProjector
+          active={level === 'campus'}
+          buildings={buildings}
+          selectedBuildingCode={selectedBuildingCode}
+          viewportWidth={viewportSize.width}
+          viewportHeight={viewportSize.height}
+          onProjectionChange={handleProjectionChange}
         />
 
         <SceneLevelContent
@@ -588,8 +1035,101 @@ export default function SpatialCanvas3D({
           reducedMotion={reducedMotion}
           hasActiveDeskFilter={hasActiveDeskFilter}
           roomLandmarkLabels={roomLandmarkLabels}
+          framingScale={framingScale}
         />
       </Canvas>
+
+      {level === 'campus' && labelLayout.placed.length > 0 && (
+        <div
+          className="pl-spatial-pin-overlay"
+          data-testid="campus-pin-overlay"
+        >
+          <svg
+            className="pl-spatial-pin-leaders"
+            viewBox={`0 0 ${effectiveOverlayW} ${effectiveOverlayH}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            {labelLayout.placed.map((pin) => (
+              <g key={`leader-${pin.code}`}>
+                <line
+                  x1={pin.leaderStartX}
+                  y1={pin.leaderStartY}
+                  x2={pin.anchorX}
+                  y2={pin.anchorY}
+                  className={[
+                    'pl-spatial-pin-line',
+                    pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                    pin.isSelected ? 'is-selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                />
+                <circle
+                  cx={pin.anchorX}
+                  cy={pin.anchorY}
+                  r={pin.powerLinkEnabled ? 2.8 : 2.1}
+                  className={[
+                    'pl-spatial-pin-dot',
+                    pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                    pin.isSelected ? 'is-selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                />
+              </g>
+            ))}
+          </svg>
+          {labelLayout.placed.map((pin) => {
+            const building = buildingByCode.get(pin.code);
+            const pinAria = building
+              ? `${building.code} — ${pickLocalizedName(language, building)}, ${
+                  building.powerLinkEnabled
+                    ? t.spatial.buildingSummaryPorts(
+                        building.availablePortsCount,
+                        building.totalDesks,
+                      )
+                    : t.campus.contextualBuildingBadge
+                }`
+              : pin.code;
+
+            return (
+              <button
+                key={pin.code}
+                type="button"
+                data-pin-code={pin.code}
+                className={[
+                  'pl-spatial-pin',
+                  pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                  pin.isSelected ? 'is-selected' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                style={{
+                  left: `${pin.centerX}px`,
+                  top: `${pin.centerY}px`,
+                  width: `${pin.width}px`,
+                  height: `${pin.height}px`,
+                }}
+                aria-pressed={pin.isSelected}
+                aria-label={pinAria}
+                onClick={() => onSelectBuilding(pin.code)}
+              >
+                {pin.powerLinkEnabled && (
+                  <span className="pl-spatial-pin-dot-inline" aria-hidden="true" />
+                )}
+                <span className="pl-spatial-pin-code">{pin.code}</span>
+                {pin.powerLinkEnabled && (
+                  <span className="pl-spatial-pin-ports pl-tabular">
+                    {t.spatial.blueprint.freePortsBadge(pin.availablePortsCount)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

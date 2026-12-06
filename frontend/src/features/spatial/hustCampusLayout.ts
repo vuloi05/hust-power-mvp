@@ -1,6 +1,7 @@
 import type { BuildingZone, RoomProfile } from '../../api/types';
 import type {
   CampusBuildingItem,
+  CampusPolygon,
   DeskItem,
   NormalizedRoomQuery,
   RoomDetailItem,
@@ -20,7 +21,7 @@ export interface CampusStreet {
   readonly id: string;
   readonly nameKey: 'daiCoViet' | 'giaiPhong' | 'tranDaiNghia' | 'taQuangBuu' | 'leThanhNghi';
   readonly side: StreetSide;
-  readonly points: readonly [readonly [number, number], readonly [number, number]];
+  readonly points: readonly (readonly [number, number])[];
   readonly width: number;
 }
 
@@ -43,6 +44,8 @@ export interface CampusLandmark {
   readonly type: CampusLandmarkType;
   readonly position: readonly [number, number];
   readonly footprint: readonly [number, number];
+  readonly rotationY?: number;
+  readonly polygon?: CampusPolygon;
 }
 
 export interface NearestPowerLinkResult {
@@ -81,12 +84,49 @@ export interface RoomBlueprintGeometry {
   readonly desks: readonly PositionedDeskGeometry[];
 }
 
+const DEG_TO_RAD = Math.PI / 180;
+
+export function rotateLocalPoint(
+  x: number,
+  z: number,
+  rotationY: number,
+): readonly [number, number] {
+  const cosR = Math.cos(rotationY);
+  const sinR = Math.sin(rotationY);
+  return [
+    Math.round((x * cosR + z * sinR) * 100) / 100,
+    Math.round((-x * sinR + z * cosR) * 100) / 100,
+  ];
+}
+
+export function rotateLocalPolygon(
+  polygon: CampusPolygon,
+  rotationY: number,
+): CampusPolygon {
+  return polygon.map(([x, z]) => rotateLocalPoint(x, z, rotationY));
+}
+
+function makeRectPolygon(
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): CampusPolygon {
+  return [
+    [minX, minZ],
+    [maxX, minZ],
+    [maxX, maxZ],
+    [minX, maxZ],
+  ];
+}
+
+// Tangent-plane North-up scale derived from OpenStreetMap HUST campus data (1 unit = 6.0 m).
 export const HUST_CAMPUS_BOUNDS: CampusBounds = {
-  minX: -62,
-  maxX: 62,
-  minZ: -62,
-  maxZ: 62,
-  scaleMetersPerUnit: 4.2,
+  minX: -68,
+  maxX: 68,
+  minZ: -64,
+  maxZ: 64,
+  scaleMetersPerUnit: 6.0,
 };
 
 export const HUST_STREETS: readonly CampusStreet[] = [
@@ -95,50 +135,65 @@ export const HUST_STREETS: readonly CampusStreet[] = [
     nameKey: 'daiCoViet',
     side: 'NORTH',
     points: [
-      [-64, -56],
-      [64, -56],
+      [-64, -52.5],
+      [-30, -54.0],
+      [-4, -56.5],
+      [44, -63.8],
     ],
-    width: 5.5,
+    width: 4.8,
   },
   {
     id: 'giai-phong',
     nameKey: 'giaiPhong',
     side: 'WEST',
     points: [
-      [-56, -64],
-      [-56, 64],
+      [-58.5, -62],
+      [-59.0, 0],
+      [-59.5, 62],
     ],
-    width: 6.0,
+    width: 5.2,
   },
   {
     id: 'tran-dai-nghia',
     nameKey: 'tranDaiNghia',
     side: 'EAST',
     points: [
-      [56, -64],
-      [56, 64],
+      [-14.5, -51.5],
+      [1.5, -42.5],
+      [13.0, -27.0],
+      [13.0, -7.0],
+      [10.0, 4.0],
+      [-1.0, 18.0],
+      [-3.5, 31.0],
+      [1.5, 52.0],
     ],
-    width: 4.2,
+    width: 3.4,
   },
   {
     id: 'ta-quang-buu',
     nameKey: 'taQuangBuu',
     side: 'INTERNAL_SOUTH',
     points: [
-      [-56, 24],
-      [56, 24],
+      [44.0, -63.8],
+      [41.0, -22.0],
+      [40.0, 10.0],
+      [53.4, 25.7],
+      [66.0, 42.0],
     ],
-    width: 4.0,
+    width: 3.8,
   },
   {
     id: 'le-thanh-nghi',
     nameKey: 'leThanhNghi',
     side: 'SOUTH',
     points: [
-      [-64, 57],
-      [64, 57],
+      [-59.5, 52.5],
+      [1.5, 52.2],
+      [23.6, 52.1],
+      [53.4, 25.7],
+      [68.0, 24.5],
     ],
-    width: 4.8,
+    width: 4.4,
   },
 ];
 
@@ -147,7 +202,7 @@ export const HUST_GATES: readonly CampusGate[] = [
     id: 'parabol-gate',
     nameKey: 'parabolGate',
     road: 'Giai Phong',
-    position: [-50, -34],
+    position: [-53.5, -6.8],
     rotationY: Math.PI / 2,
     landmarkType: 'PARABOL_ARCH',
   },
@@ -155,7 +210,7 @@ export const HUST_GATES: readonly CampusGate[] = [
     id: 'main-gate-1',
     nameKey: 'mainGate1',
     road: 'Dai Co Viet',
-    position: [-12, -53],
+    position: [-30.5, -52.5],
     rotationY: 0,
     landmarkType: 'GATE_ARCH',
   },
@@ -163,34 +218,291 @@ export const HUST_GATES: readonly CampusGate[] = [
     id: 'tdn-gate',
     nameKey: 'tdnGate',
     road: 'Tran Dai Nghia',
-    position: [53, -8],
+    position: [11.0, -6.5],
     rotationY: -Math.PI / 2,
     landmarkType: 'GATE_ARCH',
   },
 ];
+
+export const HUST_TQB_PLAZA_POLYGON: CampusPolygon = [
+  [6.75, 3.82],
+  [4.39, 3.76],
+  [4.44, 1.57],
+  [-4.73, 1.36],
+  [-4.77, 3.04],
+  [-6.99, 2.99],
+  [-6.73, -3.18],
+  [-6.07, -3.82],
+  [6.07, -3.69],
+  [6.95, -2.75],
+];
+
+export const HUST_TQB_PLAZA_CENTER: readonly [number, number] = [-13.1, -1.8];
 
 export const HUST_LANDMARKS: readonly CampusLandmark[] = [
   {
     id: 'c1-plaza',
     nameKey: 'c1Plaza',
     type: 'PLAZA',
-    position: [-16, -34],
-    footprint: [24, 14],
+    position: [-30.6, -29.4],
+    footprint: [10.9, 17.6],
+    polygon: [
+      [-4.75, -8.76],
+      [-5.29, -8.16],
+      [-5.54, 8.14],
+      [-5.14, 8.62],
+      [-4.75, 8.74],
+      [4.59, 8.81],
+      [5.11, 8.3],
+      [5.36, -7.44],
+      [5.14, -8.07],
+      [4.1, -8.63],
+    ],
   },
   {
     id: 'ho-tien',
     nameKey: 'hoTien',
     type: 'WATER',
-    position: [-10, -8],
-    footprint: [18, 12],
+    position: [-26.8, 10.1],
+    footprint: [10.8, 13.7],
+    polygon: [
+      [5.25, -4.76],
+      [4.45, -5.67],
+      [3.08, -6.12],
+      [-3.06, -6.88],
+      [-4.36, -6.1],
+      [-4.95, -4.66],
+      [-5.39, 2.39],
+      [-5.1, 4.88],
+      [-3.76, 6.12],
+      [-2.97, 6.32],
+      [2.56, 6.85],
+      [3.98, 6.37],
+      [4.86, 4.56],
+    ],
   },
   {
     id: 'hust-stadium',
     nameKey: 'hustStadium',
     type: 'STADIUM',
-    position: [-8, 40],
-    footprint: [32, 22],
+    position: [51.3, 45.2],
+    footprint: [24.4, 24.7],
+    rotationY: 42 * DEG_TO_RAD,
   },
+];
+
+const C1_POLYGON: CampusPolygon = [
+  [-13.53, -0.67],
+  [-2.37, -0.63],
+  [-2.36, -2.55],
+  [1.39, -2.54],
+  [1.38, -0.62],
+  [14.15, -0.53],
+  [14.14, 2.34],
+  [7.7, 2.59],
+  [7.7, 1.67],
+  [0.91, 1.64],
+  [0.91, 2.23],
+  [-2.21, 2.21],
+  [-2.21, 1.54],
+  [-10.73, 1.5],
+  [-10.73, 2.22],
+  [-13.55, 2.21],
+  [-13.55, 1.31],
+  [-14.16, 1.31],
+  [-14.16, 0.41],
+  [-13.53, 0.41],
+];
+
+const C2_POLYGON: CampusPolygon = [
+  [2.88, -6.04],
+  [-2.84, -6.13],
+  [-3.01, 5.06],
+  [-2.49, 5.07],
+  [-2.5, 6.03],
+  [2.69, 6.11],
+];
+
+const C7_POLYGON: CampusPolygon = [
+  [-4.83, -7.73],
+  [-4.84, -4.32],
+  [1.13, -4.31],
+  [1.12, -1.68],
+  [-4.82, -1.69],
+  [-4.83, 1.48],
+  [1.07, 1.49],
+  [1.06, 4.28],
+  [-5.01, 4.27],
+  [-5.02, 7.65],
+  [4.92, 7.67],
+  [4.97, -7.7],
+];
+
+const C7_NORTH_TOWER_POLYGON: CampusPolygon = [
+  [1.12, -1.68],
+  [4.94, -1.67],
+  [4.95, -4.32],
+  [3.45, -4.33],
+  [3.45, -5.96],
+  [1.13, -5.97],
+];
+
+const C7_SOUTH_TOWER_POLYGON: CampusPolygon = [
+  [1.07, 1.49],
+  [4.94, 1.5],
+  [4.93, 4.39],
+  [3.14, 4.39],
+  [3.14, 5.85],
+  [1.06, 5.85],
+];
+
+const D3_POLYGON: CampusPolygon = [
+  [-6.01, -1.72],
+  [-6.06, 1.77],
+  [-4.05, 1.8],
+  [-4.05, 1.47],
+  [5.98, 1.59],
+  [6.01, -0.75],
+  [5.44, -1.39],
+  [3.19, -1.42],
+  [3.19, -0.8],
+  [-4.14, -0.89],
+  [-4.13, -1.69],
+];
+
+const D3_5_POLYGON: CampusPolygon = [
+  [1.28, -3.21],
+  [-1.29, -3.23],
+  [-1.35, 2.08],
+  [-0.76, 2.08],
+  [-0.78, 3.22],
+  [0.12, 3.23],
+  [0.47, 2.75],
+  [0.84, 2.08],
+  [1.23, 1.48],
+];
+
+const D5_POLYGON: CampusPolygon = [
+  [-5.04, -1.46],
+  [-5.07, 1.3],
+  [5.01, 1.41],
+  [5.04, -0.82],
+  [-3.04, -0.9],
+  [-3.04, -1.44],
+  [-3.62, -1.45],
+];
+
+const D4_POLYGON: CampusPolygon = [
+  [-3.82, 1.58],
+  [3.71, 1.82],
+  [3.82, -1.8],
+  [0.73, -1.89],
+  [0.67, -0.07],
+  [-3.76, -0.2],
+];
+
+const D6_POLYGON: CampusPolygon = [
+  [-5.16, -1.64],
+  [5.09, -1.47],
+  [5.08, 1.65],
+  [2.5, 0.54],
+  [-5.2, 0.36],
+];
+
+const D7_POLYGON: CampusPolygon = [
+  [2.81, -3.62],
+  [-3.68, 1.62],
+  [-5.12, 1.55],
+  [-5.23, 3.35],
+  [-2.83, 3.51],
+  [5.08, -3.1],
+  [4.5, -3.6],
+];
+
+const D8_POLYGON: CampusPolygon = [
+  [-5.4, -1.89],
+  [5.44, -1.6],
+  [5.38, 1.93],
+  [-5.44, 1.75],
+];
+
+const D9_POLYGON: CampusPolygon = [
+  [-7.34, -2.31],
+  [-5.45, -2.21],
+  [-5.5, -1.18],
+  [2.98, -0.68],
+  [3.01, -1.14],
+  [5.59, -0.99],
+  [5.67, -2.26],
+  [7.54, -2.15],
+  [7.29, 2.25],
+  [3, 2.01],
+  [3.03, 1.64],
+  [-5.66, 1.14],
+  [-5.68, 1.44],
+  [-7.55, 1.32],
+];
+
+const TQB_POLYGON: CampusPolygon = [
+  [-6.79, -2.71],
+  [-4.57, -2.66],
+  [-4.53, -4.33],
+  [4.64, -4.13],
+  [4.59, -1.94],
+  [6.95, -1.88],
+  [6.8, 4.4],
+  [-6.94, 4.09],
+];
+
+const TQB_TOWER_POLYGON: CampusPolygon = [
+  [-4.1, -1.8],
+  [4.1, -1.65],
+  [4.0, 2.95],
+  [-4.18, 2.8],
+];
+
+const B1_POLYGON: CampusPolygon = [
+  [-5.82, -4.79],
+  [-2.27, -0.69],
+  [-0.33, -1.24],
+  [1.68, -0.51],
+  [5.85, -4.18],
+  [7.22, -2.63],
+  [1.62, 2.3],
+  [2.2, 2.96],
+  [0.01, 4.88],
+  [-7.37, -3.42],
+];
+
+const B1_TOWER_POLYGON: CampusPolygon = [
+  [3.66, -2.25],
+  [1.68, -0.51],
+  [-0.5, 1.28],
+  [-3.69, -2.4],
+  [-5.24, -1.02],
+  [0.01, 4.88],
+  [2.2, 2.96],
+  [1.62, 2.3],
+  [5.02, -0.69],
+];
+
+const TC_POLYGON: CampusPolygon = [
+  [6.77, -0.44],
+  [0.23, -7.72],
+  [-1.29, -6.36],
+  [-1.68, -6.79],
+  [-6.96, -2.1],
+  [-5.82, -0.83],
+  [-6.27, -0.43],
+  [-2.41, 3.87],
+  [-5, 6.17],
+  [-3.63, 7.7],
+  [0.87, 3.71],
+  [-0.31, 2.39],
+  [-0.62, 2.67],
+  [-3.96, -1.04],
+  [0.07, -4.63],
+  [5.14, 1.01],
 ];
 
 export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
@@ -203,14 +515,91 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     powerLinkEnabled: true,
     lendingCounterCode: 'D9-T1',
     floors: 5,
-    mapX: 18,
-    mapZ: 10,
-    footprintW: 16,
-    footprintD: 7.5,
-    height: 5.0,
+    mapX: -13.3,
+    mapZ: 15.4,
+    footprintW: 15.1,
+    footprintD: 4.6,
+    height: 3.9,
+    rotationY: -3.3 * DEG_TO_RAD,
+    roofStyle: 'flat',
     silhouetteType: 'LECTURE_SLAB_HIGHLIGHT',
+    footprintPolygon: D9_POLYGON,
+    parts: [
+      {
+        id: 'd9-plinth',
+        kind: 'plinth',
+        polygon: D9_POLYGON,
+        yStart: 0,
+        yEnd: 0.24,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd9-main',
+        kind: 'wing',
+        polygon: D9_POLYGON,
+        yStart: 0.24,
+        yEnd: 3.9,
+        floors: 5,
+        material: 'masonry',
+      },
+      {
+        id: 'd9-portico',
+        kind: 'portico',
+        polygon: rotateLocalPolygon(makeRectPolygon(-2.7, 2.7, -1.65, -0.65), -3.3 * DEG_TO_RAD),
+        yStart: 0,
+        yEnd: 0.82,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd9-canopy',
+        kind: 'canopy',
+        polygon: rotateLocalPolygon(makeRectPolygon(-2.1, 2.1, -1.75, -0.8), -3.3 * DEG_TO_RAD),
+        yStart: 0.82,
+        yEnd: 1.08,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'd9-cornice',
+        kind: 'roof-core',
+        polygon: D9_POLYGON,
+        yStart: 3.9,
+        yEnd: 4.1,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd9-roof-core',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-2.2, 2.2, -0.45, 0.95), -3.3 * DEG_TO_RAD),
+        yStart: 4.1,
+        yEnd: 4.48,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd9-hvac-w',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-6.9, -5.8, -1.35, 0.55), -3.3 * DEG_TO_RAD),
+        yStart: 3.9,
+        yEnd: 4.28,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd9-hvac-e',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(5.8, 7.0, -1.35, 0.7), -3.3 * DEG_TO_RAD),
+        yStart: 3.9,
+        yEnd: 4.28,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
-      '5-story lecture slab paired behind TQB with D7',
+      '5-story H-wing lecture hall south of TQB Library',
       'Large tiered halls D9-306, D9-401, D9-501',
     ],
     architecturalCueKeys: [
@@ -230,12 +619,80 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     powerLinkEnabled: true,
     lendingCounterCode: 'TQB-T3 / TQB-T4',
     floors: 10,
-    mapX: -2,
-    mapZ: 14,
-    footprintW: 20,
-    footprintD: 14,
-    height: 10.2,
+    mapX: -13.3,
+    mapZ: 3.9,
+    footprintW: 13.9,
+    footprintD: 8.7,
+    height: 8.0,
+    rotationY: 1.3 * DEG_TO_RAD,
+    roofStyle: 'stepped',
     silhouetteType: 'LIBRARY_PODIUM_TOWER',
+    footprintPolygon: TQB_POLYGON,
+    parts: [
+      {
+        id: 'tqb-plinth',
+        kind: 'plinth',
+        polygon: TQB_POLYGON,
+        yStart: 0,
+        yEnd: 0.26,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'tqb-podium',
+        kind: 'podium',
+        polygon: TQB_POLYGON,
+        yStart: 0.26,
+        yEnd: 3.9,
+        floors: 5,
+        material: 'masonry',
+      },
+      {
+        id: 'tqb-portico',
+        kind: 'portico',
+        polygon: rotateLocalPolygon(makeRectPolygon(-4.3, 4.3, -5.35, -4.15), 1.3 * DEG_TO_RAD),
+        yStart: 0,
+        yEnd: 1.32,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'tqb-portico-canopy',
+        kind: 'canopy',
+        polygon: rotateLocalPolygon(makeRectPolygon(-4.1, 4.1, -5.25, -4.15), 1.3 * DEG_TO_RAD),
+        yStart: 1.32,
+        yEnd: 1.68,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'tqb-tower',
+        kind: 'tower',
+        polygon: TQB_TOWER_POLYGON,
+        yStart: 3.9,
+        yEnd: 8.0,
+        floors: 5,
+        material: 'glass',
+      },
+      {
+        id: 'tqb-crown',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-4.05, 4.05, -1.75, 2.85), 1.3 * DEG_TO_RAD),
+        yStart: 8.0,
+        yEnd: 8.36,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'tqb-mechanical-core',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-2.6, 2.6, -0.7, 1.7), 1.3 * DEG_TO_RAD),
+        yStart: 8.36,
+        yEnd: 8.78,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       '10-story iconic library (37,000 m2)',
       'Reading and self-study floors T3-T5',
@@ -257,12 +714,62 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     powerLinkEnabled: true,
     lendingCounterCode: 'D4-T1',
     floors: 5,
-    mapX: -36,
-    mapZ: -18,
-    footprintW: 14,
-    footprintD: 7,
-    height: 5.0,
+    mapX: -49.0,
+    mapZ: 7.5,
+    footprintW: 7.6,
+    footprintD: 3.7,
+    height: 3.9,
+    rotationY: -1.8 * DEG_TO_RAD,
+    roofStyle: 'flat',
     silhouetteType: 'LECTURE_SLAB_HIGHLIGHT',
+    footprintPolygon: D4_POLYGON,
+    parts: [
+      {
+        id: 'd4-plinth',
+        kind: 'plinth',
+        polygon: D4_POLYGON,
+        yStart: 0,
+        yEnd: 0.22,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd4-main',
+        kind: 'wing',
+        polygon: D4_POLYGON,
+        yStart: 0.22,
+        yEnd: 3.9,
+        floors: 5,
+        material: 'masonry',
+      },
+      {
+        id: 'd4-canopy',
+        kind: 'canopy',
+        polygon: rotateLocalPolygon(makeRectPolygon(-2.8, -0.35, -0.78, 0.05), -1.8 * DEG_TO_RAD),
+        yStart: 0.72,
+        yEnd: 0.98,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'd4-cornice',
+        kind: 'roof-core',
+        polygon: D4_POLYGON,
+        yStart: 3.9,
+        yEnd: 4.08,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd4-roof-core',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(0.9, 3.35, -1.45, 1.25), -1.8 * DEG_TO_RAD),
+        yStart: 4.08,
+        yEnd: 4.42,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       'D4-D6-D8 cluster near Parabol Gate',
       'Compact 40-seat classrooms',
@@ -284,12 +791,76 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     powerLinkEnabled: true,
     lendingCounterCode: 'TC-T1',
     floors: 5,
-    mapX: 38,
-    mapZ: 44,
-    footprintW: 16,
-    footprintD: 9,
-    height: 5.0,
+    mapX: 27.9,
+    mapZ: 35.8,
+    footprintW: 13.7,
+    footprintD: 15.4,
+    height: 3.9,
+    rotationY: -42.0 * DEG_TO_RAD,
+    roofStyle: 'flat',
     silhouetteType: 'LECTURE_SLAB_HIGHLIGHT',
+    footprintPolygon: TC_POLYGON,
+    parts: [
+      {
+        id: 'tc-plinth',
+        kind: 'plinth',
+        polygon: TC_POLYGON,
+        yStart: 0,
+        yEnd: 0.22,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'tc-main',
+        kind: 'wing',
+        polygon: TC_POLYGON,
+        yStart: 0.22,
+        yEnd: 3.9,
+        floors: 5,
+        material: 'masonry',
+      },
+      {
+        id: 'tc-portico',
+        kind: 'portico',
+        polygon: rotateLocalPolygon(makeRectPolygon(-3.1, -1.7, -2.2, 0.6), -42.0 * DEG_TO_RAD),
+        yStart: 0,
+        yEnd: 0.92,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'tc-canopy',
+        kind: 'canopy',
+        polygon: rotateLocalPolygon(makeRectPolygon(-3.1, -1.5, -2.0, 0.4), -42.0 * DEG_TO_RAD),
+        yStart: 0.92,
+        yEnd: 1.18,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'tc-cornice',
+        kind: 'roof-core',
+        polygon: TC_POLYGON,
+        yStart: 3.9,
+        yEnd: 4.08,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'tc-roof-core',
+        kind: 'roof-core',
+        polygon: [
+          [-2.2, -4.6],
+          [0.2, -6.7],
+          [1.6, -5.2],
+          [-0.8, -3.1],
+        ],
+        yStart: 4.08,
+        yEnd: 4.44,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       '94A Le Thanh Nghi southeast corner',
       'Medium halls like TC-204 (156 seats)',
@@ -310,12 +881,71 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'CENTRAL_NORTH',
     powerLinkEnabled: false,
     floors: 4,
-    mapX: -12,
-    mapZ: -43,
-    footprintW: 34,
-    footprintD: 8,
-    height: 4.2,
+    mapX: -30.5,
+    mapZ: -44.3,
+    footprintW: 28.3,
+    footprintD: 5.2,
+    height: 3.2,
+    rotationY: 0,
+    roofStyle: 'stepped',
     silhouetteType: 'C1_WINGED_HALL',
+    footprintPolygon: C1_POLYGON,
+    parts: [
+      {
+        id: 'c1-plinth',
+        kind: 'plinth',
+        polygon: C1_POLYGON,
+        yStart: 0,
+        yEnd: 0.28,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'c1-main',
+        kind: 'wing',
+        polygon: C1_POLYGON,
+        yStart: 0.28,
+        yEnd: 3.2,
+        floors: 4,
+        material: 'masonry',
+      },
+      {
+        id: 'c1-portico-steps',
+        kind: 'portico',
+        polygon: makeRectPolygon(-2.35, 1.35, 1.55, 2.85),
+        yStart: 0,
+        yEnd: 0.9,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'c1-portico-canopy',
+        kind: 'canopy',
+        polygon: makeRectPolygon(-2.4, 1.4, 1.55, 2.75),
+        yStart: 0.9,
+        yEnd: 1.24,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'c1-cornice',
+        kind: 'roof-core',
+        polygon: C1_POLYGON,
+        yStart: 3.2,
+        yEnd: 3.42,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'c1-roof-crown',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(-2.35, 1.38, -2.5, 2.2),
+        yStart: 3.42,
+        yEnd: 3.78,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       'Soviet Constructivism 1965 horizontal wings',
       'Facing C1 Plaza and Dai Co Viet axis',
@@ -336,14 +966,73 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'CENTRAL_NORTH',
     powerLinkEnabled: false,
     floors: 3,
-    mapX: 12,
-    mapZ: -42,
-    footprintW: 12,
-    footprintD: 10,
-    height: 3.4,
+    mapX: -44.7,
+    mapZ: -32.3,
+    footprintW: 5.9,
+    footprintD: 12.2,
+    height: 2.5,
+    rotationY: 0,
+    roofStyle: 'sloped',
     silhouetteType: 'AUDITORIUM_BLOCK',
+    footprintPolygon: C2_POLYGON,
+    parts: [
+      {
+        id: 'c2-plinth',
+        kind: 'plinth',
+        polygon: C2_POLYGON,
+        yStart: 0,
+        yEnd: 0.22,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'c2-main',
+        kind: 'podium',
+        polygon: C2_POLYGON,
+        yStart: 0.22,
+        yEnd: 2.2,
+        floors: 3,
+        material: 'masonry',
+      },
+      {
+        id: 'c2-east-canopy',
+        kind: 'canopy',
+        polygon: makeRectPolygon(2.55, 3.55, -1.6, 1.6),
+        yStart: 0.68,
+        yEnd: 0.96,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'c2-sloped-roof-tier1',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(-2.75, 2.55, -5.8, 5.75),
+        yStart: 2.2,
+        yEnd: 2.58,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'c2-sloped-roof-tier2',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(-1.65, 1.55, -4.6, 4.55),
+        yStart: 2.58,
+        yEnd: 2.95,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'c2-crown',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(-0.85, 0.85, -2.8, 2.8),
+        yStart: 2.95,
+        yEnd: 3.18,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
-      'Sloped auditorium roof adjacent east of C1',
+      'Sloped auditorium roof adjacent west of C1 Plaza',
     ],
     architecturalCueKeys: [
       'building.c2.cue_auditorium_roof',
@@ -361,12 +1050,116 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'NORTHEAST',
     powerLinkEnabled: false,
     floors: 9,
-    mapX: 36,
-    mapZ: -34,
-    footprintW: 18,
-    footprintD: 16,
-    height: 9.2,
+    mapX: 2.4,
+    mapZ: -17.3,
+    footprintW: 10.0,
+    footprintD: 15.4,
+    height: 7.2,
+    rotationY: 0,
+    roofStyle: 'stepped',
     silhouetteType: 'E_SHAPED_TOWER',
+    footprintPolygon: C7_POLYGON,
+    parts: [
+      {
+        id: 'c7-plinth',
+        kind: 'plinth',
+        polygon: C7_POLYGON,
+        yStart: 0,
+        yEnd: 0.24,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'c7-e-base',
+        kind: 'podium',
+        polygon: C7_POLYGON,
+        yStart: 0.24,
+        yEnd: 4.8,
+        floors: 6,
+        material: 'glass',
+      },
+      {
+        id: 'c7-east-cladding-spine',
+        kind: 'wing',
+        polygon: makeRectPolygon(3.8, 4.95, -7.7, 7.65),
+        yStart: 0.24,
+        yEnd: 4.88,
+        floors: 6,
+        material: 'cladding',
+      },
+      {
+        id: 'c7-louvre-n',
+        kind: 'louvre',
+        polygon: makeRectPolygon(-4.85, -3.9, -7.85, -7.65),
+        yStart: 0.6,
+        yEnd: 4.7,
+        floors: 6,
+        material: 'cladding',
+      },
+      {
+        id: 'c7-louvre-c',
+        kind: 'louvre',
+        polygon: makeRectPolygon(-4.85, -3.9, -1.85, -1.62),
+        yStart: 0.6,
+        yEnd: 4.7,
+        floors: 6,
+        material: 'cladding',
+      },
+      {
+        id: 'c7-louvre-s',
+        kind: 'louvre',
+        polygon: makeRectPolygon(-5.0, -4.0, 7.55, 7.8),
+        yStart: 0.6,
+        yEnd: 4.7,
+        floors: 6,
+        material: 'cladding',
+      },
+      {
+        id: 'c7-east-canopy',
+        kind: 'canopy',
+        polygon: makeRectPolygon(4.9, 6.05, -1.5, 1.5),
+        yStart: 0.82,
+        yEnd: 1.12,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'c7-tower-north',
+        kind: 'tower',
+        polygon: C7_NORTH_TOWER_POLYGON,
+        yStart: 4.8,
+        yEnd: 7.2,
+        floors: 3,
+        material: 'glass',
+      },
+      {
+        id: 'c7-tower-south',
+        kind: 'tower',
+        polygon: C7_SOUTH_TOWER_POLYGON,
+        yStart: 4.8,
+        yEnd: 7.2,
+        floors: 3,
+        material: 'glass',
+      },
+      {
+        id: 'c7-penthouse-n',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(1.5, 4.5, -4.0, -2.2),
+        yStart: 7.2,
+        yEnd: 7.65,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'c7-penthouse-s',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(1.5, 4.5, 1.9, 3.8),
+        yStart: 7.2,
+        yEnd: 7.65,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       '9 floors + 1 basement (2023)',
       'E-shape footprint near 2 Tran Dai Nghia',
@@ -387,12 +1180,71 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'EAST_LECTURE',
     powerLinkEnabled: false,
     floors: 5,
-    mapX: 36,
-    mapZ: -12,
-    footprintW: 15,
-    footprintD: 7,
-    height: 5.0,
+    mapX: 1.9,
+    mapZ: -2.3,
+    footprintW: 12.1,
+    footprintD: 3.5,
+    height: 3.9,
+    rotationY: 0,
+    roofStyle: 'flat',
     silhouetteType: 'LECTURE_SLAB',
+    footprintPolygon: D3_POLYGON,
+    parts: [
+      {
+        id: 'd3-plinth',
+        kind: 'plinth',
+        polygon: D3_POLYGON,
+        yStart: 0,
+        yEnd: 0.2,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd3-main',
+        kind: 'wing',
+        polygon: D3_POLYGON,
+        yStart: 0.2,
+        yEnd: 3.9,
+        floors: 5,
+        material: 'masonry',
+      },
+      {
+        id: 'd3-canopy-n',
+        kind: 'canopy',
+        polygon: makeRectPolygon(-1.6, 1.6, -1.35, -0.7),
+        yStart: 0.72,
+        yEnd: 0.96,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'd3-canopy-court',
+        kind: 'canopy',
+        polygon: makeRectPolygon(-1.6, 1.6, 1.45, 2.05),
+        yStart: 0.72,
+        yEnd: 0.96,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'd3-cornice',
+        kind: 'roof-core',
+        polygon: D3_POLYGON,
+        yStart: 3.9,
+        yEnd: 4.08,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd3-roof',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(-2.0, 2.0, -0.6, 0.9),
+        yStart: 4.08,
+        yEnd: 4.42,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       'East cluster lecture slab near Tran Dai Nghia gate',
     ],
@@ -412,12 +1264,67 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'EAST_LECTURE',
     powerLinkEnabled: false,
     floors: 5,
-    mapX: 36,
-    mapZ: -4,
-    footprintW: 11,
-    footprintD: 8,
-    height: 5.0,
+    mapX: 6.6,
+    mapZ: 2.5,
+    footprintW: 2.6,
+    footprintD: 6.5,
+    height: 3.9,
+    rotationY: 0,
+    roofStyle: 'flat',
     silhouetteType: 'CONNECTOR_BRIDGE',
+    footprintPolygon: D3_5_POLYGON,
+    parts: [
+      {
+        id: 'd35-pier-n',
+        kind: 'podium',
+        polygon: makeRectPolygon(-1.0, 1.0, -2.9, -1.6),
+        yStart: 0,
+        yEnd: 0.78,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd35-pier-s',
+        kind: 'podium',
+        polygon: [
+          [-1.0, 1.3],
+          [0.9, 1.3],
+          [0.7, 2.5],
+          [-1.0, 2.5],
+        ],
+        yStart: 0,
+        yEnd: 0.78,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd35-bridge',
+        kind: 'wing',
+        polygon: D3_5_POLYGON,
+        yStart: 0.78,
+        yEnd: 3.9,
+        floors: 4,
+        material: 'masonry',
+      },
+      {
+        id: 'd35-stair-glass',
+        kind: 'tower',
+        polygon: makeRectPolygon(-1.35, -0.75, -1.0, 1.0),
+        yStart: 0.78,
+        yEnd: 3.9,
+        floors: 4,
+        material: 'glass',
+      },
+      {
+        id: 'd35-cornice',
+        kind: 'roof-core',
+        polygon: D3_5_POLYGON,
+        yStart: 3.9,
+        yEnd: 4.12,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       'Connector wing linking D3 and D5',
       'Rooms D3,5-xxx',
@@ -438,12 +1345,62 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'EAST_LECTURE',
     powerLinkEnabled: false,
     floors: 5,
-    mapX: 36,
-    mapZ: 4,
-    footprintW: 15,
-    footprintD: 7,
-    height: 5.0,
+    mapX: 0.8,
+    mapZ: 5.4,
+    footprintW: 10.1,
+    footprintD: 2.9,
+    height: 3.9,
+    rotationY: 0,
+    roofStyle: 'flat',
     silhouetteType: 'LECTURE_SLAB',
+    footprintPolygon: D5_POLYGON,
+    parts: [
+      {
+        id: 'd5-plinth',
+        kind: 'plinth',
+        polygon: D5_POLYGON,
+        yStart: 0,
+        yEnd: 0.2,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd5-main',
+        kind: 'wing',
+        polygon: D5_POLYGON,
+        yStart: 0.2,
+        yEnd: 3.9,
+        floors: 5,
+        material: 'masonry',
+      },
+      {
+        id: 'd5-canopy-court',
+        kind: 'canopy',
+        polygon: makeRectPolygon(-1.5, 1.5, -1.4, -0.8),
+        yStart: 0.72,
+        yEnd: 0.96,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'd5-cornice',
+        kind: 'roof-core',
+        polygon: D5_POLYGON,
+        yStart: 3.9,
+        yEnd: 4.08,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd5-roof',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(-1.8, 1.8, -0.6, 0.8),
+        yStart: 4.08,
+        yEnd: 4.42,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       'Parallel south of D3 along Tran Dai Nghia',
     ],
@@ -462,15 +1419,65 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     nameJa: 'D6講義棟',
     zone: 'WEST_LECTURE',
     powerLinkEnabled: false,
-    floors: 5,
-    mapX: -36,
-    mapZ: -6,
-    footprintW: 14,
-    footprintD: 7,
-    height: 5.0,
+    floors: 4,
+    mapX: -38.3,
+    mapZ: 6.5,
+    footprintW: 10.3,
+    footprintD: 3.3,
+    height: 3.2,
+    rotationY: 1.3 * DEG_TO_RAD,
+    roofStyle: 'flat',
     silhouetteType: 'LECTURE_SLAB',
+    footprintPolygon: D6_POLYGON,
+    parts: [
+      {
+        id: 'd6-plinth',
+        kind: 'plinth',
+        polygon: D6_POLYGON,
+        yStart: 0,
+        yEnd: 0.2,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd6-main',
+        kind: 'wing',
+        polygon: D6_POLYGON,
+        yStart: 0.2,
+        yEnd: 3.2,
+        floors: 4,
+        material: 'masonry',
+      },
+      {
+        id: 'd6-canopy',
+        kind: 'canopy',
+        polygon: rotateLocalPolygon(makeRectPolygon(2.8, 4.9, 0.5, 1.45), 1.3 * DEG_TO_RAD),
+        yStart: 0.68,
+        yEnd: 0.92,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'd6-cornice',
+        kind: 'roof-core',
+        polygon: D6_POLYGON,
+        yStart: 3.2,
+        yEnd: 3.36,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd6-roof',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-1.6, 2.0, -1.1, 0.05), 1.3 * DEG_TO_RAD),
+        yStart: 3.36,
+        yEnd: 3.62,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
-      'Parallel south of D4 in D4-D6-D8 cluster',
+      'Parallel north of D8 in D4-D6-D8 cluster',
     ],
     architecturalCueKeys: [
       'building.d6.cue_parallel_d4',
@@ -488,14 +1495,64 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'SOUTHEAST_LECTURE',
     powerLinkEnabled: false,
     floors: 5,
-    mapX: 16,
-    mapZ: -2,
-    footprintW: 13,
-    footprintD: 6.5,
-    height: 5.0,
+    mapX: 0.2,
+    mapZ: 10.4,
+    footprintW: 10.3,
+    footprintD: 4.0,
+    height: 3.9,
+    rotationY: 39.8 * DEG_TO_RAD,
+    roofStyle: 'flat',
     silhouetteType: 'LECTURE_SLAB',
+    footprintPolygon: D7_POLYGON,
+    parts: [
+      {
+        id: 'd7-plinth',
+        kind: 'plinth',
+        polygon: D7_POLYGON,
+        yStart: 0,
+        yEnd: 0.2,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd7-main',
+        kind: 'wing',
+        polygon: D7_POLYGON,
+        yStart: 0.2,
+        yEnd: 3.9,
+        floors: 5,
+        material: 'masonry',
+      },
+      {
+        id: 'd7-canopy',
+        kind: 'canopy',
+        polygon: rotateLocalPolygon(makeRectPolygon(-1.6, 1.6, 1.2, 2.0), 39.8 * DEG_TO_RAD),
+        yStart: 0.72,
+        yEnd: 0.96,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'd7-cornice',
+        kind: 'roof-core',
+        polygon: D7_POLYGON,
+        yStart: 3.9,
+        yEnd: 4.08,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd7-roof-core',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-2.1, 2.1, -0.8, 0.8), 39.8 * DEG_TO_RAD),
+        yStart: 4.08,
+        yEnd: 4.42,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
-      'Paired with D9 behind TQB Library near Ho Tien',
+      'Diagonal lecture slab along Tran Dai Nghia northeast of D9',
     ],
     architecturalCueKeys: [
       'building.d7.cue_paired_d9',
@@ -513,12 +1570,80 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     zone: 'WEST_LECTURE',
     powerLinkEnabled: false,
     floors: 11,
-    mapX: -36,
-    mapZ: 8,
-    footprintW: 16,
-    footprintD: 9,
-    height: 11.0,
+    mapX: -38.7,
+    mapZ: 12.8,
+    footprintW: 10.9,
+    footprintD: 3.8,
+    height: 8.8,
+    rotationY: -1.5 * DEG_TO_RAD,
+    roofStyle: 'stepped',
     silhouetteType: 'MODERN_HIGHRISE',
+    footprintPolygon: D8_POLYGON,
+    parts: [
+      {
+        id: 'd8-plinth',
+        kind: 'plinth',
+        polygon: D8_POLYGON,
+        yStart: 0,
+        yEnd: 0.24,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd8-podium',
+        kind: 'podium',
+        polygon: D8_POLYGON,
+        yStart: 0.24,
+        yEnd: 2.4,
+        floors: 3,
+        material: 'cladding',
+      },
+      {
+        id: 'd8-portico',
+        kind: 'portico',
+        polygon: rotateLocalPolygon(makeRectPolygon(1.8, 4.4, -2.35, -1.45), -1.5 * DEG_TO_RAD),
+        yStart: 0.24,
+        yEnd: 1.05,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'd8-tower',
+        kind: 'tower',
+        polygon: rotateLocalPolygon(makeRectPolygon(-4.9, 4.95, -1.52, 1.56), -1.5 * DEG_TO_RAD),
+        yStart: 2.4,
+        yEnd: 8.8,
+        floors: 8,
+        material: 'glass',
+      },
+      {
+        id: 'd8-crown',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-4.9, 4.95, -1.52, 1.56), -1.5 * DEG_TO_RAD),
+        yStart: 8.8,
+        yEnd: 9.14,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd8-penthouse-w',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-3.2, -0.8, -0.95, 0.95), -1.5 * DEG_TO_RAD),
+        yStart: 9.14,
+        yEnd: 9.54,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd8-penthouse-e',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(0.8, 3.2, -0.95, 0.95), -1.5 * DEG_TO_RAD),
+        yStart: 9.14,
+        yEnd: 9.54,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       '11-story lecture and research tower',
       'Tallest D-zone building',
@@ -536,15 +1661,71 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
     nameVi: 'Tòa nhà B1 (SoICT)',
     nameEn: 'Building B1 (SoICT)',
     nameJa: 'B1棟（情報通信技術学部）',
-    zone: 'SOUTHWEST',
+    zone: 'NORTHEAST',
     powerLinkEnabled: false,
     floors: 10,
-    mapX: -34,
-    mapZ: 34,
-    footprintW: 16,
-    footprintD: 12,
-    height: 10.0,
+    mapX: 29.8,
+    mapZ: 2.8,
+    footprintW: 14.6,
+    footprintD: 9.7,
+    height: 8.0,
+    rotationY: -41.7 * DEG_TO_RAD,
+    roofStyle: 'stepped',
     silhouetteType: 'PODIUM_TOWER',
+    footprintPolygon: B1_POLYGON,
+    parts: [
+      {
+        id: 'b1-plinth',
+        kind: 'plinth',
+        polygon: B1_POLYGON,
+        yStart: 0,
+        yEnd: 0.24,
+        floors: 1,
+        material: 'stone',
+      },
+      {
+        id: 'b1-podium',
+        kind: 'podium',
+        polygon: B1_POLYGON,
+        yStart: 0.24,
+        yEnd: 3.2,
+        floors: 4,
+        material: 'cladding',
+      },
+      {
+        id: 'b1-canopy',
+        kind: 'canopy',
+        polygon: rotateLocalPolygon(makeRectPolygon(3.1, 4.1, -3.9, -1.3), -41.7 * DEG_TO_RAD),
+        yStart: 0.8,
+        yEnd: 1.12,
+        floors: 1,
+        material: 'accent',
+      },
+      {
+        id: 'b1-tower',
+        kind: 'tower',
+        polygon: B1_TOWER_POLYGON,
+        yStart: 3.2,
+        yEnd: 8.0,
+        floors: 6,
+        material: 'glass',
+      },
+      {
+        id: 'b1-crown',
+        kind: 'roof-core',
+        polygon: [
+          [2.0, -1.2],
+          [0.0, 0.6],
+          [-2.8, -1.8],
+          [-0.8, 2.2],
+          [3.2, -0.4],
+        ],
+        yStart: 8.0,
+        yEnd: 8.52,
+        floors: 1,
+        material: 'parapet',
+      },
+    ],
     architecturalCues: [
       '17 Ta Quang Buu',
       'School of Information and Communication Technology',
@@ -925,3 +2106,497 @@ export function buildRoomDeskGeometry(
     desks: positionedDesks,
   };
 }
+
+export type CampusZoneKind = 'lawn' | 'plaza' | 'walkway' | 'courtyard';
+export type CampusLawnTone = 'light' | 'mid' | 'dark';
+
+export interface CampusSurfaceZone {
+  readonly id: string;
+  readonly kind: CampusZoneKind;
+  readonly polygon: CampusPolygon;
+  readonly tone?: CampusLawnTone;
+}
+
+export interface CampusParkingZone {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly width: number;
+  readonly depth: number;
+  readonly rotationY: number;
+  readonly stallCount: number;
+}
+
+export interface CampusSportsCourt {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly width: number;
+  readonly depth: number;
+  readonly rotationY: number;
+  readonly kind: 'basketball' | 'volleyball';
+}
+
+export interface UrbanContextBlock {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly width: number;
+  readonly depth: number;
+  readonly height: number;
+  readonly rotationY: number;
+  readonly tone: 0 | 1;
+}
+
+export interface CampusTreePlacement {
+  readonly x: number;
+  readonly z: number;
+  readonly scale: number;
+  /** 0 = broad shade (Xa cu), 1 = slender avenue (Sao den), 2 = ornamental palm (Cau vua) */
+  readonly species: 0 | 1 | 2;
+}
+
+export interface CampusShrubPlacement {
+  readonly x: number;
+  readonly z: number;
+  readonly scaleX: number;
+  readonly scaleZ: number;
+  readonly rotationY: number;
+}
+
+export interface CampusBenchPlacement {
+  readonly x: number;
+  readonly z: number;
+  readonly rotationY: number;
+}
+
+export interface CampusLampPlacement {
+  readonly x: number;
+  readonly z: number;
+}
+
+export const HUST_CAMPUS_ZONES: readonly CampusSurfaceZone[] = [
+  // Landscaped campus lawns with organic tonal variation (never a single flat green sheet)
+  {
+    id: 'lawn-nw-c1',
+    kind: 'lawn',
+    tone: 'light',
+    polygon: [
+      [-55.5, -50.2],
+      [-15.2, -50.2],
+      [-15.2, -16.0],
+      [-55.5, -16.0],
+    ],
+  },
+  {
+    id: 'lawn-ne-c7',
+    kind: 'lawn',
+    tone: 'mid',
+    polygon: [
+      [-13.0, -52.0],
+      [38.5, -58.0],
+      [38.5, 10.5],
+      [11.0, 10.5],
+      [-13.0, -16.0],
+    ],
+  },
+  {
+    id: 'lawn-central-west',
+    kind: 'lawn',
+    tone: 'mid',
+    polygon: [
+      [-55.5, -16.0],
+      [-3.5, -16.0],
+      [-3.5, 25.0],
+      [-55.5, 25.0],
+    ],
+  },
+  {
+    id: 'lawn-south-quad',
+    kind: 'lawn',
+    tone: 'dark',
+    polygon: [
+      [-55.5, 25.0],
+      [21.5, 25.0],
+      [21.5, 49.0],
+      [-55.5, 49.0],
+    ],
+  },
+  {
+    id: 'lawn-se-stadium',
+    kind: 'lawn',
+    tone: 'light',
+    polygon: [
+      [21.5, 25.0],
+      [40.5, 12.0],
+      [64.5, 42.0],
+      [64.5, 61.5],
+      [21.5, 61.5],
+    ],
+  },
+  // Pedestrian ceremonial spines, courtyards & Ho Tien lakeside promenade
+  {
+    id: 'walkway-c1-spine',
+    kind: 'walkway',
+    polygon: [
+      [-32.2, -51.5],
+      [-28.8, -51.5],
+      [-28.4, 3.2],
+      [-32.0, 3.2],
+    ],
+  },
+  {
+    id: 'walkway-parabol-spine',
+    kind: 'walkway',
+    polygon: [
+      [-53.8, -8.3],
+      [-33.5, -8.3],
+      [-19.5, -3.4],
+      [10.2, -7.8],
+      [10.2, -5.1],
+      [-19.5, -0.5],
+      [-33.5, -5.4],
+      [-53.8, -5.4],
+    ],
+  },
+  {
+    id: 'walkway-parabol-ho-tien',
+    kind: 'walkway',
+    polygon: [
+      [-53.5, -6.2],
+      [-33.5, 7.8],
+      [-34.6, 10.2],
+      [-54.6, -4.0],
+    ],
+  },
+  {
+    id: 'walkway-ho-tien-loop',
+    kind: 'plaza',
+    polygon: [
+      [-33.5, 2.0],
+      [-20.1, 2.0],
+      [-20.1, 18.0],
+      [-33.5, 18.0],
+    ],
+  },
+  {
+    id: 'walkway-tqb-d9-south',
+    kind: 'walkway',
+    polygon: [
+      [-16.2, 7.8],
+      [-10.4, 7.8],
+      [-10.4, 22.8],
+      [-16.2, 22.8],
+    ],
+  },
+  {
+    id: 'walkway-d9-tdn',
+    kind: 'walkway',
+    polygon: [
+      [-6.0, 14.3],
+      [0.4, 16.9],
+      [-0.4, 19.2],
+      [-6.8, 16.5],
+    ],
+  },
+  {
+    id: 'courtyard-d3-d5',
+    kind: 'courtyard',
+    polygon: [
+      [-4.2, -0.9],
+      [5.4, -0.8],
+      [5.4, 4.1],
+      [-4.2, 4.0],
+    ],
+  },
+  {
+    id: 'courtyard-c7-n',
+    kind: 'courtyard',
+    polygon: [
+      [-4.8, -4.3],
+      [1.1, -4.3],
+      [1.1, -1.7],
+      [-4.8, -1.7],
+    ],
+  },
+  {
+    id: 'courtyard-c7-s',
+    kind: 'courtyard',
+    polygon: [
+      [-4.8, 1.5],
+      [1.1, 1.5],
+      [1.1, 4.2],
+      [-4.8, 4.2],
+    ],
+  },
+  {
+    id: 'courtyard-tc',
+    kind: 'courtyard',
+    polygon: rotateLocalPolygon(makeRectPolygon(-2.2, 4.5, -2.5, 2.5), -42.0 * DEG_TO_RAD).map(
+      ([dx, dz]) => [27.9 + dx, 35.8 + dz] as const,
+    ),
+  },
+  {
+    id: 'courtyard-b1',
+    kind: 'courtyard',
+    polygon: rotateLocalPolygon(makeRectPolygon(2.0, 6.2, -4.6, 0.4), -41.7 * DEG_TO_RAD).map(
+      ([dx, dz]) => [29.8 + dx, 2.8 + dz] as const,
+    ),
+  },
+];
+
+export const HUST_PARKING_ZONES: readonly CampusParkingZone[] = [
+  {
+    id: 'parking-c2-west',
+    x: -50.2,
+    z: -32.2,
+    width: 3.4,
+    depth: 9.6,
+    rotationY: 0,
+    stallCount: 6,
+  },
+  {
+    id: 'parking-d9-south',
+    x: -13.3,
+    z: 24.4,
+    width: 10.0,
+    depth: 3.4,
+    rotationY: 0,
+    stallCount: 6,
+  },
+  {
+    id: 'parking-tc-west',
+    x: 14.5,
+    z: 32.5,
+    width: 6.2,
+    depth: 3.4,
+    rotationY: 0,
+    stallCount: 4,
+  },
+];
+
+export const HUST_SPORTS_COURTS: readonly CampusSportsCourt[] = [
+  {
+    id: 'court-svd-west',
+    x: 34.2,
+    z: 54.4,
+    width: 9.2,
+    depth: 5.2,
+    rotationY: 42 * DEG_TO_RAD,
+    kind: 'basketball',
+  },
+  {
+    id: 'court-south-quad',
+    x: -27.0,
+    z: 41.5,
+    width: 8.6,
+    depth: 4.8,
+    rotationY: 0,
+    kind: 'volleyball',
+  },
+];
+
+export const HUST_URBAN_CONTEXT_BLOCKS: readonly UrbanContextBlock[] = [
+  // North of Dai Co Viet (z <= -70)
+  { id: 'ctx-n-01', x: -86, z: -74, width: 11, depth: 9, height: 1.2, rotationY: -0.05, tone: 0 },
+  { id: 'ctx-n-02', x: -64, z: -73, width: 10, depth: 8, height: 1.9, rotationY: -0.04, tone: 1 },
+  { id: 'ctx-n-03', x: -42, z: -74, width: 12, depth: 9, height: 2.3, rotationY: -0.06, tone: 0 },
+  { id: 'ctx-n-04', x: -18, z: -76, width: 11, depth: 8, height: 1.5, rotationY: -0.08, tone: 1 },
+  { id: 'ctx-n-05', x: 6, z: -79, width: 12, depth: 10, height: 2.5, rotationY: -0.1, tone: 0 },
+  { id: 'ctx-n-06', x: 32, z: -83, width: 11, depth: 9, height: 1.8, rotationY: -0.11, tone: 1 },
+  { id: 'ctx-n-07', x: 58, z: -84, width: 12, depth: 9, height: 2.4, rotationY: -0.08, tone: 0 },
+  { id: 'ctx-n-08', x: 84, z: -82, width: 11, depth: 10, height: 1.4, rotationY: 0.04, tone: 1 },
+  { id: 'ctx-n-09', x: -72, z: -94, width: 13, depth: 10, height: 2.1, rotationY: 0, tone: 1 },
+  { id: 'ctx-n-10', x: -34, z: -96, width: 13, depth: 11, height: 2.6, rotationY: -0.04, tone: 0 },
+  { id: 'ctx-n-11', x: 4, z: -98, width: 12, depth: 9, height: 1.3, rotationY: -0.08, tone: 1 },
+  { id: 'ctx-n-12', x: 42, z: -100, width: 13, depth: 10, height: 2.5, rotationY: -0.06, tone: 0 },
+  { id: 'ctx-n-13', x: 80, z: -102, width: 12, depth: 10, height: 1.7, rotationY: 0, tone: 1 },
+  // West of Giai Phong (x <= -71)
+  { id: 'ctx-w-01', x: -74, z: -48, width: 9, depth: 11, height: 1.6, rotationY: 0, tone: 1 },
+  { id: 'ctx-w-02', x: -75, z: -26, width: 10, depth: 12, height: 2.3, rotationY: 0, tone: 0 },
+  { id: 'ctx-w-03', x: -74, z: -4, width: 9, depth: 10, height: 2.4, rotationY: 0, tone: 1 },
+  { id: 'ctx-w-04', x: -75, z: 18, width: 10, depth: 11, height: 1.4, rotationY: 0, tone: 0 },
+  { id: 'ctx-w-05', x: -76, z: 42, width: 10, depth: 12, height: 2.1, rotationY: 0, tone: 1 },
+  { id: 'ctx-w-06', x: -76, z: 66, width: 11, depth: 11, height: 1.1, rotationY: 0, tone: 0 },
+  { id: 'ctx-w-07', x: -96, z: -38, width: 11, depth: 12, height: 2.4, rotationY: 0.03, tone: 0 },
+  { id: 'ctx-w-08', x: -96, z: -10, width: 10, depth: 11, height: 1.7, rotationY: 0, tone: 1 },
+  { id: 'ctx-w-09', x: -96, z: 20, width: 11, depth: 12, height: 2.5, rotationY: -0.02, tone: 0 },
+  { id: 'ctx-w-10', x: -96, z: 50, width: 10, depth: 11, height: 1.8, rotationY: 0, tone: 1 },
+  // East of Ta Quang Buu & Tran Dai Nghia (x >= 55 north, x >= 76 south)
+  { id: 'ctx-e-01', x: 58, z: -54, width: 10, depth: 11, height: 1.8, rotationY: -0.06, tone: 0 },
+  { id: 'ctx-e-02', x: 57, z: -30, width: 9, depth: 12, height: 2.3, rotationY: -0.04, tone: 1 },
+  { id: 'ctx-e-03', x: 57, z: -6, width: 10, depth: 11, height: 1.3, rotationY: -0.05, tone: 0 },
+  { id: 'ctx-e-04', x: 76, z: 16, width: 11, depth: 11, height: 2.2, rotationY: 0.28, tone: 1 },
+  { id: 'ctx-e-05', x: 82, z: 44, width: 10, depth: 12, height: 1.4, rotationY: 0.12, tone: 0 },
+  { id: 'ctx-e-06', x: 84, z: -44, width: 12, depth: 11, height: 2.4, rotationY: 0, tone: 1 },
+  { id: 'ctx-e-07', x: 84, z: -16, width: 11, depth: 12, height: 1.9, rotationY: 0, tone: 0 },
+  { id: 'ctx-e-08', x: 96, z: 22, width: 12, depth: 11, height: 2.5, rotationY: 0, tone: 1 },
+  { id: 'ctx-e-09', x: 98, z: 54, width: 11, depth: 11, height: 1.5, rotationY: 0, tone: 0 },
+  // South of Le Thanh Nghi & SVD Bach Khoa (z >= 68)
+  { id: 'ctx-s-01', x: -72, z: 86, width: 11, depth: 10, height: 1.5, rotationY: 0, tone: 1 },
+  { id: 'ctx-s-02', x: -46, z: 72, width: 12, depth: 9, height: 2.1, rotationY: 0, tone: 0 },
+  { id: 'ctx-s-03', x: -20, z: 71, width: 11, depth: 9, height: 1.2, rotationY: 0, tone: 1 },
+  { id: 'ctx-s-04', x: 6, z: 72, width: 12, depth: 10, height: 2.4, rotationY: 0, tone: 0 },
+  { id: 'ctx-s-05', x: 32, z: 75, width: 10, depth: 9, height: 1.7, rotationY: 0.08, tone: 1 },
+  { id: 'ctx-s-06', x: 62, z: 76, width: 11, depth: 9, height: 2.1, rotationY: 0.14, tone: 0 },
+  { id: 'ctx-s-07', x: 88, z: 78, width: 10, depth: 10, height: 1.2, rotationY: 0, tone: 1 },
+  { id: 'ctx-s-08', x: -56, z: 94, width: 13, depth: 10, height: 2.2, rotationY: 0, tone: 0 },
+  { id: 'ctx-s-09', x: -26, z: 94, width: 12, depth: 10, height: 2.6, rotationY: 0, tone: 1 },
+  { id: 'ctx-s-10', x: 6, z: 95, width: 13, depth: 11, height: 1.9, rotationY: 0, tone: 0 },
+  { id: 'ctx-s-11', x: 38, z: 96, width: 12, depth: 10, height: 2.3, rotationY: 0, tone: 1 },
+  { id: 'ctx-s-12', x: 70, z: 96, width: 12, depth: 10, height: 1.6, rotationY: 0, tone: 0 },
+];
+
+// Every tree coordinate is verified clear of all 14 building footprints, Ho Tien, parking bays, and streets.
+export const HUST_CAMPUS_TREES: readonly CampusTreePlacement[] = [
+  // Dai Co Viet northern avenue (species 1 slender avenue + species 0 broad shade)
+  { x: -50, z: -48.5, scale: 1.12, species: 0 },
+  { x: -41, z: -48.8, scale: 1.08, species: 1 },
+  { x: -25, z: -49.2, scale: 1.14, species: 0 },
+  { x: -20, z: -50.2, scale: 1.04, species: 1 },
+  { x: 1, z: -50.5, scale: 1.06, species: 1 },
+  { x: 12, z: -51.2, scale: 1.16, species: 0 },
+  { x: 24, z: -53.2, scale: 1.06, species: 1 },
+  { x: 34, z: -55.8, scale: 1.1, species: 0 },
+  // Giai Phong western avenue & Parabol Gate approach
+  { x: -53.5, z: -44, scale: 1.14, species: 0 },
+  { x: -53.5, z: -33, scale: 1.1, species: 1 },
+  { x: -53.5, z: -21, scale: 1.05, species: 0 },
+  { x: -53.5, z: 18, scale: 1.12, species: 0 },
+  { x: -53.5, z: 32, scale: 1.06, species: 1 },
+  { x: -53.5, z: 44, scale: 1.08, species: 0 },
+  { x: -45, z: -10.5, scale: 1.0, species: 2 },
+  { x: -45, z: -1.5, scale: 1.04, species: 2 },
+  // Quang truong C1 flanks (ornamental palms species 2 + avenue trees species 1)
+  { x: -38.5, z: -36.5, scale: 1.08, species: 2 },
+  { x: -38.5, z: -29.5, scale: 1.04, species: 2 },
+  { x: -38.5, z: -23.0, scale: 1.1, species: 1 },
+  { x: -23.0, z: -36.5, scale: 1.06, species: 2 },
+  { x: -23.0, z: -29.5, scale: 1.04, species: 2 },
+  { x: -23.0, z: -23.0, scale: 1.12, species: 1 },
+  // Ho Tien lakeside & central quad
+  { x: -35.0, z: -0.5, scale: 1.12, species: 0 },
+  { x: -23.2, z: -0.5, scale: 1.06, species: 2 },
+  { x: -18.2, z: 10.5, scale: 1.08, species: 2 },
+  { x: -34.5, z: 20.5, scale: 1.1, species: 0 },
+  { x: -20.5, z: 20.5, scale: 1.04, species: 1 },
+  { x: -23.5, z: -17.5, scale: 1.14, species: 0 },
+  { x: -12.5, z: -24.5, scale: 1.06, species: 1 },
+  { x: -8.5, z: -14.5, scale: 1.02, species: 2 },
+  { x: -18.5, z: -10.5, scale: 1.08, species: 2 },
+  { x: 17.0, z: -22.5, scale: 1.06, species: 0 },
+  { x: 20.5, z: -15.0, scale: 1.12, species: 1 },
+  // Tran Dai Nghia, B1, D9 South, TC & Le Thanh Nghi
+  { x: 17.5, z: -2.0, scale: 1.08, species: 1 },
+  { x: 17.5, z: 12.0, scale: 1.04, species: 0 },
+  { x: 10.5, z: 22.0, scale: 1.1, species: 1 },
+  { x: 6.5, z: 32.0, scale: 1.06, species: 0 },
+  { x: 12.0, z: 44.0, scale: 1.12, species: 1 },
+  { x: -22.0, z: 29.5, scale: 1.08, species: 0 },
+  { x: -36.0, z: 29.5, scale: 1.06, species: 1 },
+  { x: -45.0, z: 22.0, scale: 1.1, species: 0 },
+  { x: 34.5, z: -32.0, scale: 1.1, species: 0 },
+  { x: 34.5, z: -16.0, scale: 1.05, species: 1 },
+  { x: 35.5, z: 19.0, scale: 1.14, species: 0 },
+  { x: 46.5, z: 28.0, scale: 1.04, species: 1 },
+  { x: -9.5, z: 47.0, scale: 1.12, species: 0 },
+  { x: -40.0, z: 47.0, scale: 1.06, species: 1 },
+];
+
+export const HUST_CAMPUS_SHRUBS: readonly CampusShrubPlacement[] = [
+  { x: -36.5, z: -33.0, scaleX: 1.2, scaleZ: 2.6, rotationY: 0 },
+  { x: -24.8, z: -33.0, scaleX: 1.2, scaleZ: 2.6, rotationY: 0 },
+  { x: -36.5, z: -25.5, scaleX: 1.2, scaleZ: 2.4, rotationY: 0 },
+  { x: -24.8, z: -25.5, scaleX: 1.2, scaleZ: 2.4, rotationY: 0 },
+  { x: -36.5, z: 2.6, scaleX: 2.2, scaleZ: 0.9, rotationY: 0 },
+  { x: -36.5, z: 17.5, scaleX: 2.2, scaleZ: 0.9, rotationY: 0 },
+  { x: -21.1, z: 4.8, scaleX: 0.8, scaleZ: 1.8, rotationY: 0 },
+  { x: -19.5, z: 10.5, scaleX: 1.6, scaleZ: 0.9, rotationY: 0 },
+  { x: -26.8, z: 1.6, scaleX: 2.6, scaleZ: 0.9, rotationY: 0 },
+  { x: -26.8, z: 18.6, scaleX: 2.8, scaleZ: 0.9, rotationY: 0 },
+  { x: -49.5, z: -10.8, scaleX: 2.2, scaleZ: 0.8, rotationY: 0 },
+  { x: -49.5, z: -2.8, scaleX: 2.2, scaleZ: 0.8, rotationY: 0 },
+  { x: -17.8, z: -4.2, scaleX: 2.2, scaleZ: 0.8, rotationY: 0 },
+  { x: -8.6, z: -4.2, scaleX: 2.2, scaleZ: 0.8, rotationY: 0 },
+  { x: 0.5, z: 1.5, scaleX: 2.4, scaleZ: 0.9, rotationY: 0 },
+  { x: 18.2, z: 32.5, scaleX: 1.1, scaleZ: 2.4, rotationY: 0 },
+];
+
+export const HUST_CAMPUS_BENCHES: readonly CampusBenchPlacement[] = [
+  { x: -32.8, z: 2.6, rotationY: Math.PI / 4 },
+  { x: -32.8, z: 17.6, rotationY: (Math.PI * 3) / 4 },
+  { x: -21.2, z: 7.2, rotationY: -Math.PI / 2 },
+  { x: -21.3, z: 13.8, rotationY: -Math.PI / 2 },
+  { x: -26.8, z: 2.2, rotationY: 0 },
+  { x: -26.8, z: 17.8, rotationY: Math.PI },
+  { x: -35.8, z: -30.5, rotationY: Math.PI / 2 },
+  { x: -25.4, z: -30.5, rotationY: -Math.PI / 2 },
+  { x: -17.5, z: -1.8, rotationY: Math.PI / 2 },
+  { x: -8.8, z: -1.8, rotationY: -Math.PI / 2 },
+  { x: -1.2, z: 1.5, rotationY: Math.PI / 2 },
+  { x: 2.4, z: 1.5, rotationY: -Math.PI / 2 },
+];
+
+export const HUST_CAMPUS_LAMPS: readonly CampusLampPlacement[] = [
+  { x: -36.0, z: -38.0 },
+  { x: -36.0, z: -22.0 },
+  { x: -25.0, z: -38.0 },
+  { x: -25.0, z: -22.0 },
+  { x: -20.0, z: -4.2 },
+  { x: -6.2, z: -4.2 },
+  { x: -20.6, z: 10.0 },
+  { x: -32.8, z: 1.8 },
+  { x: -32.8, z: 18.4 },
+  { x: -51.0, z: -10.5 },
+  { x: -51.0, z: -3.0 },
+  { x: -27.0, z: -49.2 },
+  { x: -34.0, z: -49.2 },
+  { x: 9.8, z: -10.5 },
+  { x: 8.8, z: -1.2 },
+  { x: -3.5, z: 16.5 },
+  { x: 19.0, z: 10.0 },
+  { x: 34.0, z: 16.0 },
+  { x: 20.0, z: 44.5 },
+  { x: -45.0, z: 16.0 },
+  { x: -45.0, z: 47.0 },
+  { x: -15.0, z: 47.0 },
+];
+
+export function isPointInPolygon(
+  px: number,
+  pz: number,
+  polygon: CampusPolygon,
+): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+    const xi = polygon[i]![0];
+    const zi = polygon[i]![1];
+    const xj = polygon[j]![0];
+    const zj = polygon[j]![1];
+    const intersect =
+      zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+export function distancePointToSegment(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq <= 1e-12) {
+    return Math.hypot(px - ax, pz - az);
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+  return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
+}
+

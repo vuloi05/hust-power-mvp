@@ -1,10 +1,13 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { pickLocalizedName, useI18n } from '../../i18n';
-import type { CampusBuildingItem } from './contracts';
+import type { CampusBuildingItem, CampusPolygon } from './contracts';
 import {
+  HUST_CAMPUS_BOUNDS,
   HUST_GATES,
   HUST_LANDMARKS,
   HUST_STREETS,
+  HUST_TQB_PLAZA_CENTER,
+  HUST_TQB_PLAZA_POLYGON,
   type CampusStreet,
 } from './hustCampusLayout';
 
@@ -16,69 +19,117 @@ export interface CampusBlueprint2DProps {
   readonly ariaLabel: string;
 }
 
-const WORLD_SPAN = 128;
-const WORLD_OFFSET = 64;
-const SVG_SIZE = 800;
+const MIN_X = HUST_CAMPUS_BOUNDS.minX;
+const SPAN_X = HUST_CAMPUS_BOUNDS.maxX - HUST_CAMPUS_BOUNDS.minX;
+const MIN_Z = HUST_CAMPUS_BOUNDS.minZ;
+const SPAN_Z = HUST_CAMPUS_BOUNDS.maxZ - HUST_CAMPUS_BOUNDS.minZ;
+const SVG_WIDTH = 850;
+const SVG_HEIGHT = 800;
 
-function toSvgCoord(coord: number): number {
-  return ((coord + WORLD_OFFSET) / WORLD_SPAN) * SVG_SIZE;
+function toSvgX(x: number): number {
+  return ((x - MIN_X) / SPAN_X) * SVG_WIDTH;
 }
 
-function toSvgSpan(size: number): number {
-  return (size / WORLD_SPAN) * SVG_SIZE;
+function toSvgY(z: number): number {
+  return ((z - MIN_Z) / SPAN_Z) * SVG_HEIGHT;
 }
 
-function toPercent(coord: number): string {
-  return `${(((coord + WORLD_OFFSET) / WORLD_SPAN) * 100).toFixed(2)}%`;
+function toSvgSpanX(size: number): number {
+  return (size / SPAN_X) * SVG_WIDTH;
 }
 
-function toSizePercent(size: number): string {
-  return `${((size / WORLD_SPAN) * 100).toFixed(2)}%`;
+function toSvgSpanZ(size: number): number {
+  return (size / SPAN_Z) * SVG_HEIGHT;
+}
+
+function toPercentX(x: number): string {
+  return `${(((x - MIN_X) / SPAN_X) * 100).toFixed(2)}%`;
+}
+
+function toPercentZ(z: number): string {
+  return `${(((z - MIN_Z) / SPAN_Z) * 100).toFixed(2)}%`;
+}
+
+function toSizePercentX(size: number): string {
+  return `${((size / SPAN_X) * 100).toFixed(2)}%`;
+}
+
+function toSizePercentZ(size: number): string {
+  return `${((size / SPAN_Z) * 100).toFixed(2)}%`;
+}
+
+function toSvgPolygonPoints(
+  originX: number,
+  originZ: number,
+  polygon: CampusPolygon,
+): string {
+  return polygon
+    .map(([dx, dz]) => `${toSvgX(originX + dx).toFixed(1)},${toSvgY(originZ + dz).toFixed(1)}`)
+    .join(' ');
 }
 
 function renderStreetSvg(street: CampusStreet, label: string): ReactNode {
-  const [[x1, z1], [x2, z2]] = street.points;
-  const sx1 = toSvgCoord(x1);
-  const sy1 = toSvgCoord(z1);
-  const sx2 = toSvgCoord(x2);
-  const sy2 = toSvgCoord(z2);
-  const strokeWidth = toSvgSpan(street.width);
-  const isHorizontal = Math.abs(z2 - z1) < Math.abs(x2 - x1);
+  const polyPoints = street.points
+    .map(([x, z]) => `${toSvgX(x).toFixed(1)},${toSvgY(z).toFixed(1)}`)
+    .join(' ');
+  const strokeWidth = toSvgSpanX(street.width);
+
+  let longestStart = street.points[0];
+  let longestEnd = street.points[1] ?? street.points[0];
+  let bestLen = -1;
+  for (let i = 0; i < street.points.length - 1; i += 1) {
+    const a = street.points[i];
+    const b = street.points[i + 1];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len > bestLen) {
+      bestLen = len;
+      longestStart = a;
+      longestEnd = b;
+    }
+  }
+
+  const sx1 = toSvgX(longestStart[0]);
+  const sy1 = toSvgY(longestStart[1]);
+  const sx2 = toSvgX(longestEnd[0]);
+  const sy2 = toSvgY(longestEnd[1]);
   const midX = (sx1 + sx2) * 0.5;
   const midY = (sy1 + sy2) * 0.5;
-
-  const labelTransform = isHorizontal
-    ? undefined
-    : `rotate(-90 ${midX.toFixed(1)} ${midY.toFixed(1)})`;
+  let angleDeg = (Math.atan2(sy2 - sy1, sx2 - sx1) * 180) / Math.PI;
+  if (angleDeg > 90) {
+    angleDeg -= 180;
+  } else if (angleDeg < -90) {
+    angleDeg += 180;
+  }
+  const labelTransform =
+    Math.abs(angleDeg) > 1.5
+      ? `rotate(${angleDeg.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)})`
+      : undefined;
 
   return (
     <g key={street.id} data-street-id={street.id}>
-      <line
-        x1={sx1}
-        y1={sy1}
-        x2={sx2}
-        y2={sy2}
+      <polyline
+        points={polyPoints}
+        fill="none"
         stroke="var(--pl-border-control)"
         strokeWidth={strokeWidth + 4}
-        strokeLinecap="butt"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
-      <line
-        x1={sx1}
-        y1={sy1}
-        x2={sx2}
-        y2={sy2}
+      <polyline
+        points={polyPoints}
+        fill="none"
         stroke="var(--pl-bg-grid)"
         strokeWidth={strokeWidth}
-        strokeLinecap="butt"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
-      <line
-        x1={sx1}
-        y1={sy1}
-        x2={sx2}
-        y2={sy2}
+      <polyline
+        points={polyPoints}
+        fill="none"
         stroke="var(--pl-border-strong)"
         strokeWidth={1.5}
         strokeDasharray="10 8"
+        strokeLinejoin="round"
       />
       <text
         x={midX}
@@ -97,10 +148,10 @@ function renderBuildingFootprint(
   building: CampusBuildingItem,
   isSelected: boolean,
 ): ReactNode {
-  const cx = toSvgCoord(building.mapX);
-  const cy = toSvgCoord(building.mapZ);
-  const w = toSvgSpan(building.footprintW);
-  const d = toSvgSpan(building.footprintD);
+  const cx = toSvgX(building.mapX);
+  const cy = toSvgY(building.mapZ);
+  const w = toSvgSpanX(building.footprintW);
+  const d = toSvgSpanZ(building.footprintD);
   const x = cx - w * 0.5;
   const y = cy - d * 0.5;
 
@@ -116,6 +167,38 @@ function renderBuildingFootprint(
       : 'var(--pl-border-control)';
   const strokeWidth = building.powerLinkEnabled || isSelected ? 2.4 : 1.5;
   const strokeDasharray = building.powerLinkEnabled ? undefined : '5 3';
+
+  if (building.footprintPolygon && building.footprintPolygon.length >= 3) {
+    const basePoints = toSvgPolygonPoints(
+      building.mapX,
+      building.mapZ,
+      building.footprintPolygon,
+    );
+    const towerParts = (building.parts ?? []).filter((part) => part.kind === 'tower');
+    return (
+      <g>
+        <polygon
+          points={basePoints}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={strokeWidth}
+          strokeDasharray={strokeDasharray}
+          strokeLinejoin="round"
+        />
+        {towerParts.map((tower) => (
+          <polygon
+            key={tower.id}
+            points={toSvgPolygonPoints(building.mapX, building.mapZ, tower.polygon)}
+            fill="var(--pl-status-powerbank-ready-bg)"
+            fillOpacity={0.72}
+            stroke="var(--pl-status-powerbank-ready-border)"
+            strokeWidth={1.4}
+            strokeLinejoin="round"
+          />
+        ))}
+      </g>
+    );
+  }
 
   if (building.silhouetteType === 'E_SHAPED_TOWER') {
     const spineW = w * 0.34;
@@ -290,36 +373,36 @@ export function CampusBlueprint2D({
       <div className="pl-bp-campus-scroll-stage">
         <div className="pl-bp-campus-surface" style={surfaceStyle}>
           <svg
-            viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
+            viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
             className="pl-bp-campus-svg"
             aria-hidden="true"
             focusable="false"
           >
             {/* Soft campus green lawn zones */}
             <rect
-              x={toSvgCoord(-53)}
-              y={toSvgCoord(-53)}
-              width={toSvgSpan(106)}
-              height={toSvgSpan(106)}
+              x={toSvgX(-55)}
+              y={toSvgY(-52)}
+              width={toSvgSpanX(110)}
+              height={toSvgSpanZ(105)}
               rx={10}
               fill="var(--pl-bg-canvas)"
               stroke="var(--pl-border-subtle)"
               strokeWidth={1.5}
             />
             <rect
-              x={toSvgCoord(-46)}
-              y={toSvgCoord(-28)}
-              width={toSvgSpan(38)}
-              height={toSvgSpan(44)}
+              x={toSvgX(-48)}
+              y={toSvgY(-28)}
+              width={toSvgSpanX(42)}
+              height={toSvgSpanZ(48)}
               rx={12}
               fill="var(--pl-status-outlet-available-bg)"
               fillOpacity={0.32}
             />
             <rect
-              x={toSvgCoord(4)}
-              y={toSvgCoord(-22)}
-              width={toSvgSpan(44)}
-              height={toSvgSpan(40)}
+              x={toSvgX(6)}
+              y={toSvgY(-22)}
+              width={toSvgSpanX(46)}
+              height={toSvgSpanZ(42)}
               rx={12}
               fill="var(--pl-status-outlet-available-bg)"
               fillOpacity={0.28}
@@ -330,22 +413,50 @@ export function CampusBlueprint2D({
               renderStreetSvg(street, t.campus.streets[street.nameKey]),
             )}
 
+            {/* TQB Plaza */}
+            <polygon
+              data-landmark-id="tqb-plaza"
+              points={toSvgPolygonPoints(
+                HUST_TQB_PLAZA_CENTER[0],
+                HUST_TQB_PLAZA_CENTER[1],
+                HUST_TQB_PLAZA_POLYGON,
+              )}
+              fill="var(--pl-bg-subtle)"
+              stroke="var(--pl-border-subtle)"
+              strokeWidth={1.25}
+              strokeLinejoin="round"
+            />
+
             {/* C1 Central Plaza */}
             {c1Plaza && (
               <g data-landmark-id="c1-plaza">
-                <rect
-                  x={toSvgCoord(c1Plaza.position[0] - c1Plaza.footprint[0] * 0.5)}
-                  y={toSvgCoord(c1Plaza.position[1] - c1Plaza.footprint[1] * 0.5)}
-                  width={toSvgSpan(c1Plaza.footprint[0])}
-                  height={toSvgSpan(c1Plaza.footprint[1])}
-                  rx={6}
-                  fill="var(--pl-bg-subtle)"
-                  stroke="var(--pl-border-control)"
-                  strokeWidth={1.5}
-                />
+                {c1Plaza.polygon ? (
+                  <polygon
+                    points={toSvgPolygonPoints(
+                      c1Plaza.position[0],
+                      c1Plaza.position[1],
+                      c1Plaza.polygon,
+                    )}
+                    fill="var(--pl-bg-subtle)"
+                    stroke="var(--pl-border-control)"
+                    strokeWidth={1.5}
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <rect
+                    x={toSvgX(c1Plaza.position[0] - c1Plaza.footprint[0] * 0.5)}
+                    y={toSvgY(c1Plaza.position[1] - c1Plaza.footprint[1] * 0.5)}
+                    width={toSvgSpanX(c1Plaza.footprint[0])}
+                    height={toSvgSpanZ(c1Plaza.footprint[1])}
+                    rx={6}
+                    fill="var(--pl-bg-subtle)"
+                    stroke="var(--pl-border-control)"
+                    strokeWidth={1.5}
+                  />
+                )}
                 <circle
-                  cx={toSvgCoord(c1Plaza.position[0])}
-                  cy={toSvgCoord(c1Plaza.position[1])}
+                  cx={toSvgX(c1Plaza.position[0])}
+                  cy={toSvgY(c1Plaza.position[1])}
                   r={18}
                   fill="none"
                   stroke="var(--pl-border-strong)"
@@ -353,8 +464,8 @@ export function CampusBlueprint2D({
                   strokeDasharray="3 3"
                 />
                 <text
-                  x={toSvgCoord(c1Plaza.position[0])}
-                  y={toSvgCoord(c1Plaza.position[1]) + 4}
+                  x={toSvgX(c1Plaza.position[0])}
+                  y={toSvgY(c1Plaza.position[1]) + 4}
                   textAnchor="middle"
                   className="pl-bp-svg-landmark-label"
                 >
@@ -366,29 +477,43 @@ export function CampusBlueprint2D({
             {/* Ho Tien Pond */}
             {hoTien && (
               <g data-landmark-id="ho-tien">
-                <rect
-                  x={toSvgCoord(hoTien.position[0] - hoTien.footprint[0] * 0.5)}
-                  y={toSvgCoord(hoTien.position[1] - hoTien.footprint[1] * 0.5)}
-                  width={toSvgSpan(hoTien.footprint[0])}
-                  height={toSvgSpan(hoTien.footprint[1])}
-                  rx={20}
-                  fill="var(--pl-status-powerbank-ready-bg)"
-                  stroke="var(--pl-status-powerbank-ready-border)"
-                  strokeWidth={1.75}
-                />
+                {hoTien.polygon ? (
+                  <polygon
+                    points={toSvgPolygonPoints(
+                      hoTien.position[0],
+                      hoTien.position[1],
+                      hoTien.polygon,
+                    )}
+                    fill="var(--pl-status-powerbank-ready-bg)"
+                    stroke="var(--pl-status-powerbank-ready-border)"
+                    strokeWidth={1.75}
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <rect
+                    x={toSvgX(hoTien.position[0] - hoTien.footprint[0] * 0.5)}
+                    y={toSvgY(hoTien.position[1] - hoTien.footprint[1] * 0.5)}
+                    width={toSvgSpanX(hoTien.footprint[0])}
+                    height={toSvgSpanZ(hoTien.footprint[1])}
+                    rx={20}
+                    fill="var(--pl-status-powerbank-ready-bg)"
+                    stroke="var(--pl-status-powerbank-ready-border)"
+                    strokeWidth={1.75}
+                  />
+                )}
                 <ellipse
-                  cx={toSvgCoord(hoTien.position[0])}
-                  cy={toSvgCoord(hoTien.position[1])}
-                  rx={toSvgSpan(hoTien.footprint[0]) * 0.34}
-                  ry={toSvgSpan(hoTien.footprint[1]) * 0.28}
+                  cx={toSvgX(hoTien.position[0])}
+                  cy={toSvgY(hoTien.position[1])}
+                  rx={toSvgSpanX(hoTien.footprint[0]) * 0.34}
+                  ry={toSvgSpanZ(hoTien.footprint[1]) * 0.28}
                   fill="none"
                   stroke="var(--pl-status-powerbank-ready-border)"
                   strokeWidth={1}
                   strokeDasharray="4 4"
                 />
                 <text
-                  x={toSvgCoord(hoTien.position[0])}
-                  y={toSvgCoord(hoTien.position[1]) + 4}
+                  x={toSvgX(hoTien.position[0])}
+                  y={toSvgY(hoTien.position[1]) + 4}
                   textAnchor="middle"
                   className="pl-bp-svg-water-label"
                 >
@@ -398,59 +523,73 @@ export function CampusBlueprint2D({
             )}
 
             {/* Bach Khoa Stadium */}
-            {stadium && (
-              <g data-landmark-id="hust-stadium">
-                <rect
-                  x={toSvgCoord(stadium.position[0] - stadium.footprint[0] * 0.5)}
-                  y={toSvgCoord(stadium.position[1] - stadium.footprint[1] * 0.5)}
-                  width={toSvgSpan(stadium.footprint[0])}
-                  height={toSvgSpan(stadium.footprint[1])}
-                  rx={54}
-                  fill="var(--pl-brand-subtle)"
-                  stroke="var(--pl-border-strong)"
-                  strokeWidth={1.5}
-                />
-                <rect
-                  x={toSvgCoord(stadium.position[0] - (stadium.footprint[0] - 4.4) * 0.5)}
-                  y={toSvgCoord(stadium.position[1] - (stadium.footprint[1] - 4.4) * 0.5)}
-                  width={toSvgSpan(stadium.footprint[0] - 4.4)}
-                  height={toSvgSpan(stadium.footprint[1] - 4.4)}
-                  rx={38}
-                  fill="var(--pl-status-outlet-available-bg)"
-                  stroke="var(--pl-status-outlet-available-border)"
-                  strokeWidth={1.25}
-                />
-                <line
-                  x1={toSvgCoord(stadium.position[0])}
-                  y1={toSvgCoord(stadium.position[1] - (stadium.footprint[1] - 4.4) * 0.5)}
-                  x2={toSvgCoord(stadium.position[0])}
-                  y2={toSvgCoord(stadium.position[1] + (stadium.footprint[1] - 4.4) * 0.5)}
-                  stroke="var(--pl-status-outlet-available-border)"
-                  strokeWidth={1}
-                />
-                <circle
-                  cx={toSvgCoord(stadium.position[0])}
-                  cy={toSvgCoord(stadium.position[1])}
-                  r={18}
-                  fill="none"
-                  stroke="var(--pl-status-outlet-available-border)"
-                  strokeWidth={1}
-                />
-                <text
-                  x={toSvgCoord(stadium.position[0])}
-                  y={toSvgCoord(stadium.position[1]) + 4}
-                  textAnchor="middle"
-                  className="pl-bp-svg-stadium-label"
-                >
-                  {t.campus.landmarks.hustStadium}
-                </text>
-              </g>
-            )}
+            {stadium && (() => {
+              const stCx = toSvgX(stadium.position[0]);
+              const stCy = toSvgY(stadium.position[1]);
+              const stW = toSvgSpanX(stadium.footprint[0]);
+              const stD = toSvgSpanZ(stadium.footprint[1]);
+              const stRotDeg = stadium.rotationY
+                ? -((stadium.rotationY * 180) / Math.PI)
+                : 0;
+              const stadiumTransform =
+                Math.abs(stRotDeg) > 0.5
+                  ? `rotate(${stRotDeg.toFixed(1)} ${stCx.toFixed(1)} ${stCy.toFixed(1)})`
+                  : undefined;
+
+              return (
+                <g data-landmark-id="hust-stadium" transform={stadiumTransform}>
+                  <rect
+                    x={stCx - stW * 0.5}
+                    y={stCy - stD * 0.5}
+                    width={stW}
+                    height={stD}
+                    rx={54}
+                    fill="var(--pl-brand-subtle)"
+                    stroke="var(--pl-border-strong)"
+                    strokeWidth={1.5}
+                  />
+                  <rect
+                    x={stCx - toSvgSpanX(stadium.footprint[0] - 4.4) * 0.5}
+                    y={stCy - toSvgSpanZ(stadium.footprint[1] - 4.4) * 0.5}
+                    width={toSvgSpanX(stadium.footprint[0] - 4.4)}
+                    height={toSvgSpanZ(stadium.footprint[1] - 4.4)}
+                    rx={38}
+                    fill="var(--pl-status-outlet-available-bg)"
+                    stroke="var(--pl-status-outlet-available-border)"
+                    strokeWidth={1.25}
+                  />
+                  <line
+                    x1={stCx}
+                    y1={stCy - toSvgSpanZ(stadium.footprint[1] - 4.4) * 0.5}
+                    x2={stCx}
+                    y2={stCy + toSvgSpanZ(stadium.footprint[1] - 4.4) * 0.5}
+                    stroke="var(--pl-status-outlet-available-border)"
+                    strokeWidth={1}
+                  />
+                  <circle
+                    cx={stCx}
+                    cy={stCy}
+                    r={18}
+                    fill="none"
+                    stroke="var(--pl-status-outlet-available-border)"
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={stCx}
+                    y={stCy + 4}
+                    textAnchor="middle"
+                    className="pl-bp-svg-stadium-label"
+                  >
+                    {t.campus.landmarks.hustStadium}
+                  </text>
+                </g>
+              );
+            })()}
 
             {/* 3 Campus Gates */}
             {HUST_GATES.map((gate) => {
-              const gx = toSvgCoord(gate.position[0]);
-              const gy = toSvgCoord(gate.position[1]);
+              const gx = toSvgX(gate.position[0]);
+              const gy = toSvgY(gate.position[1]);
               if (gate.landmarkType === 'PARABOL_ARCH') {
                 return (
                   <g key={gate.id} data-gate-id={gate.id}>
@@ -515,7 +654,7 @@ export function CampusBlueprint2D({
             })}
 
             {/* Compass North Indicator */}
-            <g transform="translate(744, 52)">
+            <g transform={`translate(${SVG_WIDTH - 56}, 52)`}>
               <circle
                 cx={0}
                 cy={0}
@@ -536,6 +675,10 @@ export function CampusBlueprint2D({
           <div className="pl-bp-campus-overlay">
             {buildings.map((building) => {
               const isSelected = building.code === selectedBuildingCode;
+              const isConnector = building.code === 'D3-5';
+              const isCompactFootprint =
+                isConnector || building.footprintW < 5.5 || building.footprintD < 5.5;
+              const labelZ = isConnector ? 1.7 : building.mapZ;
               const buildingLabel = `${building.code} — ${pickLocalizedName(language, building)}, ${
                 building.powerLinkEnabled
                   ? t.spatial.buildingSummaryPorts(
@@ -553,15 +696,17 @@ export function CampusBlueprint2D({
                   className={[
                     'pl-bp-building-btn',
                     building.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                    isCompactFootprint ? 'is-compact' : '',
+                    isConnector ? 'is-connector' : '',
                     isSelected ? 'is-selected' : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
                   style={{
-                    left: toPercent(building.mapX),
-                    top: toPercent(building.mapZ),
-                    width: toSizePercent(building.footprintW),
-                    height: toSizePercent(building.footprintD),
+                    left: toPercentX(building.mapX),
+                    top: toPercentZ(labelZ),
+                    width: toSizePercentX(building.footprintW),
+                    height: toSizePercentZ(building.footprintD),
                   }}
                   aria-pressed={isSelected}
                   aria-label={buildingLabel}
