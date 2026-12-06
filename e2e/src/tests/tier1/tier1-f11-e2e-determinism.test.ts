@@ -10,6 +10,7 @@ import {
 import { loadConfig } from "../../config.js";
 import type { RoomSummary } from "../../types.js";
 import {
+  createAuthenticatedStudent,
   findAvailableDesk,
   findCounterByCode,
   obtainSharedStudent,
@@ -120,7 +121,7 @@ await describe("Tier 1 Feature #11 — Opaque-Box E2E Suite Execution & Determin
 
   await it("TestTracker preserves tracked loans when cleanupAll runs without staffToken and cleans when provided", async () => {
     const tracker = new TestTracker();
-    const studentCode = generateSyntheticStudentCode("T1TRK");
+    const { studentCode } = await createAuthenticatedStudent(client, "T1TRK");
     const staffToken = await obtainStaffToken(client);
     const d9Before = await findCounterByCode(client, "D9-T1");
 

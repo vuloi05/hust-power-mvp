@@ -9,6 +9,7 @@ import {
   obtainAdminToken,
   obtainSharedStudent,
   obtainStaffToken,
+  obtainStaffTokenForCounter,
 } from "../tier1/_helpers.js";
 
 await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & State Transitions", async () => {
@@ -206,12 +207,13 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
     }
   });
 
-  await it("rejects cross-counter staff checkout when explicit holdId belongs to a different counter", async () => {
+  await it("rejects cross-counter staff checkout when explicit holdId belongs to a different counter and enforces counter scope", async () => {
     const tracker = new TestTracker();
-    const [student, d9, tc] = await Promise.all([
+    const [student, d9, tc, tcStaffToken] = await Promise.all([
       obtainSharedStudent(client, "A1"),
       findCounterByCode(client, "D9-T1"),
       findCounterByCode(client, "TC-T1"),
+      obtainStaffTokenForCounter(client, "TC-T1"),
     ]);
 
     try {
@@ -231,7 +233,19 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
         bearerToken: student.token,
       });
 
-      const crossCheckout = await client.staffCheckout(staffToken, {
+      const scopedOut = await client.staffCheckout(staffToken, {
+        studentCodeOrQr: student.studentCode,
+        counterId: tc.id,
+        holdId: hold.json.holdId,
+      });
+      assertProblemDetailSchema(
+        scopedOut,
+        403,
+        "FORBIDDEN_COUNTER_SCOPE",
+        "staff_d9 checking out at TC-T1",
+      );
+
+      const crossCheckout = await client.staffCheckout(tcStaffToken, {
         studentCodeOrQr: student.studentCode,
         counterId: tc.id,
         holdId: hold.json.holdId,
@@ -239,29 +253,29 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
       assertProblemDetailSchema(
         crossCheckout,
         409,
-        "INVALID_STATE_TRANSITION",
+        "CONFLICT_WRONG_COUNTER",
         "cross-counter checkout with explicit holdId",
       );
 
-      const crossCheckoutQrNoHoldId = await client.staffCheckout(staffToken, {
+      const crossCheckoutQrNoHoldId = await client.staffCheckout(tcStaffToken, {
         studentCodeOrQr: hold.json.qrPayload,
         counterId: tc.id,
       });
       assertProblemDetailSchema(
         crossCheckoutQrNoHoldId,
         409,
-        "INVALID_STATE_TRANSITION",
+        "CONFLICT_WRONG_COUNTER",
         "cross-counter checkout via qrPayload without holdId",
       );
 
-      const crossCheckoutStudentNoHoldId = await client.staffCheckout(staffToken, {
+      const crossCheckoutStudentNoHoldId = await client.staffCheckout(tcStaffToken, {
         studentCodeOrQr: student.studentCode,
         counterId: tc.id,
       });
       assertProblemDetailSchema(
         crossCheckoutStudentNoHoldId,
         409,
-        "INVALID_STATE_TRANSITION",
+        "CONFLICT_WRONG_COUNTER",
         "cross-counter checkout via studentCode without holdId",
       );
     } finally {
@@ -272,13 +286,14 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
 
   await it("enforces extendLoan minutes bounds (400), maxExtensions limit (409), and 0-stock rejection (409)", async () => {
     const tracker = new TestTracker();
-    const [borrower, d4Initial] = await Promise.all([
+    const [borrower, d4Initial, d4StaffToken] = await Promise.all([
       obtainSharedStudent(client, "B1"),
       findCounterByCode(client, "D4-T1"),
+      obtainStaffTokenForCounter(client, "D4-T1"),
     ]);
 
     try {
-      const checkout = await client.staffCheckout(staffToken, {
+      const checkout = await client.staffCheckout(d4StaffToken, {
         studentCodeOrQr: borrower.studentCode,
         counterId: d4Initial.id,
         needExtensionCord: false,
@@ -372,7 +387,7 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
       );
       assertProblemDetailSchema(ext3, 409, "INVALID_STATE_TRANSITION", "3rd loan extension");
     } finally {
-      const cleanup = await tracker.cleanupAll(client, staffToken);
+      const cleanup = await tracker.cleanupAll(client, d4StaffToken);
       assert.equal(cleanup.errors.length, 0);
     }
 
@@ -382,10 +397,11 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
 
   await it("enforces staff return/swap state errors, 0-stock swap rejection, and negative restock validation", async () => {
     const tracker = new TestTracker();
-    const [{ studentCode }, d9, tqbT4] = await Promise.all([
+    const [{ studentCode }, d9, tqbT4, tqbT4StaffToken] = await Promise.all([
       obtainSharedStudent(client, "A1"),
       findCounterByCode(client, "D9-T1"),
       findCounterByCode(client, "TQB-T4"),
+      obtainStaffTokenForCounter(client, "TQB-T4"),
     ]);
 
     try {
@@ -398,12 +414,25 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
       assert.ok(checkout.json);
       tracker.trackLoan({ loanId: checkout.json.loanId, counterId: d9.id });
 
-      const swapOos = await client.staffSwap(staffToken, checkout.json.loanId, {
+      const forbiddenSwap = await client.staffSwap(staffToken, checkout.json.loanId, {
+        counterId: tqbT4.id,
+      });
+      assertProblemDetailSchema(
+        forbiddenSwap,
+        403,
+        "FORBIDDEN_COUNTER_SCOPE",
+        "staff_d9 swap at TQB-T4",
+      );
+
+      const swapOos = await client.staffSwap(tqbT4StaffToken, checkout.json.loanId, {
         counterId: tqbT4.id,
       });
       assertProblemDetailSchema(swapOos, 409, "OUT_OF_STOCK", "swap at 0-stock TQB-T4");
 
-      const ret1 = await client.staffReturn(staffToken, checkout.json.loanId, { counterId: d9.id });
+      const ret1 = await client.staffReturn(staffToken, checkout.json.loanId, {
+        counterId: d9.id,
+        returnedUnitStatus: "AVAILABLE",
+      });
       assert.equal(ret1.status, 200);
       tracker.untrackLoan(checkout.json.loanId);
 

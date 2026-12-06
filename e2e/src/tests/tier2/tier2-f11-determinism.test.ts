@@ -5,6 +5,7 @@ import { generateSyntheticStudentCode, HttpClient } from "../../client.js";
 import { loadConfig } from "../../config.js";
 import { hasButtonNoUnderlineRule, hasDesktopHiddenSelectorRule } from "../../css-parser.js";
 import {
+  createAuthenticatedStudent,
   findAvailableDesk,
   findCounterByCode,
   obtainSharedStudent,
@@ -67,7 +68,7 @@ await describe("Tier 2 Feature #11 — E2E Harness Determinism & Cleanup Resilie
 
   await it("TestTracker retains tracked loans across tokenless cleanup until staffToken is supplied", async () => {
     const tracker = new TestTracker();
-    const student = generateSyntheticStudentCode("T2RET");
+    const { studentCode: student } = await createAuthenticatedStudent(client, "T2RET");
     const staffToken = await obtainStaffToken(client);
     const d9Before = await findCounterByCode(client, "D9-T1");
 
@@ -100,7 +101,7 @@ await describe("Tier 2 Feature #11 — E2E Harness Determinism & Cleanup Resilie
 
   await it("TestTracker.cleanupAll is idempotent across repeated consecutive calls", async () => {
     const tracker = new TestTracker();
-    const student = generateSyntheticStudentCode("T2IDM");
+    const { studentCode: student } = await createAuthenticatedStudent(client, "T2IDM");
     const staffToken = await obtainStaffToken(client);
     const d9Before = await findCounterByCode(client, "D9-T1");
 

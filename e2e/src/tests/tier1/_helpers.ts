@@ -11,7 +11,7 @@ import {
   type HttpClient,
   type HttpResult,
 } from "../../client.js";
-import { loadConfig } from "../../config.js";
+import { type CounterStaffUsernames, loadConfig, resolveDefaultTestPassword } from "../../config.js";
 import type {
   AiSseEvent,
   AiUsageMetadata,
@@ -240,14 +240,63 @@ export async function obtainStaffToken(client: HttpClient): Promise<string> {
   return token;
 }
 
+const cachedCounterStaffTokens = new Map<string, string>();
+
+export async function obtainStaffTokenForCounter(
+  client: HttpClient,
+  counterCode: keyof CounterStaffUsernames,
+): Promise<string> {
+  if (counterCode === "D9-T1") {
+    return obtainStaffToken(client);
+  }
+  const cfg = loadConfig();
+  const username = cfg.counterStaffUsernames[counterCode];
+  const cacheKey = `${client.apiUrl}::${counterCode}::${username}`;
+  const cached = cachedCounterStaffTokens.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  const login = await client.staffLogin({
+    username,
+    password: cfg.staffPassword,
+  });
+  assert.equal(login.status, 200, `Counter staff login (${counterCode}/${username}) failed (${login.status}): ${login.rawText}`);
+  assert.equal(login.json?.role, "ROLE_STAFF");
+  const token = login.json?.token ?? "";
+  assert.ok(token.length > 0, `Expected non-empty staff Bearer token for ${counterCode}`);
+  cachedCounterStaffTokens.set(cacheKey, token);
+  return token;
+}
+
 export async function createAuthenticatedStudent(
   client: HttpClient,
   prefix = "E2E",
+  options: { target?: "api" | "base" } = {},
 ): Promise<{ studentCode: string; token: string }> {
+  const target = options.target ?? "api";
   const studentCode = generateSyntheticStudentCode(prefix);
-  const session = await client.createStudentSession(studentCode);
-  assert.equal(session.status, 200, `Student session failed (${session.status}): ${session.rawText}`);
-  const token = session.json?.token ?? "";
+  const password = resolveDefaultTestPassword();
+  const regRes = await client.register(
+    {
+      studentCode,
+      displayName: `E2E Student ${studentCode}`,
+      email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+      password,
+    },
+    { target },
+  );
+  if (regRes.status === 200 || regRes.status === 201) {
+    const token = regRes.json?.token ?? "";
+    assert.ok(token.length > 0, "Expected non-empty registered student Bearer token");
+    return { studentCode, token };
+  }
+  const loginRes = await client.login({ username: studentCode, password }, { target });
+  assert.equal(
+    loginRes.status,
+    200,
+    `Student register/login failed (${regRes.status}/${loginRes.status}): ${loginRes.rawText}`,
+  );
+  const token = loginRes.json?.token ?? "";
   assert.ok(token.length > 0, "Expected non-empty student Bearer token");
   return { studentCode, token };
 }
@@ -302,9 +351,26 @@ export async function obtainSharedStudent(
   }
 
   const studentCode = SHARED_STUDENT_CODES[slot];
-  const session = await client.createStudentSession(studentCode);
-  assert.equal(session.status, 200, `Shared student ${slot} session failed (${session.status}): ${session.rawText}`);
-  const token = session.json?.token ?? "";
+  const cfg = loadConfig();
+  const password = cfg.studentPassword || resolveDefaultTestPassword();
+  let token = "";
+  const regRes = await client.register({
+    studentCode,
+    displayName: `Shared Student ${slot}`,
+    email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+    password,
+  });
+  if (regRes.status === 200 || regRes.status === 201) {
+    token = regRes.json?.token ?? "";
+  } else {
+    const loginRes = await client.login({ username: studentCode, password });
+    assert.equal(
+      loginRes.status,
+      200,
+      `Shared student ${slot} register/login failed (${regRes.status}/${loginRes.status}): ${loginRes.rawText}`,
+    );
+    token = loginRes.json?.token ?? "";
+  }
   assert.ok(token.length > 0, `Expected non-empty shared student ${slot} token`);
   const entry = { studentCode, token };
   cachedSharedStudents.set(cacheKey, entry);
@@ -495,6 +561,7 @@ const REQUIRED_ENV_EXAMPLE_KEYS: readonly string[] = [
   "HUST_POWER_DEMO_SEED_AUTH_ENABLED",
   "HUST_POWER_SCHEDULER_ENABLED",
   "HUST_POWER_RATE_LIMIT_ENABLED",
+  "HUST_POWER_MAX_RESTOCK_DELTA",
   "HUST_POWER_MAIL_MODE",
   "HUST_POWER_SMTP_HOST",
   "HUST_POWER_SMTP_PORT",
@@ -521,11 +588,21 @@ const REQUIRED_ENV_EXAMPLE_KEYS: readonly string[] = [
   "ORCAROUTER_API_URL",
   "GROQ_REASONING_EFFORT_DEFAULT",
   "GROQ_API_KEY",
+  "GROQ_API_KEYS",
   "OPENROUTER_API_KEY",
+  "OPENROUTER_API_KEYS",
   "ORCAROUTER_API_KEY",
+  "ORCAROUTER_API_KEYS",
 ];
 
-const BASE_AI_KEY_NAMES = ["GROQ_API_KEY", "OPENROUTER_API_KEY", "ORCAROUTER_API_KEY"] as const;
+const BASE_AI_KEY_NAMES = [
+  "GROQ_API_KEY",
+  "GROQ_API_KEYS",
+  "OPENROUTER_API_KEY",
+  "OPENROUTER_API_KEYS",
+  "ORCAROUTER_API_KEY",
+  "ORCAROUTER_API_KEYS",
+] as const;
 const FORBIDDEN_NUMBERED_AI_KEY_REGEX = /^(GROQ|OPENROUTER|ORCAROUTER)_API_KEY_\d+$/;
 const COMPOSE_NUMBERED_AI_KEY_LINE_REGEX =
   /^\s*(?:-\s*)?(GROQ|OPENROUTER|ORCAROUTER)_API_KEY_\d+\s*(?::|=)/;
@@ -689,9 +766,39 @@ export function assertComposeParity(
   const dbPorts = extractServiceSubSection(dbBlock, "ports");
   assert.match(
     dbPorts,
-    /-\s*["']?\$\{POSTGRES_PORT:-5432\}:5432["']?/,
-    `${context}: compose.yaml db service must preserve \${POSTGRES_PORT:-5432}:5432`,
+    /-\s*["']?127\.0\.0\.1:\$\{POSTGRES_PORT:-5432\}:5432["']?/,
+    `${context}: compose.yaml db service must bind 127.0.0.1:\${POSTGRES_PORT:-5432}:5432`,
   );
+
+  for (const boundService of [
+    "db",
+    "backend",
+    "backend-dev",
+    "frontend",
+    "frontend-dev",
+    "ai-service",
+    "ai-service-dev",
+  ] as const) {
+    const svcBlock = extractComposeServiceBlock(composeContent, boundService);
+    if (!svcBlock) {
+      continue;
+    }
+    const portsSection = extractServiceSubSection(svcBlock, "ports");
+    if (!portsSection || /ports\s*:\s*!reset\s*\[\s*\]/.test(portsSection)) {
+      continue;
+    }
+    for (const rawLine of portsSection.split(/\r?\n/)) {
+      const cleanLine = stripYamlComment(rawLine).trim();
+      if (!cleanLine.startsWith("-")) {
+        continue;
+      }
+      assert.match(
+        cleanLine,
+        /^-\s*["']?127\.0\.0\.1:/,
+        `${context}: ${boundService} port mapping must bind 127.0.0.1 (${cleanLine})`,
+      );
+    }
+  }
 
   const extensionBlocks = extractTopLevelExtensionBlocks(composeContent);
   for (const rawLine of extensionBlocks.split(/\r?\n/)) {
@@ -707,12 +814,10 @@ export function assertComposeParity(
     const block = extractComposeServiceBlock(composeContent, serviceName);
     assert.ok(block.length > 0, `${context}: compose.yaml missing ${serviceName} service`);
     const envFileSection = extractServiceSubSection(block, "env_file");
-    assert.ok(
-      envFileSection.length > 0 &&
-        /(?:env_file\s*:\s*["']?(?:\.\/)?\.env["']?|env_file\s*:\s*\[[^\]]*["']?(?:\.\/)?\.env["']?[^\]]*\]|-\s*["']?(?:\.\/)?\.env["']?|path\s*:\s*["']?(?:\.\/)?\.env["']?)/.test(
-          envFileSection,
-        ),
-      `${context}: ${serviceName} must configure env_file referencing .env for dynamic multi-key discovery`,
+    assert.equal(
+      envFileSection.length > 0,
+      false,
+      `${context}: ${serviceName} must NOT mount .env via env_file (use explicit compose environment forwarding)`,
     );
     for (const rawLine of block.split(/\r?\n/)) {
       const cleanLine = stripYamlComment(rawLine);
@@ -722,6 +827,14 @@ export function assertComposeParity(
         `${context}: ${serviceName} must not hardcode numbered AI key slot (${cleanLine.trim()})`,
       );
     }
+  }
+
+  const aiCombinedEnv = `${extensionBlocks}\n${extractComposeServiceBlock(composeContent, "ai-service")}\n${extractComposeServiceBlock(composeContent, "ai-service-dev")}`;
+  for (const keysVar of ["GROQ_API_KEYS", "OPENROUTER_API_KEYS", "ORCAROUTER_API_KEYS"] as const) {
+    assert.ok(
+      aiCombinedEnv.includes(`${keysVar}:`),
+      `${context}: compose AI environment must explicitly forward ${keysVar}`,
+    );
   }
 
   if (composeProdContent !== null) {
@@ -779,9 +892,19 @@ export function assertEnvExampleParity(content: string, context: string): void {
     `${context}: HUST_POWER_JWT_ISSUER must be hust-power`,
   );
   assert.equal(
+    vars.get("HUST_POWER_GOOGLE_MODE"),
+    "disabled",
+    `${context}: HUST_POWER_GOOGLE_MODE must default to disabled`,
+  );
+  assert.equal(
+    vars.get("HUST_POWER_DEMO_SEED_AUTH_ENABLED"),
+    "false",
+    `${context}: HUST_POWER_DEMO_SEED_AUTH_ENABLED must default to false`,
+  );
+  assert.equal(
     vars.get("HUST_POWER_MAIL_MODE"),
-    "sandbox",
-    `${context}: HUST_POWER_MAIL_MODE must default to sandbox`,
+    "disabled",
+    `${context}: HUST_POWER_MAIL_MODE must default to disabled`,
   );
   assert.equal(
     vars.get("HUST_POWER_SMTP_PORT"),
@@ -790,8 +913,8 @@ export function assertEnvExampleParity(content: string, context: string): void {
   );
   assert.equal(
     vars.get("HUST_POWER_SMTP_FROM"),
-    "no-reply@powerlink.hust.edu.vn",
-    `${context}: HUST_POWER_SMTP_FROM must default to no-reply@powerlink.hust.edu.vn`,
+    "no-reply@hustpower.id.vn",
+    `${context}: HUST_POWER_SMTP_FROM must default to no-reply@hustpower.id.vn`,
   );
   assert.equal(
     vars.get("HUST_POWER_SMTP_STARTTLS"),

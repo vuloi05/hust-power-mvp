@@ -25,6 +25,7 @@ export interface CdpCookieParam {
 export interface CdpAuditOptions {
   cookies?: readonly CdpCookieParam[];
   skipIntroSplash?: boolean;
+  openFirstDeskReportOnMap?: boolean;
 }
 
 export interface CdpGeometryMetrics {
@@ -49,6 +50,7 @@ export interface CdpGeometryMetrics {
   aiTriggerVisible: boolean;
   aiTriggerOverlapNav: boolean;
   aiTriggerOverlapFooter: boolean;
+  aiTriggerOverlapInteractive: boolean;
   desktopCompactControlsActive: boolean;
   minAuthControlHeightPx: number | null;
 }
@@ -781,11 +783,18 @@ export async function runCdpRoutesAudit(
     await session.send("Runtime.enable");
     await session.send("Log.enable");
 
-    if (options.skipIntroSplash === true) {
-      await setPreloadScript(
-        session,
-        "sessionStorage.setItem('hust_power.intro_splash.seen','1');localStorage.setItem('powerlink.onboarding.dismissed','1');",
-      );
+    if (options.skipIntroSplash === true || options.openFirstDeskReportOnMap === true) {
+      const preloadScripts = [
+        options.skipIntroSplash === true
+          ? "sessionStorage.setItem('hust_power.intro_splash.seen','1');localStorage.setItem('powerlink.onboarding.dismissed','1');"
+          : "",
+        options.openFirstDeskReportOnMap === true
+          ? "sessionStorage.setItem('hust_power.intro_splash.seen','1');localStorage.setItem('powerlink.onboarding.dismissed','1');localStorage.setItem('powerlink.spatial.viewMode','2d');"
+          : "",
+      ]
+        .filter(Boolean)
+        .join("");
+      await setPreloadScript(session, preloadScripts);
     }
 
     const hasAuthCookies = Boolean(options.cookies && options.cookies.length > 0);
@@ -807,6 +816,35 @@ export async function runCdpRoutesAudit(
         const targetUrl = `${baseUrl.replace(/\/+$/, "")}${route}`;
         await navigatePage(session, targetUrl, timeoutMs);
         await waitForAppReady(session, settleDeadlineMs);
+
+        if (options.openFirstDeskReportOnMap === true && route.startsWith("/map")) {
+          const deskClicked = await waitForCondition<boolean>(
+            session,
+            `() => {
+              const deskTile = document.querySelector('.pl-desk-tile[data-desk-status="AVAILABLE"]:not([disabled])');
+              if (!(deskTile instanceof HTMLElement)) return false;
+              deskTile.click();
+              return true;
+            }`,
+            settleDeadlineMs,
+          );
+          if (!deskClicked.ok) {
+            throw new Error(`No clickable desk tile found on ${targetUrl} (${vp.width}x${vp.height})`);
+          }
+          const reportToggleReady = await waitForCondition<boolean>(
+            session,
+            `() => {
+              const toggle = document.querySelector('.pl-ws-report-toggle');
+              if (!(toggle instanceof HTMLElement)) return false;
+              toggle.click();
+              return Boolean(document.querySelector('.pl-ws-report-form button[type="submit"]'));
+            }`,
+            settleDeadlineMs,
+          );
+          if (!reportToggleReady.ok) {
+            throw new Error(`Report desk form submit did not open on ${targetUrl} (${vp.width}x${vp.height})`);
+          }
+        }
 
         const evalResult = await session.evaluate<
           { ok: true; metrics: Omit<CdpGeometryMetrics, "consoleErrorCount"> } | { ok: false; error: string }
@@ -958,6 +996,43 @@ export async function runCdpRoutesAudit(
             }
           }
           const aiTriggerOverlapFooter = (${AI_TRIGGER_FOOTER_OVERLAP_JS})(triggerRect);
+          let aiTriggerOverlapInteractive = false;
+          if (triggerEl && triggerRect && triggerRect.width > 0 && triggerRect.height > 0) {
+            const trStyle = getComputedStyle(triggerEl);
+            if (trStyle.display !== 'none' && trStyle.visibility !== 'hidden') {
+              const interactiveSelectors = '.pl-ws-report-form button[type="submit"], .pl-admin-ai-actions button[type="submit"]';
+              const initialScrollY = window.scrollY;
+              for (const actionEl of document.querySelectorAll(interactiveSelectors)) {
+                const as = getComputedStyle(actionEl);
+                if (as.display === 'none' || as.visibility === 'hidden') {
+                  continue;
+                }
+                const checkBox = () => {
+                  const ar = actionEl.getBoundingClientRect();
+                  const curTr = triggerEl.getBoundingClientRect();
+                  if (ar.width <= 0 || ar.height <= 0 || curTr.width <= 0 || curTr.height <= 0) {
+                    return false;
+                  }
+                  return !(
+                    curTr.right <= ar.left ||
+                    curTr.left >= ar.right ||
+                    curTr.bottom <= ar.top ||
+                    curTr.top >= ar.bottom
+                  );
+                };
+                if (checkBox()) {
+                  aiTriggerOverlapInteractive = true;
+                  break;
+                }
+                actionEl.scrollIntoView({ block: 'end' });
+                if (checkBox()) {
+                  aiTriggerOverlapInteractive = true;
+                  break;
+                }
+              }
+              window.scrollTo(0, initialScrollY);
+            }
+          }
 
           return {
             ok: true,
@@ -982,6 +1057,7 @@ export async function runCdpRoutesAudit(
               aiTriggerVisible,
               aiTriggerOverlapNav,
               aiTriggerOverlapFooter,
+              aiTriggerOverlapInteractive,
               desktopCompactControlsActive,
               minAuthControlHeightPx,
             },

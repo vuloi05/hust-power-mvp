@@ -21,6 +21,8 @@ import type {
   AiRouterKeyStatus,
   AuthProvider,
   AuthUserView,
+  BatteryUnitDto,
+  BatteryUnitStatus,
   BuildingSummary,
   ContextualLandmarkGuidance,
   CounterSummary,
@@ -36,6 +38,7 @@ import type {
   ProblemDetail,
   ReportTriageStatus,
   ReportedDeskStatus,
+  ReturnedUnitStatus,
   RoomDetailInfo,
   RoomMapDetail,
   RoomSearchResponse,
@@ -43,6 +46,8 @@ import type {
   SelectableShiftCode,
   ShiftCode,
   ShiftInfo,
+  StaffHoldView,
+  StaffLoanLookupView,
   SuggestedAlternative,
   SupportedLocale,
   UserRole,
@@ -51,6 +56,7 @@ import type {
 
 const STUDENT_CODE_REGEX = /^(20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$/;
 const HOLD_URI_REGEX = /^powerlink:\/\/hold\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/?$/i;
+const LOOKUP_HOLD_URI_REGEX = /^powerlink:\/\/hold\/(PL-\d{3,})\/([A-Za-z0-9_-]{4,32})\/?$/i;
 const LEGACY_HOLD_URI_REGEX = /^POWERLINK:HOLD:(\d+):([A-Za-z0-9_-]+)$/i;
 const PICKUP_CODE_REGEX = /^PL-\d+$/i;
 const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{3,64}$/;
@@ -64,6 +70,7 @@ const PASSWORD_RESET_MAX_ATTEMPTS = 5;
 const PASSWORD_RESET_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PASSWORD_RESET_CODE_LENGTH = 8;
 const STAFF_LOGIN_CAPACITY = 60;
+const STAFF_LOOKUP_RATE_LIMIT_CAPACITY = 20;
 const STAFF_RATE_LIMIT_CAPACITY = 300;
 const READ_RATE_LIMIT_CAPACITY = 1200;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -80,7 +87,9 @@ const SESSION_COOKIE_NAME = "HUST_POWER_SESSION";
 const REFRESH_COOKIE_NAME = "HUST_POWER_REFRESH";
 const STATIC_CORS_ORIGINS = new Set<string>([
   "http://localhost:3000",
+  "http://127.0.0.1:3000",
   "http://localhost:5173",
+  "http://127.0.0.1:5173",
 ]);
 
 const OWASP_HEADERS: Record<string, string> = {
@@ -123,6 +132,7 @@ interface InternalRoomRecord {
 interface InternalHoldRecord extends HoldResponse {
   counterId: number;
   studentCode: string;
+  laptopBatteryPercent?: number | null;
 }
 
 interface InternalLoanRecord extends LoanResponse {
@@ -1560,6 +1570,8 @@ function getIctMinutesOfDay(overrideHhmm: string | null): number {
 function resolveShiftAtMinutes(totalMinutes: number): {
   currentShift: ShiftInfo;
   allShifts: ShiftInfo[];
+  checkInOpen: boolean;
+  activeCheckInShiftCode: SelectableShiftCode | null;
 } {
   const toMin = (h: number, m: number) => h * 60 + m;
   let current: ShiftInfo;
@@ -1637,7 +1649,10 @@ function resolveShiftAtMinutes(totalMinutes: number): {
     active: current.active && shift.code === current.code,
   }));
 
-  return { currentShift: current, allShifts };
+  const checkInOpen = current.code !== "BETWEEN_SHIFTS";
+  const activeCheckInShiftCode = current.code === "BETWEEN_SHIFTS" ? null : current.code;
+
+  return { currentShift: current, allShifts, checkInOpen, activeCheckInShiftCode };
 }
 
 function normalizeRoomCode(raw: string): string {
@@ -2014,7 +2029,7 @@ function sendProblem(
   const fullProblem: ProblemDetail = {
     type:
       problem.type ??
-      `https://powerlink.hust.edu.vn/problems/${(problem.code ?? "error").toLowerCase().replace(/_/g, "-")}`,
+      `https://hustpower.id.vn/problems/${(problem.code ?? "error").toLowerCase().replace(/_/g, "-")}`,
     title: problem.title,
     status: problem.status,
     detail: problem.detail,
@@ -2232,7 +2247,42 @@ export async function createMockServer(options?: {
   let nextReportId = 10;
   let nextPasswordResetId = 1;
   let nextAiUsageId = 2;
+  let nextUnitId = 1000;
   let mockTimeIct: string | null = null;
+  let lendingSettings = {
+    allowWalkInUnregisteredCheckout: false,
+    maxRestockDelta: 50,
+    updatedBy: null as string | null,
+    updatedAt: null as string | null,
+  };
+  let crowdOverrides = new Map<number, "IN_USE" | "MAINTENANCE">();
+
+  const buildSeedUnits = (seedCounters: CounterSummary[]): Map<number, BatteryUnitDto[]> => {
+    const map = new Map<number, BatteryUnitDto[]>();
+    for (const c of seedCounters) {
+      const units: BatteryUnitDto[] = [];
+      for (let i = 0; i < c.totalBatteries; i += 1) {
+        const isAvail = i < c.availableBatteries;
+        const status: BatteryUnitStatus =
+          c.code === "TQB-T4"
+            ? i === c.totalBatteries - 1
+              ? "MAINTENANCE"
+              : "CHARGING"
+            : isAvail
+              ? "AVAILABLE"
+              : "CHARGING";
+        units.push({
+          id: nextUnitId++,
+          serialCode: `PL-${c.code}-${String(i + 1).padStart(2, "0")}`,
+          chargePercent: status === "AVAILABLE" ? 100 : status === "MAINTENANCE" ? 15 : 45,
+          status,
+        });
+      }
+      map.set(c.id, units);
+    }
+    return map;
+  };
+  let batteryUnitsByCounter = buildSeedUnits(counters);
 
   const reset = () => {
     buildings = createSeedBuildings();
@@ -2268,7 +2318,16 @@ export async function createMockServer(options?: {
     nextReportId = 10;
     nextPasswordResetId = 1;
     nextAiUsageId = 2;
+    nextUnitId = 1000;
     mockTimeIct = null;
+    lendingSettings = {
+      allowWalkInUnregisteredCheckout: false,
+      maxRestockDelta: 50,
+      updatedBy: null,
+      updatedAt: null,
+    };
+    crowdOverrides = new Map<number, "IN_USE" | "MAINTENANCE">();
+    batteryUnitsByCounter = buildSeedUnits(counters);
   };
 
   const rankAvailableAlternatives = (
@@ -2843,6 +2902,72 @@ export async function createMockServer(options?: {
     return entry;
   };
 
+  const resolveScopedCounterId = (
+    staff: VerifiedTokenContext,
+    requestedCounterId: number | undefined,
+    req: IncomingMessage,
+    res: ServerResponse,
+    locale: SupportedLocale,
+  ): { ok: true; counterId: number | undefined } | { ok: false } => {
+    if (staff.role === "ROLE_ADMIN") {
+      return { ok: true, counterId: requestedCounterId };
+    }
+    const assigned = counters.find((c) => c.code === staff.counterCode);
+    if (!assigned) {
+      sendProblem(
+        req,
+        res,
+        {
+          status: 403,
+          code: "FORBIDDEN_COUNTER_SCOPE",
+          title: "Forbidden counter scope",
+          detail: localizedMessage(locale, {
+            vi: "Tài khoản nhân viên chưa được phân công quầy trực.",
+            en: "Staff account has no assigned counter.",
+            ja: "スタッフアカウントにカウンターが割り当てられていません。",
+          }),
+        },
+        { "Cache-Control": "no-store" },
+      );
+      return { ok: false };
+    }
+    if (requestedCounterId !== undefined && requestedCounterId !== assigned.id) {
+      sendProblem(
+        req,
+        res,
+        {
+          status: 403,
+          code: "FORBIDDEN_COUNTER_SCOPE",
+          title: "Forbidden counter scope",
+          detail: localizedMessage(locale, {
+            vi: `Quầy trực ${assigned.code} không có quyền thao tác với quầy counterId=${requestedCounterId}.`,
+            en: `Staff counter scope ${assigned.code} forbids accessing counterId=${requestedCounterId}.`,
+            ja: `担当カウンター ${assigned.code} の範囲では counterId=${requestedCounterId} を操作できません。`,
+          }),
+        },
+        { "Cache-Control": "no-store" },
+      );
+      return { ok: false };
+    }
+    return { ok: true, counterId: assigned.id };
+  };
+
+  const syncCounterAvailableFromUnits = (counter: CounterSummary): void => {
+    const units = batteryUnitsByCounter.get(counter.id);
+    if (!units) {
+      return;
+    }
+    const nowMs = Date.now();
+    const activeHeldCount = holds.filter(
+      (h) => h.counterId === counter.id && h.status === "HELD" && Date.parse(h.expiresAt) > nowMs,
+    ).length;
+    counter.totalBatteries = units.length;
+    counter.availableBatteries = Math.max(
+      0,
+      units.filter((u) => u.status === "AVAILABLE").length - activeHeldCount,
+    );
+  };
+
   const resolveStudentScope = (
     entry: VerifiedTokenContext,
     req: IncomingMessage,
@@ -3224,6 +3349,15 @@ export async function createMockServer(options?: {
             ? STAFF_LOGIN_CAPACITY
             : AUTH_RATE_LIMIT_CAPACITY;
         if (!consumeSingleRateLimit(req, res, bucket, locale, cap)) {
+          return;
+        }
+      } else if (method === "GET" && pathname === "/api/v1/staff/loans/lookup") {
+        const entry = resolveRawTokenEntry(req);
+        const bucket =
+          entry && (entry.role === "ROLE_STAFF" || entry.role === "ROLE_ADMIN")
+            ? `STAFF_LOOKUP:usr:${entry.subject}`
+            : `STAFF_LOOKUP:ip:${clientIp}`;
+        if (!consumeSingleRateLimit(req, res, bucket, locale, STAFF_LOOKUP_RATE_LIMIT_CAPACITY)) {
           return;
         }
       } else if (method === "GET" || method === "HEAD") {
@@ -4232,79 +4366,12 @@ export async function createMockServer(options?: {
     }
 
     if (method === "POST" && pathname === "/api/v1/auth/student-session") {
-      if (!isJsonContentType(req)) {
-        sendProblem(req, res, {
-          status: 415,
-          code: "UNSUPPORTED_MEDIA_TYPE",
-          title: "Unsupported media type",
-          detail: localizedMessage(locale, {
-            vi: "Vui lòng gửi dữ liệu yêu cầu với tiêu đề Content-Type là application/json.",
-            en: "The request Content-Type is not supported; please send application/json.",
-            ja: "指定されたContent-Typeには対応していません。application/json形式で送信してください。",
-          }),
-        });
-        return;
-      }
-      const raw = await readBodyText(req);
-      let body: unknown;
-      try {
-        body = JSON.parse(raw);
-      } catch {
-        sendProblem(req, res, {
-          status: 400,
-          code: "VALIDATION_ERROR",
-          title: "Invalid JSON payload",
-          detail: "Malformed JSON request body.",
-          violations: [{ field: "body", message: "must be valid JSON" }],
-        });
-        return;
-      }
-      if (isRecord(body) && rejectNullByteFields(req, res, [["studentCode", body["studentCode"]]])) {
-        return;
-      }
-      const studentCode =
-        isRecord(body) && typeof body["studentCode"] === "string" ? body["studentCode"].trim() : "";
-      if (!STUDENT_CODE_REGEX.test(studentCode)) {
-        sendProblem(req, res, {
-          status: 400,
-          code: "VALIDATION_ERROR",
-          title: "Request validation failed",
-          detail: localizedMessage(locale, {
-            vi: "Mã số sinh viên không hợp lệ.",
-            en: "studentCode failed validation constraints.",
-            ja: "studentCode の形式が正しくありません。",
-          }),
-          violations: [{ field: "studentCode", message: "must match HUST MSSV or 6-20 char ID" }],
-        });
-        return;
-      }
-      const existingUser = appUsers.find((u) => u.username === studentCode);
-      if (existingUser && (!existingUser.enabled || existingUser.role !== "ROLE_STUDENT")) {
-        sendForbidden(
-          req,
-          res,
-          locale,
-          "Student session cannot be issued for non-student or disabled account.",
-        );
-        return;
-      }
-
-      const issued = issueAccessToken({
-        ...(existingUser ? { userId: existingUser.id } : {}),
-        subject: studentCode,
-        role: "ROLE_STUDENT",
-        ver: existingUser?.tokenVersion ?? 1,
-        studentCode,
-        counterCode: null,
-        authMethod: "student_session",
+      sendProblem(req, res, {
+        status: 404,
+        code: "RESOURCE_NOT_FOUND",
+        title: "Endpoint removed",
+        detail: "Passwordless /api/v1/auth/student-session has been removed.",
       });
-      sendJson(
-        req,
-        res,
-        200,
-        { token: issued.token, studentCode, expiresAt: issued.expiresAt },
-        { "Cache-Control": "no-store" },
-      );
       return;
     }
 
@@ -5066,41 +5133,23 @@ export async function createMockServer(options?: {
       }
 
       const typedStatus = reportedStatus as ReportedDeskStatus;
-      if (target.desk.hasOutlet) {
-        target.desk.status = typedStatus;
-        target.desk.lastVerifiedAt = new Date().toISOString();
-        if (typedStatus === "MAINTENANCE") {
-          target.desk.freePorts = 0;
-          target.desk.activeHolderMasked = null;
-          for (const port of target.desk.ports) {
-            port.status = "MAINTENANCE";
-          }
-        } else if (typedStatus === "AVAILABLE") {
-          for (const port of target.desk.ports) {
-            if (port.status === "MAINTENANCE") {
-              port.status = "AVAILABLE";
-            }
-          }
-          let availablePorts = target.desk.ports.filter((p) => p.status === "AVAILABLE").length;
-          if (availablePorts === 0 && target.desk.ports.length > 0) {
-            const firstPort = target.desk.ports[0];
-            if (firstPort) {
-              firstPort.status = "AVAILABLE";
-              availablePorts = 1;
-            }
-          }
-          target.desk.freePorts =
-            target.desk.ports.length > 0
-              ? availablePorts
-              : Math.max(target.desk.freePorts, target.desk.totalPorts > 0 ? 1 : 0);
-          if (target.desk.freePorts === target.desk.totalPorts) {
-            target.desk.activeHolderMasked = null;
-          }
-        }
-      } else {
-        target.desk.lastVerifiedAt = new Date().toISOString();
+      const duplicateOpenReport = deskReports.some(
+        (r) =>
+          r.deskId === target.desk.id &&
+          r.studentCode === studentCode &&
+          r.status === "OPEN",
+      );
+      if (duplicateOpenReport) {
+        sendProblem(req, res, {
+          status: 409,
+          code: "INVALID_STATE_TRANSITION",
+          title: "Duplicate open report",
+          detail: "You already have an open report on this desk.",
+        });
+        return;
       }
 
+      const nowIso = new Date().toISOString();
       deskReports.push({
         id: nextReportId++,
         deskId: target.desk.id,
@@ -5108,11 +5157,52 @@ export async function createMockServer(options?: {
         reportedStatus: typedStatus,
         note,
         status: "OPEN",
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         resolvedAt: null,
         resolvedBy: null,
         resolutionNote: null,
       });
+
+      const hasActiveSession = deskSessions.some(
+        (s) => s.deskId === target.desk.id && s.status === "ACTIVE",
+      );
+      const isPermanentMaintenance =
+        target.desk.status === "MAINTENANCE" && !crowdOverrides.has(target.desk.id);
+
+      if (target.desk.hasOutlet && !hasActiveSession && !isPermanentMaintenance) {
+        const cutoffMs = Date.now() - 60 * 60 * 1000;
+        const distinctReporters = new Set(
+          deskReports
+            .filter(
+              (r) =>
+                r.deskId === target.desk.id &&
+                r.status === "OPEN" &&
+                r.reportedStatus === typedStatus &&
+                Date.parse(r.createdAt) >= cutoffMs,
+            )
+            .map((r) => r.studentCode),
+        );
+        if (distinctReporters.size >= 2) {
+          target.desk.lastVerifiedAt = nowIso;
+          if (typedStatus === "MAINTENANCE" || typedStatus === "IN_USE") {
+            target.desk.status = typedStatus;
+            target.desk.freePorts = 0;
+            target.desk.activeHolderMasked = null;
+            for (const port of target.desk.ports) {
+              port.status = typedStatus === "MAINTENANCE" ? "MAINTENANCE" : "IN_USE";
+            }
+            crowdOverrides.set(target.desk.id, typedStatus);
+          } else if (typedStatus === "AVAILABLE" && crowdOverrides.has(target.desk.id)) {
+            target.desk.status = "AVAILABLE";
+            target.desk.activeHolderMasked = null;
+            for (const port of target.desk.ports) {
+              port.status = "AVAILABLE";
+            }
+            target.desk.freePorts = target.desk.totalPorts;
+            crowdOverrides.delete(target.desk.id);
+          }
+        }
+      }
 
       sendJson(req, res, 200, target.desk);
       return;
@@ -5590,6 +5680,103 @@ export async function createMockServer(options?: {
     }
 
     // Staff endpoints (/api/v1/staff/** — ROLE_STAFF or ROLE_ADMIN)
+    if (method === "GET" && pathname === "/api/v1/staff/loans/lookup") {
+      const staff = requireStaffOrAdmin(req, res, locale);
+      if (!staff) {
+        return;
+      }
+      const studentFilter = parsedUrl.searchParams.get("studentCode")?.trim() || undefined;
+      const loanQrFilter = parsedUrl.searchParams.get("loanQr")?.trim() || undefined;
+      if (rejectNullByteFields(req, res, [["studentCode", studentFilter], ["loanQr", loanQrFilter]])) {
+        return;
+      }
+      if (!studentFilter && !loanQrFilter) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid loan lookup query",
+          detail: "Either studentCode or loanQr is required.",
+          violations: [{ field: "studentCode", message: "studentCode or loanQr must be provided" }],
+        });
+        return;
+      }
+      if (studentFilter && loanQrFilter) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid loan lookup query",
+          detail: "Provide only one of studentCode or loanQr.",
+          violations: [{ field: "loanQr", message: "must not be combined with studentCode" }],
+        });
+        return;
+      }
+      if (studentFilter && !STUDENT_CODE_REGEX.test(studentFilter)) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid studentCode",
+          detail: "studentCode does not match HUST format.",
+          violations: [{ field: "studentCode", message: "must match HUST student code format" }],
+        });
+        return;
+      }
+
+      const activeLoans = loans.filter((l) => l.status === "ACTIVE" || l.status === "OVERDUE");
+      let matched: InternalLoanRecord[] = [];
+      if (studentFilter) {
+        const lower = studentFilter.toLowerCase();
+        matched = activeLoans.filter((l) => l.studentCode.toLowerCase() === lower);
+      } else if (loanQrFilter) {
+        const holdLookupMatch =
+          loanQrFilter.length <= 160 ? LOOKUP_HOLD_URI_REGEX.exec(loanQrFilter) : null;
+        const embeddedPickup = (holdLookupMatch?.[1] ?? "").toUpperCase();
+        const embeddedStudent = holdLookupMatch?.[2] ?? "";
+        if (!holdLookupMatch || !STUDENT_CODE_REGEX.test(embeddedStudent)) {
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid loanQr",
+            detail: "Invalid loanQr: provide exact studentCode or full student-bound hold QR payload.",
+            violations: [
+              {
+                field: "loanQr",
+                message: "must be a full student-bound hold QR payload (powerlink://hold/PL-xxxx/studentCode)",
+              },
+            ],
+          });
+          return;
+        }
+        const canonicalQr = `powerlink://hold/${embeddedPickup}/${embeddedStudent}`;
+        const matchingHolds = holds.filter(
+          (h) =>
+            h.studentCode.toLowerCase() === embeddedStudent.toLowerCase() &&
+            (h.qrPayload.toLowerCase() === canonicalQr.toLowerCase() ||
+              h.pickupCode.toUpperCase() === embeddedPickup),
+        );
+        const holdIds = new Set(matchingHolds.map((h) => h.holdId));
+        matched = activeLoans.filter(
+          (l) =>
+            l.holdId !== null &&
+            holdIds.has(l.holdId) &&
+            l.studentCode.toLowerCase() === embeddedStudent.toLowerCase(),
+        );
+      }
+
+      const payload: StaffLoanLookupView[] = matched.map((l) => ({
+        loanId: l.loanId,
+        studentCode: l.studentCode,
+        counterId: l.counterId,
+        counterCode: l.counterCode,
+        batterySerial: l.batterySerial,
+        status: l.status,
+        checkedOutAt: l.checkedOutAt,
+        dueAt: l.dueAt,
+        hasExtensionCord: l.hasExtensionCord,
+      }));
+      sendJson(req, res, 200, payload, { "Cache-Control": "no-store" });
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/v1/staff/loans") {
       const staff = requireStaffOrAdmin(req, res, locale);
       if (!staff) {
@@ -5631,9 +5818,16 @@ export async function createMockServer(options?: {
         });
         return;
       }
+      const scope = resolveScopedCounterId(staff, counterIdFilter, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+      const effectiveCounterIdFilter = scope.counterId;
       const statusFilterSet = new Set(requestedStatuses);
       const result: LoanResponse[] = loans
-        .filter((l) => (counterIdFilter === undefined ? true : l.counterId === counterIdFilter))
+        .filter((l) =>
+          effectiveCounterIdFilter === undefined ? true : l.counterId === effectiveCounterIdFilter,
+        )
         .filter((l) => (statusFilterSet.size === 0 ? true : statusFilterSet.has(l.status)))
         .filter((l) => (studentFilter === undefined ? true : l.studentCode === studentFilter))
         .map((l) => ({
@@ -5651,6 +5845,191 @@ export async function createMockServer(options?: {
           maxExtensions: l.maxExtensions,
         }));
       sendJson(req, res, 200, result, { "Cache-Control": "no-store" });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/staff/holds") {
+      const staff = requireStaffOrAdmin(req, res, locale);
+      if (!staff) {
+        return;
+      }
+      const counterIdRaw = parsedUrl.searchParams.get("counterId");
+      const studentFilter = parsedUrl.searchParams.get("studentCode")?.trim() || undefined;
+      const statusFilter = parsedUrl.searchParams.get("status")?.trim().toUpperCase() || "HELD";
+      let requestedCounterId: number | undefined;
+      if (counterIdRaw !== null && counterIdRaw.length > 0) {
+        const parsed = Number.parseInt(counterIdRaw, 10);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid counterId",
+            detail: "counterId must be a positive integer.",
+          });
+          return;
+        }
+        requestedCounterId = parsed;
+      }
+      const scope = resolveScopedCounterId(staff, requestedCounterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+      const nowMs = Date.now();
+      const staffHolds: StaffHoldView[] = holds
+        .filter((h) => (scope.counterId === undefined ? true : h.counterId === scope.counterId))
+        .filter((h) => h.status === statusFilter)
+        .filter((h) => statusFilter !== "HELD" || Date.parse(h.expiresAt) > nowMs)
+        .filter((h) => (studentFilter === undefined ? true : h.studentCode === studentFilter))
+        .map((h) => ({
+          holdId: h.holdId,
+          counterId: h.counterId,
+          counterCode: h.counterCode,
+          studentCode: h.studentCode,
+          pickupCode: h.pickupCode,
+          qrPayload: h.qrPayload,
+          needExtensionCord: h.needExtensionCord,
+          laptopBatteryPercent: h.laptopBatteryPercent ?? null,
+          status: h.status,
+          heldAt: h.heldAt,
+          expiresAt: h.expiresAt,
+        }));
+      sendJson(req, res, 200, staffHolds, { "Cache-Control": "no-store" });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/staff/lending-settings") {
+      const staff = requireStaffOrAdmin(req, res, locale);
+      if (!staff) {
+        return;
+      }
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          allowWalkInUnregisteredCheckout: lendingSettings.allowWalkInUnregisteredCheckout,
+          maxRestockDelta: lendingSettings.maxRestockDelta,
+        },
+        { "Cache-Control": "no-store" },
+      );
+      return;
+    }
+
+    const staffUnitsListMatch = pathname.match(/^\/api\/v1\/staff\/counters\/(\d+)\/units$/);
+    if (method === "GET" && staffUnitsListMatch) {
+      const staff = requireStaffOrAdmin(req, res, locale);
+      if (!staff) {
+        return;
+      }
+      const counterId = Number.parseInt(staffUnitsListMatch[1] ?? "0", 10);
+      const scope = resolveScopedCounterId(staff, counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+      const counter = counters.find((c) => c.id === counterId);
+      if (!counter) {
+        sendProblem(req, res, {
+          status: 404,
+          code: "RESOURCE_NOT_FOUND",
+          title: "Counter not found",
+          detail: `Counter ${counterId} was not found.`,
+        });
+        return;
+      }
+      const units = batteryUnitsByCounter.get(counterId) ?? [];
+      sendJson(req, res, 200, units, { "Cache-Control": "no-store" });
+      return;
+    }
+
+    const staffUnitPatchMatch = pathname.match(
+      /^\/api\/v1\/staff\/counters\/(\d+)\/units\/(\d+)$/,
+    );
+    if (method === "PATCH" && staffUnitPatchMatch) {
+      const staff = requireStaffOrAdmin(req, res, locale);
+      if (!staff) {
+        return;
+      }
+      if (!requireJsonContentType(req, res)) {
+        return;
+      }
+      const counterId = Number.parseInt(staffUnitPatchMatch[1] ?? "0", 10);
+      const unitId = Number.parseInt(staffUnitPatchMatch[2] ?? "0", 10);
+      const scope = resolveScopedCounterId(staff, counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+      const counter = counters.find((c) => c.id === counterId);
+      const units = batteryUnitsByCounter.get(counterId);
+      const unit = units?.find((u) => u.id === unitId);
+      if (!counter || !unit) {
+        sendProblem(req, res, {
+          status: 404,
+          code: "RESOURCE_NOT_FOUND",
+          title: "Battery unit not found",
+          detail: `Unit ${unitId} at counter ${counterId} was not found.`,
+        });
+        return;
+      }
+      if (unit.status === "LOANED") {
+        sendProblem(req, res, {
+          status: 409,
+          code: "INVALID_STATE_TRANSITION",
+          title: "Unit is currently loaned",
+          detail: "Cannot update status while unit is LOANED.",
+        });
+        return;
+      }
+      const raw = await readBodyText(req);
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid JSON payload",
+          detail: "Malformed JSON request body.",
+        });
+        return;
+      }
+      const statusRaw =
+        isRecord(body) && typeof body["status"] === "string"
+          ? body["status"].trim().toUpperCase()
+          : "";
+      const allowedUnitStatuses = new Set(["AVAILABLE", "CHARGING", "DAMAGED", "MAINTENANCE"]);
+      if (!allowedUnitStatuses.has(statusRaw)) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid unit status",
+          detail: "status must be AVAILABLE, CHARGING, DAMAGED, or MAINTENANCE.",
+          violations: [{ field: "status", message: "unsupported unit status" }],
+        });
+        return;
+      }
+      const nextStatus = statusRaw as BatteryUnitStatus;
+      const chargeRaw = isRecord(body) ? body["chargePercent"] : undefined;
+      if (
+        chargeRaw !== undefined &&
+        (typeof chargeRaw !== "number" ||
+          !Number.isInteger(chargeRaw) ||
+          chargeRaw < 0 ||
+          chargeRaw > 100)
+      ) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid chargePercent",
+          detail: "chargePercent must be integer 0..100.",
+          violations: [{ field: "chargePercent", message: "must be 0..100" }],
+        });
+        return;
+      }
+      unit.status = nextStatus;
+      unit.chargePercent =
+        nextStatus === "AVAILABLE" ? 100 : typeof chargeRaw === "number" ? chargeRaw : unit.chargePercent;
+      syncCounterAvailableFromUnits(counter);
+      sendJson(req, res, 200, unit, { "Cache-Control": "no-store" });
       return;
     }
 
@@ -5721,6 +6100,10 @@ export async function createMockServer(options?: {
         });
         return;
       }
+      const scope = resolveScopedCounterId(staff, counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
       const counter = counters.find((c) => c.id === counterId);
       if (!counter) {
         sendProblem(req, res, {
@@ -5757,7 +6140,7 @@ export async function createMockServer(options?: {
         if (linkedHold.counterId !== counterId) {
           sendProblem(req, res, {
             status: 409,
-            code: "INVALID_STATE_TRANSITION",
+            code: "CONFLICT_WRONG_COUNTER",
             title: "Hold belongs to a different counter",
             detail: `Hold ${effectiveHoldId} belongs to counter ${linkedHold.counterCode}, not ${counter.code}.`,
           });
@@ -5821,7 +6204,7 @@ export async function createMockServer(options?: {
           if (activeHold.counterId !== counterId) {
             sendProblem(req, res, {
               status: 409,
-              code: "INVALID_STATE_TRANSITION",
+              code: "CONFLICT_WRONG_COUNTER",
               title: "Hold belongs to a different counter",
               detail: `Hold ${activeHold.holdId} belongs to counter ${activeHold.counterCode}, not ${counter.code}.`,
             });
@@ -5870,7 +6253,7 @@ export async function createMockServer(options?: {
           if (activeHold.counterId !== counterId) {
             sendProblem(req, res, {
               status: 409,
-              code: "INVALID_STATE_TRANSITION",
+              code: "CONFLICT_WRONG_COUNTER",
               title: "Hold belongs to a different counter",
               detail: `Hold ${activeHold.holdId} belongs to counter ${activeHold.counterCode}, not ${counter.code}.`,
             });
@@ -5955,6 +6338,33 @@ export async function createMockServer(options?: {
         return;
       }
 
+      if (!linkedHold && !lendingSettings.allowWalkInUnregisteredCheckout) {
+        const regUser = appUsers.find(
+          (u) =>
+            u.enabled &&
+            u.role === "ROLE_STUDENT" &&
+            (u.studentCode === resolvedStudent || u.username === resolvedStudent),
+        );
+        if (!regUser) {
+          sendProblem(
+            req,
+            res,
+            {
+              status: 403,
+              code: "FORBIDDEN_WALK_IN_DISABLED",
+              title: "Unregistered walk-in checkout disabled",
+              detail: localizedMessage(locale, {
+                vi: "Chế độ mượn trực tiếp cho sinh viên chưa đăng ký đang tắt.",
+                en: "Unregistered walk-in checkout is currently disabled by lending settings.",
+                ja: "未登録学生の直接貸出は現在無効です。",
+              }),
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+      }
+
       if (linkedHold) {
         if (hasExt && !linkedHold.needExtensionCord) {
           if (counter.availableExtensionCords <= 0) {
@@ -5987,12 +6397,21 @@ export async function createMockServer(options?: {
         }
       }
 
+      const checkoutUnits = batteryUnitsByCounter.get(counter.id);
+      const pickedUnit = checkoutUnits?.find((u) => u.status === "AVAILABLE");
+      let assignedSerial = `PL-100W-${counter.code}-${nextBatterySerial++}`;
+      if (pickedUnit) {
+        pickedUnit.status = "LOANED";
+        assignedSerial = pickedUnit.serialCode;
+      }
+      syncCounterAvailableFromUnits(counter);
+
       const now = Date.now();
       const loanRecord: InternalLoanRecord = {
         loanId: nextLoanId++,
         studentCode: resolvedStudent,
         counterCode: counter.code,
-        batterySerial: `PL-100W-${counter.code}-${nextBatterySerial++}`,
+        batterySerial: assignedSerial,
         batteryChargePercent: 100,
         hasExtensionCord: hasExt,
         status: "ACTIVE",
@@ -6065,6 +6484,52 @@ export async function createMockServer(options?: {
         });
         return;
       }
+      const scope = resolveScopedCounterId(staff, counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+      const rawReturnStatus =
+        isRecord(body) && typeof body["returnedUnitStatus"] === "string"
+          ? body["returnedUnitStatus"].trim().toUpperCase()
+          : "CHARGING";
+      const allowedReturnStatuses = new Set(["CHARGING", "AVAILABLE", "DAMAGED"]);
+      if (!allowedReturnStatuses.has(rawReturnStatus)) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid returnedUnitStatus",
+          detail: "returnedUnitStatus must be CHARGING, AVAILABLE, or DAMAGED.",
+          violations: [{ field: "returnedUnitStatus", message: "must be CHARGING, AVAILABLE, or DAMAGED" }],
+        });
+        return;
+      }
+      const retStatus = rawReturnStatus as ReturnedUnitStatus;
+      const rawReturnCharge = isRecord(body) ? body["returnedChargePercent"] : undefined;
+      if (
+        rawReturnCharge !== undefined &&
+        (typeof rawReturnCharge !== "number" ||
+          !Number.isInteger(rawReturnCharge) ||
+          rawReturnCharge < 0 ||
+          rawReturnCharge > 100)
+      ) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid returnedChargePercent",
+          detail: "returnedChargePercent must be integer 0..100.",
+          violations: [{ field: "returnedChargePercent", message: "must be 0..100" }],
+        });
+        return;
+      }
+      const retCharge =
+        typeof rawReturnCharge === "number"
+          ? rawReturnCharge
+          : retStatus === "AVAILABLE"
+            ? 100
+            : retStatus === "DAMAGED"
+              ? 0
+              : 20;
+
       const loan = loans.find((l) => l.loanId === loanId);
       const counter = counters.find((c) => c.id === counterId);
       if (!loan || !counter) {
@@ -6087,7 +6552,24 @@ export async function createMockServer(options?: {
       }
       loan.status = "RETURNED";
       loan.returnedAt = new Date().toISOString();
-      counter.availableBatteries = Math.min(counter.totalBatteries, counter.availableBatteries + 1);
+      const oldCounter = counters.find((c) => c.code === loan.counterCode);
+      const oldUnits = oldCounter ? batteryUnitsByCounter.get(oldCounter.id) : undefined;
+      const returnedUnitIdx = oldUnits?.findIndex((u) => u.serialCode === loan.batterySerial) ?? -1;
+      const destUnits = batteryUnitsByCounter.get(counter.id);
+      if (oldUnits && returnedUnitIdx >= 0 && destUnits) {
+        const [unitObj] = oldUnits.splice(returnedUnitIdx, 1);
+        if (unitObj) {
+          unitObj.status = retStatus;
+          unitObj.chargePercent = retCharge;
+          destUnits.push(unitObj);
+          if (oldCounter && oldCounter.id !== counter.id) {
+            syncCounterAvailableFromUnits(oldCounter);
+          }
+          syncCounterAvailableFromUnits(counter);
+        }
+      } else if (retStatus === "AVAILABLE") {
+        counter.availableBatteries = Math.min(counter.totalBatteries, counter.availableBatteries + 1);
+      }
       if (loan.hasExtensionCord) {
         counter.availableExtensionCords = Math.min(
           counter.totalExtensionCords,
@@ -6154,6 +6636,52 @@ export async function createMockServer(options?: {
         });
         return;
       }
+      const scope = resolveScopedCounterId(staff, counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+      const rawSwapStatus =
+        isRecord(body) && typeof body["returnedUnitStatus"] === "string"
+          ? body["returnedUnitStatus"].trim().toUpperCase()
+          : "CHARGING";
+      const allowedSwapStatuses = new Set(["CHARGING", "AVAILABLE", "DAMAGED"]);
+      if (!allowedSwapStatuses.has(rawSwapStatus)) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid returnedUnitStatus",
+          detail: "returnedUnitStatus must be CHARGING, AVAILABLE, or DAMAGED.",
+          violations: [{ field: "returnedUnitStatus", message: "must be CHARGING, AVAILABLE, or DAMAGED" }],
+        });
+        return;
+      }
+      const swapRetStatus = rawSwapStatus as ReturnedUnitStatus;
+      const rawSwapCharge = isRecord(body) ? body["returnedChargePercent"] : undefined;
+      if (
+        rawSwapCharge !== undefined &&
+        (typeof rawSwapCharge !== "number" ||
+          !Number.isInteger(rawSwapCharge) ||
+          rawSwapCharge < 0 ||
+          rawSwapCharge > 100)
+      ) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid returnedChargePercent",
+          detail: "returnedChargePercent must be integer 0..100.",
+          violations: [{ field: "returnedChargePercent", message: "must be 0..100" }],
+        });
+        return;
+      }
+      const swapRetCharge =
+        typeof rawSwapCharge === "number"
+          ? rawSwapCharge
+          : swapRetStatus === "AVAILABLE"
+            ? 100
+            : swapRetStatus === "DAMAGED"
+              ? 0
+              : 20;
+
       const loan = loans.find((l) => l.loanId === loanId);
       const counter = counters.find((c) => c.id === counterId);
       if (!loan || !counter) {
@@ -6184,7 +6712,32 @@ export async function createMockServer(options?: {
         });
         return;
       }
-      loan.batterySerial = `PL-100W-${counter.code}-${nextBatterySerial++}`;
+      const swapUnits = batteryUnitsByCounter.get(counter.id);
+      const freshUnit = swapUnits?.find((u) => u.status === "AVAILABLE");
+      const oldSerial = loan.batterySerial;
+      let nextSerial = `PL-100W-${counter.code}-${nextBatterySerial++}`;
+      if (freshUnit) {
+        freshUnit.status = "LOANED";
+        nextSerial = freshUnit.serialCode;
+      }
+      const prevOwnerCounter = counters.find((c) => c.code === loan.counterCode);
+      const prevOwnerUnits = prevOwnerCounter ? batteryUnitsByCounter.get(prevOwnerCounter.id) : undefined;
+      const oldIdx = prevOwnerUnits?.findIndex((u) => u.serialCode === oldSerial) ?? -1;
+      if (prevOwnerUnits && oldIdx >= 0 && swapUnits) {
+        const [oldUnitObj] = prevOwnerUnits.splice(oldIdx, 1);
+        if (oldUnitObj) {
+          oldUnitObj.status = swapRetStatus;
+          oldUnitObj.chargePercent = swapRetCharge;
+          swapUnits.push(oldUnitObj);
+          if (prevOwnerCounter && prevOwnerCounter.id !== counter.id) {
+            syncCounterAvailableFromUnits(prevOwnerCounter);
+          }
+        }
+        syncCounterAvailableFromUnits(counter);
+      } else if (swapRetStatus !== "AVAILABLE") {
+        counter.availableBatteries = Math.max(0, counter.availableBatteries - 1);
+      }
+      loan.batterySerial = nextSerial;
       loan.batteryChargePercent = 100;
       sendJson(
         req,
@@ -6219,6 +6772,10 @@ export async function createMockServer(options?: {
         return;
       }
       const counterId = Number.parseInt(staffRestockMatch[1] ?? "0", 10);
+      const scope = resolveScopedCounterId(staff, counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
       const raw = await readBodyText(req);
       let body: unknown;
       try {
@@ -6239,18 +6796,24 @@ export async function createMockServer(options?: {
           ? body["addedExtensionCords"]
           : 0;
       const violations: ValidationViolation[] = [];
-      if (!Number.isInteger(addedBatteries) || addedBatteries < 0) {
-        violations.push({ field: "addedBatteries", message: "must be >= 0" });
+      if (!Number.isInteger(addedBatteries) || addedBatteries < 0 || addedBatteries > lendingSettings.maxRestockDelta) {
+        violations.push({
+          field: "addedBatteries",
+          message: `must be 0..${lendingSettings.maxRestockDelta}`,
+        });
       }
-      if (!Number.isInteger(addedCords) || addedCords < 0) {
-        violations.push({ field: "addedExtensionCords", message: "must be >= 0" });
+      if (!Number.isInteger(addedCords) || addedCords < 0 || addedCords > lendingSettings.maxRestockDelta) {
+        violations.push({
+          field: "addedExtensionCords",
+          message: `must be 0..${lendingSettings.maxRestockDelta}`,
+        });
       }
       if (violations.length > 0) {
         sendProblem(req, res, {
           status: 400,
           code: "VALIDATION_ERROR",
           title: "Request validation failed",
-          detail: "Restock quantities must be non-negative integers.",
+          detail: `Restock quantities must be integers between 0 and ${lendingSettings.maxRestockDelta}.`,
           violations,
         });
         return;
@@ -6265,8 +6828,21 @@ export async function createMockServer(options?: {
         });
         return;
       }
-      counter.totalBatteries += addedBatteries;
-      counter.availableBatteries += addedBatteries;
+      const counterUnitsList = batteryUnitsByCounter.get(counter.id);
+      if (counterUnitsList) {
+        for (let i = 0; i < addedBatteries; i += 1) {
+          counterUnitsList.push({
+            id: nextUnitId++,
+            serialCode: `PL-${counter.code}-R${nextBatterySerial++}`,
+            chargePercent: 100,
+            status: "AVAILABLE",
+          });
+        }
+        syncCounterAvailableFromUnits(counter);
+      } else {
+        counter.totalBatteries += addedBatteries;
+        counter.availableBatteries += addedBatteries;
+      }
       counter.totalExtensionCords += addedCords;
       counter.availableExtensionCords += addedCords;
       const updated = formatCounters().find((c) => c.id === counterId);
@@ -7085,6 +7661,9 @@ export async function createMockServer(options?: {
 
         const action = actionRaw as DeskStatusAction;
         const nowIso = new Date().toISOString();
+        const hasActiveDeskSession = deskSessions.some(
+          (s) => s.deskId === target.desk.id && s.status === "ACTIVE",
+        );
         if (action === "SET_AVAILABLE") {
           if (target.desk.hasOutlet) {
             target.desk.status = "AVAILABLE";
@@ -7100,6 +7679,7 @@ export async function createMockServer(options?: {
             target.desk.freePorts = 0;
             target.desk.lastVerifiedAt = nowIso;
           }
+          crowdOverrides.delete(target.desk.id);
         } else if (action === "SET_MAINTENANCE") {
           target.desk.status = "MAINTENANCE";
           target.desk.freePorts = 0;
@@ -7108,6 +7688,23 @@ export async function createMockServer(options?: {
           for (const p of target.desk.ports) {
             p.status = "MAINTENANCE";
           }
+          crowdOverrides.delete(target.desk.id);
+        } else if (
+          statusVal === "DISMISSED" &&
+          crowdOverrides.has(target.desk.id) &&
+          target.desk.hasOutlet &&
+          !hasActiveDeskSession
+        ) {
+          target.desk.status = "AVAILABLE";
+          target.desk.lastVerifiedAt = nowIso;
+          target.desk.activeHolderMasked = null;
+          for (const p of target.desk.ports) {
+            p.status = "AVAILABLE";
+          }
+          target.desk.freePorts = target.desk.totalPorts;
+          crowdOverrides.delete(target.desk.id);
+        } else if (statusVal === "RESOLVED") {
+          crowdOverrides.delete(target.desk.id);
         }
 
         report.status = statusVal as ReportTriageStatus;
@@ -7117,6 +7714,50 @@ export async function createMockServer(options?: {
 
         const view = toAdminReportView(report);
         sendJson(req, res, 200, view, { "Cache-Control": "no-store" });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/admin/lending-settings") {
+        sendJson(req, res, 200, lendingSettings, { "Cache-Control": "no-store" });
+        return;
+      }
+
+      if (method === "PATCH" && pathname === "/api/v1/admin/lending-settings") {
+        if (!requireJsonContentType(req, res)) {
+          return;
+        }
+        const raw = await readBodyText(req);
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid JSON payload",
+            detail: "Malformed JSON request body.",
+          });
+          return;
+        }
+        if (!isRecord(body) || typeof body["allowWalkInUnregisteredCheckout"] !== "boolean") {
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid lending-settings payload",
+            detail: "allowWalkInUnregisteredCheckout boolean is required.",
+            violations: [
+              { field: "allowWalkInUnregisteredCheckout", message: "must be boolean" },
+            ],
+          });
+          return;
+        }
+        lendingSettings = {
+          ...lendingSettings,
+          allowWalkInUnregisteredCheckout: body["allowWalkInUnregisteredCheckout"],
+          updatedBy: admin.subject,
+          updatedAt: new Date().toISOString(),
+        };
+        sendJson(req, res, 200, lendingSettings, { "Cache-Control": "no-store" });
         return;
       }
     }
@@ -7554,30 +8195,9 @@ export async function createMockServer(options?: {
       };
 
       if (method === "GET" && pathname === "/api/v1/ai/health") {
-        const summarizeHealth = (provider: string, vendor: string, model: string) => {
-          const keys = aiKeys.filter((k) => k.provider === provider);
-          const healthyKeys = keys.filter((k) => !k.isDead && k.cooldownRemainingSec === 0).length;
-          return {
-            vendor,
-            model,
-            configuredKeys: keys.length,
-            totalKeys: keys.length,
-            healthyKeys,
-            activeKeys: healthyKeys,
-            cooldownKeys: keys.filter((k) => k.cooldownRemainingSec > 0).length,
-            deadKeys: keys.filter((k) => k.isDead).length,
-          };
-        };
         sendJson(req, res, 200, {
           status: "UP",
           service: "ai-service",
-          db: "UP",
-          backend: "UP",
-          providers: {
-            groq: summarizeHealth("groq", "groq", aiConfig.groqModel),
-            orcarouter: summarizeHealth("orcarouter", "orcarouter", aiConfig.orcarouterModel),
-            openrouter: summarizeHealth("openrouter", "openrouter", aiConfig.openrouterModel),
-          },
           timestamp: new Date().toISOString(),
         });
         return;

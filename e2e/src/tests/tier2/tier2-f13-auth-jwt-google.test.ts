@@ -477,21 +477,26 @@ await describe("Tier 2 Feature #13 — JWT Integrity, Refresh Replay, Registrati
     const preSetupToken = googleRes.json?.token ?? "";
     assert.equal(googleRes.json?.user.mustSetPassword, true);
 
-    // Hijack probe: /student-session token must NEVER set password for a mustSetPassword=true Google account
-    const sessionRes = await client.createStudentSession(googleUser);
-    if (sessionRes.status === 200) {
-      const studentSessionToken = sessionRes.json?.token ?? "";
-      const hijackSetup = await client.setupPassword(
-        { newPassword: "HijackAttempt!2026" },
-        { bearerToken: studentSessionToken },
-      );
-      assertProblemDetailSchema(
-        hijackSetup,
-        403,
-        "FORBIDDEN_STUDENT_SCOPE",
-        "student-session token blocked from /setup-password",
-      );
-    }
+    // A2 + C3 security check: /student-session endpoint has been permanently removed (404 unauth & auth)
+    const removedUnauth = await client.request("POST", "/api/v1/auth/student-session", {
+      body: { studentCode: googleUser },
+    });
+    assertProblemDetailSchema(
+      removedUnauth,
+      404,
+      "RESOURCE_NOT_FOUND",
+      "removed student-session unauth",
+    );
+    const removedAuth = await client.request("POST", "/api/v1/auth/student-session", {
+      bearerToken: preSetupToken,
+      body: { studentCode: googleUser },
+    });
+    assertProblemDetailSchema(
+      removedAuth,
+      404,
+      "RESOURCE_NOT_FOUND",
+      "removed student-session with bearer",
+    );
 
     // Resource mutation blocked with 403 while mustSetPassword=true
     const blockedHold = await client.request("POST", "/api/v1/student/holds", {

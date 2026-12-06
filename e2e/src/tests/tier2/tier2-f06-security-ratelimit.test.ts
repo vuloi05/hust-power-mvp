@@ -49,21 +49,27 @@ await describe("Tier 2 Feature #06 — Security, Input Boundaries, RBAC & Rate L
       wrongStaff,
       blankLogin,
       wrongLogin,
-      sessionOnAdmin,
-      sessionOnStaff,
+      removedSessionOnAdmin,
+      removedSessionOnStaff,
       staffLoginOnAdmin,
+      adminToken,
     ] = await Promise.all([
-      client.createStudentSession("12345"),
+      client.request("POST", "/api/v1/auth/student-session", { body: { studentCode: "12345" } }),
       client.staffLogin({ username: "", password: "" }),
       client.staffLogin({ username: "counter_staff", password: "wrong-password-tier2" }),
       client.login({ username: "", password: "" }),
       client.login({ username: config.adminUsername, password: "wrong-password-tier2" }),
-      client.createStudentSession(config.adminUsername),
-      client.createStudentSession(config.staffUsername),
+      client.request("POST", "/api/v1/auth/student-session", {
+        body: { studentCode: config.adminUsername },
+      }),
+      client.request("POST", "/api/v1/auth/student-session", {
+        body: { studentCode: config.staffUsername },
+      }),
       client.staffLogin({ username: config.adminUsername, password: config.adminPassword }),
+      obtainAdminToken(client),
     ]);
 
-    assertProblemDetailSchema(badStudent, 400, "VALIDATION_ERROR", "student-session 12345");
+    assertProblemDetailSchema(badStudent, 404, "RESOURCE_NOT_FOUND", "removed student-session unauth");
     const pBlank = assertProblemDetailSchema(blankStaff, 400, "VALIDATION_ERROR", "blank staff-login");
     assert.ok((pBlank.violations?.length ?? 0) >= 2);
     assertProblemDetailSchema(wrongStaff, 401, "UNAUTHORIZED_STAFF", "wrong staff password");
@@ -71,8 +77,13 @@ await describe("Tier 2 Feature #06 — Security, Input Boundaries, RBAC & Rate L
 
     assertProblemDetailSchema(blankLogin, 400, "VALIDATION_ERROR", "blank /auth/login");
     assertProblemDetailSchema(wrongLogin, 401, "INVALID_CREDENTIALS", "wrong /auth/login");
-    assertProblemDetailSchema(sessionOnAdmin, 403, "FORBIDDEN_STUDENT_SCOPE", "student-session on admin");
-    assertProblemDetailSchema(sessionOnStaff, 403, "FORBIDDEN_STUDENT_SCOPE", "student-session on staff");
+    assertProblemDetailSchema(removedSessionOnAdmin, 404, "RESOURCE_NOT_FOUND", "removed student-session unauth");
+    assertProblemDetailSchema(removedSessionOnStaff, 404, "RESOURCE_NOT_FOUND", "removed student-session unauth");
+    const removedWithAuth = await client.request("POST", "/api/v1/auth/student-session", {
+      bearerToken: adminToken,
+      body: { studentCode: config.studentUsername },
+    });
+    assertProblemDetailSchema(removedWithAuth, 404, "RESOURCE_NOT_FOUND", "removed student-session with auth");
     assertProblemDetailSchema(staffLoginOnAdmin, 401, "UNAUTHORIZED_STAFF", "staff-login on admin");
   });
 

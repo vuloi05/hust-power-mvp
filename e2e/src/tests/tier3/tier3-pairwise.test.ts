@@ -47,6 +47,7 @@ import {
   findFreeDesk,
   getRoomMapOrThrow,
   obtainSharedStudent,
+  obtainStaffTokenForCounter,
   requireAdminToken,
   requireStaffToken,
   type TargetSession,
@@ -165,6 +166,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
 
       const returnRes = await client.staffReturn(staffToken, loan.loanId, {
         counterId: beforeCounter.id,
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(returnRes.status, 200);
       assert.equal(returnRes.json?.status, "RETURNED");
@@ -232,20 +234,44 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       );
       assert.equal(leaveRes.status, 200);
 
+      const [rUse1, rUse2, rMaint1, rMaint2, adminToken] = await Promise.all([
+        createAuthenticatedStudent(client, "T302U1"),
+        createAuthenticatedStudent(client, "T302U2"),
+        createAuthenticatedStudent(client, "T302M1"),
+        createAuthenticatedStudent(client, "T302M2"),
+        requireAdminToken(client, config),
+      ]);
+
+      const firstInUse = await client.reportDesk(
+        desk.id,
+        { studentCode: rUse1.studentCode, reportedStatus: "IN_USE", note: "Pairwise crowd #1" },
+        { bearerToken: rUse1.token },
+      );
+      assert.equal(firstInUse.status, 200);
+      assert.equal(firstInUse.json?.status, "AVAILABLE");
+
       const inUseReport = await client.reportDesk(
         desk.id,
-        { studentCode, reportedStatus: "IN_USE", note: "Pairwise crowd verification" },
-        { bearerToken: token },
+        { studentCode: rUse2.studentCode, reportedStatus: "IN_USE", note: "Pairwise crowd #2" },
+        { bearerToken: rUse2.token },
       );
       assert.equal(inUseReport.status, 200);
       assert.equal(inUseReport.json?.status, "IN_USE");
       assert.ok(inUseReport.json?.lastVerifiedAt);
 
       markedMaintenance = true;
+      const firstMaint = await client.reportDesk(
+        desk.id,
+        { studentCode: rMaint1.studentCode, reportedStatus: "MAINTENANCE", note: "Breaker #1" },
+        { bearerToken: rMaint1.token },
+      );
+      assert.equal(firstMaint.status, 200);
+      assert.equal(firstMaint.json?.status, "IN_USE");
+
       const maintReport = await client.reportDesk(
         desk.id,
-        { studentCode, reportedStatus: "MAINTENANCE", note: "Outlet tripped breaker" },
-        { bearerToken: token },
+        { studentCode: rMaint2.studentCode, reportedStatus: "MAINTENANCE", note: "Breaker #2" },
+        { bearerToken: rMaint2.token },
       );
       assert.equal(maintReport.status, 200);
       assert.equal(maintReport.json?.status, "MAINTENANCE");
@@ -260,15 +286,34 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       assert.equal(blockedCheckIn.status, 409);
       assert.equal(blockedCheckIn.problem?.code, "NO_FREE_PORTS");
 
-      const restoreReport = await client.reportDesk(
-        desk.id,
-        { studentCode, reportedStatus: "AVAILABLE" },
-        { bearerToken: token },
-      );
-      assert.equal(restoreReport.status, 200);
+      const openReports = await client.adminGetReports(adminToken, "OPEN");
+      assert.equal(openReports.status, 200);
+      const deskReports = (openReports.json?.reports ?? []).filter((r) => r.deskId === desk.id);
+      if (deskReports.length > 0) {
+        const [first, ...rest] = deskReports;
+        if (first) {
+          const resolved = await client.adminTriageReport(adminToken, first.id, {
+            status: "RESOLVED",
+            deskStatusAction: "SET_AVAILABLE",
+            resolutionNote: "T3-02 restored AVAILABLE",
+          });
+          assert.equal(resolved.status, 200);
+        }
+        for (const extra of rest) {
+          await client.adminTriageReport(adminToken, extra.id, {
+            status: "DISMISSED",
+            resolutionNote: "T3-02 cleanup",
+          });
+        }
+      }
       markedMaintenance = false;
-      assert.equal(restoreReport.json?.status, "AVAILABLE");
-      assert.ok((restoreReport.json?.freePorts ?? 0) >= 3);
+      const postRestoreMap = await getRoomMapOrThrow(client, "TQB-501");
+      const restoredDesk = assertPresent(
+        postRestoreMap.desks.find((d) => d.id === desk.id),
+        "T3-02 restored desk missing",
+      );
+      assert.equal(restoredDesk.status, "AVAILABLE");
+      assert.ok(restoredDesk.freePorts >= 3);
 
       const reCheckIn = await client.checkInDesk(
         desk.id,
@@ -292,11 +337,15 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       assert.equal(reLeave.status, 200);
     } finally {
       if (markedMaintenance) {
-        await client.reportDesk(
-          desk.id,
-          { studentCode, reportedStatus: "AVAILABLE" },
-          { bearerToken: token },
-        );
+        const adminToken = await requireAdminToken(client, config);
+        const openReports = await client.adminGetReports(adminToken, "OPEN");
+        for (const r of (openReports.json?.reports ?? []).filter((item) => item.deskId === desk.id)) {
+          await client.adminTriageReport(adminToken, r.id, {
+            status: "RESOLVED",
+            deskStatusAction: "SET_AVAILABLE",
+            resolutionNote: "T3-02 finally restore",
+          });
+        }
       }
       await assertCleanTrackerCleanup(tracker, client, staffToken);
     }
@@ -304,7 +353,10 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
 
   await it("T3-03: 0/10 counter fallback -> alt hold -> cross-counter mismatch 409 -> checkout + staff loans + swap + return", async () => {
     const tracker = new TestTracker();
-    const { studentCode, token } = await obtainSharedStudent(client, "A2");
+    const [{ studentCode, token }, tqbT3StaffToken] = await Promise.all([
+      obtainSharedStudent(client, "A2"),
+      obtainStaffTokenForCounter(client, "TQB-T3"),
+    ]);
 
     const tqbT4 = await findCounterByCode(client, "TQB-T4");
     assert.equal(tqbT4.availableBatteries, 0, "TQB-T4 baseline must be 0/10");
@@ -355,9 +407,9 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
         holdId: altHold.holdId,
       });
       assert.equal(mismatchCheckout.status, 409);
-      assert.equal(mismatchCheckout.problem?.code, "INVALID_STATE_TRANSITION");
+      assert.equal(mismatchCheckout.problem?.code, "CONFLICT_WRONG_COUNTER");
 
-      const checkoutRes = await client.staffCheckout(staffToken, {
+      const checkoutRes = await client.staffCheckout(tqbT3StaffToken, {
         studentCodeOrQr: altHold.qrPayload,
         counterId: tqbT3Before.id,
         holdId: altHold.holdId,
@@ -366,7 +418,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const loan = assertPresent(checkoutRes.json, "Checkout loan JSON missing");
       tracker.trackLoan({ loanId: loan.loanId, counterId: tqbT3Before.id });
 
-      const activeLoansRes = await client.getStaffLoans(staffToken, {
+      const activeLoansRes = await client.getStaffLoans(tqbT3StaffToken, {
         counterId: tqbT3Before.id,
         status: "ACTIVE",
       });
@@ -382,8 +434,9 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
         ),
       );
 
-      const swapRes = await client.staffSwap(staffToken, loan.loanId, {
+      const swapRes = await client.staffSwap(tqbT3StaffToken, loan.loanId, {
         counterId: tqbT3Before.id,
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(swapRes.status, 200);
       assert.equal(hasCacheDirective(swapRes.headers.get("cache-control"), "no-store"), true);
@@ -391,14 +444,15 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       assert.notEqual(swapped.batterySerial, loan.batterySerial);
       assert.equal(swapped.batteryChargePercent, 100);
 
-      const returnRes = await client.staffReturn(staffToken, loan.loanId, {
+      const returnRes = await client.staffReturn(tqbT3StaffToken, loan.loanId, {
         counterId: tqbT3Before.id,
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(returnRes.status, 200);
       assert.equal(returnRes.json?.status, "RETURNED");
       tracker.untrackLoan(loan.loanId);
 
-      const postReturnActive = await client.getStaffLoans(staffToken, {
+      const postReturnActive = await client.getStaffLoans(tqbT3StaffToken, {
         counterId: tqbT3Before.id,
         status: "ACTIVE",
       });
@@ -408,7 +462,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
         false,
       );
 
-      const postReturnHistory = await client.getStaffLoans(staffToken, {
+      const postReturnHistory = await client.getStaffLoans(tqbT3StaffToken, {
         counterId: tqbT3Before.id,
         status: "RETURNED",
       });
@@ -418,7 +472,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const tqbT3Final = await findCounterByCode(client, "TQB-T3");
       assert.equal(tqbT3Final.availableBatteries, tqbT3Before.availableBatteries);
     } finally {
-      await assertCleanTrackerCleanup(tracker, client, staffToken);
+      await assertCleanTrackerCleanup(tracker, client, tqbT3StaffToken);
     }
   });
 
@@ -751,18 +805,12 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     assert.equal(unknownApiRes.problem?.code, "RESOURCE_NOT_FOUND");
   });
 
-  await it("T3-09: Student ephemeral student-session token x IDOR protection x active-desk/lending-status consistency", async () => {
+  await it("T3-09: Student JWT session x IDOR protection x active-desk/lending-status consistency", async () => {
     const tracker = new TestTracker();
-    const studentA = generateSyntheticStudentCode("T309A");
+    const { studentCode: studentA, token: tokenA } = await createAuthenticatedStudent(client, "T309A");
     const studentB = generateSyntheticStudentCode("T309B");
-
-    const sessionA = await client.createStudentSession(studentA);
-    assert.equal(sessionA.status, 200);
-    assert.equal(hasCacheDirective(sessionA.headers.get("cache-control"), "no-store"), true);
-    const authA = assertPresent(sessionA.json, "Student A session missing");
-    assert.equal(authA.studentCode, studentA);
+    const authA = { studentCode: studentA, token: tokenA };
     assert.ok(authA.token.length > 0);
-    assert.ok(Date.parse(authA.expiresAt) > Date.now());
 
     const map = await getRoomMapOrThrow(client, "D9-306");
     const desk = findFreeDesk(map, 1);
@@ -886,7 +934,10 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
 
   await it("T3-10: staff restock x blocked +60m extend (0 spare) -> restock -> +60m extend succeeds", async () => {
     const tracker = new TestTracker();
-    const { studentCode, token } = await obtainSharedStudent(client, "A2");
+    const [{ studentCode, token }, d4StaffToken] = await Promise.all([
+      obtainSharedStudent(client, "A2"),
+      obtainStaffTokenForCounter(client, "D4-T1"),
+    ]);
 
     // Use D4-T1 and never TQB-T4 so TQB-T4 stays at 0/10 for fallback tests.
     const beforeCounter = await findCounterByCode(client, "D4-T1");
@@ -907,7 +958,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const hold = assertPresent(holdRes.json, "Hold JSON missing");
       tracker.trackHold({ holdId: hold.holdId, studentCode, bearerToken: token });
 
-      const checkoutRes = await client.staffCheckout(staffToken, {
+      const checkoutRes = await client.staffCheckout(d4StaffToken, {
         studentCodeOrQr: studentCode,
         counterId: beforeCounter.id,
         holdId: hold.holdId,
@@ -928,7 +979,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       assert.equal(blockedExtend.status, 409);
       assert.equal(blockedExtend.problem?.code, "OUT_OF_STOCK");
 
-      const restockRes = await client.staffRestock(staffToken, beforeCounter.id, {
+      const restockRes = await client.staffRestock(d4StaffToken, beforeCounter.id, {
         addedBatteries: 1,
         addedExtensionCords: 0,
       });
@@ -947,7 +998,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       assert.equal(extended.extensionCount, 1);
       assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 3_600_000) <= 2000);
     } finally {
-      await assertCleanTrackerCleanup(tracker, client, staffToken);
+      await assertCleanTrackerCleanup(tracker, client, d4StaffToken);
     }
 
     const afterCleanupCounter = await findCounterByCode(client, "D4-T1");
@@ -977,9 +1028,8 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
         hit429 = res;
         break;
       }
-      assert.equal(
-        res.status,
-        200,
+      assert.ok(
+        res.status === 200 || res.status === 409,
         `Unexpected status ${res.status} before rate limit at request ${i + 1}: ${res.rawText}`,
       );
     }
@@ -1060,6 +1110,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const returnRes = await client.staffReturn(staffToken, loan.loanId, {
         counterId: beforeCounter.id,
         conditionNote: "Battery and cord returned intact",
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(returnRes.status, 200);
       assert.equal(returnRes.json?.status, "RETURNED");
@@ -1375,6 +1426,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const ret = await client.staffReturn(tcStaffToken, checkout.json.loanId, {
         counterId: tcCounter.id,
         conditionNote: "TC-T1 counter pairwise verified",
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(ret.status, 200);
       assert.equal(ret.json?.status, "RETURNED");
@@ -1460,6 +1512,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const ret = await client.staffReturn(staffToken, loan.loanId, {
         counterId: d9.id,
         conditionNote: "T3-19 pairwise completed",
+        returnedUnitStatus: "AVAILABLE",
       });
       assert.equal(ret.status, 200);
       tracker.untrackLoan(loan.loanId);

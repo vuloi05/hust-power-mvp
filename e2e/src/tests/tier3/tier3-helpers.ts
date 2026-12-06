@@ -28,6 +28,7 @@ export {
   createAuthenticatedStudent,
   findCounterByCode,
   obtainSharedStudent,
+  obtainStaffTokenForCounter,
   type SharedStudentSlot,
 } from "../tier1/_helpers.js";
 

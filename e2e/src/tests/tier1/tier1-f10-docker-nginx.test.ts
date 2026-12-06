@@ -67,11 +67,18 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
   });
 
   await it("sets Cache-Control no-store on auth and staff endpoints through baseUrl", async () => {
-    const session = await client.createStudentSession(generateSyntheticStudentCode("T1NS"), {
-      target: "base",
-    });
-    assert.equal(session.status, 200);
-    assert.equal(hasCacheDirective(session.headers.get("cache-control"), "no-store"), true);
+    const studentCode = generateSyntheticStudentCode("T1NS");
+    const regRes = await client.register(
+      {
+        studentCode,
+        displayName: `T1NS Student ${studentCode}`,
+        email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+        password: config.studentPassword || "MockE2eOnly!2026",
+      },
+      { target: "base" },
+    );
+    assert.ok(regRes.status === 200 || regRes.status === 201);
+    assert.equal(hasCacheDirective(regRes.headers.get("cache-control"), "no-store"), true);
 
     const staffToken = await obtainStaffToken(client);
     const staffLoans = await client.getStaffLoans(staffToken, {}, { target: "base" });
@@ -101,7 +108,12 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
   });
 
   await it("allows CORS preflight OPTIONS for configured Hust Power origins on /api/*", async () => {
-    const allowedOrigins = ["http://localhost:3000", "http://localhost:5173"];
+    const allowedOrigins = [
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+      "http://localhost:5173",
+      "http://127.0.0.1:5173",
+    ];
     for (const origin of allowedOrigins) {
       const preflight = await client.preflightCors("/api/v1/auth/login", origin, "POST");
       assert.ok(
@@ -130,7 +142,7 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       "FRONTEND_DEV_PORT=5173",
       "SPRING_PROFILES_ACTIVE=docker",
       "HUST_POWER_PUBLIC_URL=http://localhost:3000",
-      "HUST_POWER_CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,https://hustpower.id.vn",
+      "HUST_POWER_CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,https://hustpower.id.vn",
       "HUST_POWER_FORWARDED_STRATEGY=web-server",
       "HUST_POWER_INTERNAL_PROXIES=127\\.0\\.0\\.1",
       "HUST_POWER_AUTH_SECRET=",
@@ -139,22 +151,23 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       "HUST_POWER_JWT_REFRESH_TTL_DAYS=7",
       "HUST_POWER_COOKIE_SECURE=auto",
       "HUST_POWER_COOKIE_SAME_SITE=Lax",
-      "HUST_POWER_GOOGLE_MODE=sandbox",
+      "HUST_POWER_GOOGLE_MODE=disabled",
       "HUST_POWER_GOOGLE_CLIENT_ID=",
       "HUST_POWER_GOOGLE_CLIENT_SECRET=",
       "HUST_POWER_GOOGLE_REDIRECT_URI=http://localhost:3000/api/v1/auth/google/callback",
       "HUST_POWER_STUDENT_PASSWORD=",
       "HUST_POWER_STAFF_PASSWORD=",
       "HUST_POWER_ADMIN_PASSWORD=",
-      "HUST_POWER_DEMO_SEED_AUTH_ENABLED=true",
+      "HUST_POWER_DEMO_SEED_AUTH_ENABLED=false",
       "HUST_POWER_SCHEDULER_ENABLED=true",
       "HUST_POWER_RATE_LIMIT_ENABLED=true",
-      "HUST_POWER_MAIL_MODE=sandbox",
+      "HUST_POWER_MAX_RESTOCK_DELTA=50",
+      "HUST_POWER_MAIL_MODE=disabled",
       "HUST_POWER_SMTP_HOST=",
       "HUST_POWER_SMTP_PORT=587",
       "HUST_POWER_SMTP_USERNAME=",
       "HUST_POWER_SMTP_PASSWORD=",
-      "HUST_POWER_SMTP_FROM=no-reply@powerlink.hust.edu.vn",
+      "HUST_POWER_SMTP_FROM=no-reply@hustpower.id.vn",
       "HUST_POWER_SMTP_STARTTLS=true",
       "HUST_POWER_SMTP_TLS=false",
       "HUST_POWER_DOMAIN=hustpower.id.vn",
@@ -175,8 +188,11 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       "ORCAROUTER_API_URL=https://api.orcarouter.ai/v1/chat/completions",
       "GROQ_REASONING_EFFORT_DEFAULT=medium",
       "GROQ_API_KEY=",
+      "GROQ_API_KEYS=",
       "OPENROUTER_API_KEY=",
+      "OPENROUTER_API_KEYS=",
       "ORCAROUTER_API_KEY=",
+      "ORCAROUTER_API_KEYS=",
     ].join("\n");
     assertEnvExampleParity(compliantTemplate, "R5 .env.example parity contract");
 
@@ -230,7 +246,7 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
     );
   });
 
-  await it("verifies compose.yaml preserves POSTGRES_PORT 5432:5432 and uses env_file on ai-service and ai-service-dev", () => {
+  await it("verifies compose.yaml binds localhost 127.0.0.1 ports and forwards GROQ/OPENROUTER/ORCAROUTER_API_KEYS without env_file", () => {
     const { composePath, composeProdPath } = resolveComposePaths();
     assert.equal(existsSync(composePath), true, `Missing compose.yaml at ${composePath}`);
     assert.equal(existsSync(composeProdPath), true, `Missing compose.prod.yaml at ${composeProdPath}`);
@@ -240,23 +256,27 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
 
     const compliantCompose = [
       "name: hust-power",
+      "x-ai-environment: &ai-environment",
+      "  GROQ_API_KEYS: ${GROQ_API_KEYS:-}",
+      "  OPENROUTER_API_KEYS: ${OPENROUTER_API_KEYS:-}",
+      "  ORCAROUTER_API_KEYS: ${ORCAROUTER_API_KEYS:-}",
       "services:",
       "  db:",
       "    image: postgres:18.7-alpine3.24",
       "    ports:",
-      '      - "${POSTGRES_PORT:-5432}:5432"',
+      '      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"',
       "  ai-service:",
-      "    env_file:",
-      "      - path: .env",
-      "        required: false",
       "    environment:",
+      "      <<: *ai-environment",
       '      PORT: "8000"',
+      "    ports:",
+      '      - "127.0.0.1:${AI_SERVICE_PORT:-8000}:8000"',
       "  ai-service-dev:",
-      "    env_file:",
-      "      - path: .env",
-      "        required: false",
       "    environment:",
+      "      <<: *ai-environment",
       '      PORT: "8000"',
+      "    ports:",
+      '      - "127.0.0.1:${AI_SERVICE_DEV_PORT:-8001}:8000"',
     ].join("\n");
 
     const compliantComposeProd = [
@@ -269,21 +289,6 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
 
     assertComposeParity(compliantCompose, compliantComposeProd, "compliant compose fixture");
 
-    const yamlSyntaxVariantCompose = [
-      "name: hust-power",
-      "services:",
-      "  db:",
-      "    image: postgres:18.7-alpine3.24",
-      "    ports:",
-      '      - "${POSTGRES_PORT:-5432}:5432"',
-      "  ai-service:",
-      "    env_file: ./.env",
-      "  ai-service-dev:",
-      "    env_file:",
-      "      - path: ./.env",
-      "        required: false",
-    ].join("\n");
-    const scalarEnvCompose = yamlSyntaxVariantCompose.replace("env_file: ./.env", "env_file: .env");
     const flowExposeProd = [
       "services:",
       "  db:",
@@ -291,8 +296,8 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       '    expose: ["5432"]',
     ].join("\n");
     const unquotedFlowExposeProd = flowExposeProd.replace('["5432"]', "[5432]");
-    assertComposeParity(yamlSyntaxVariantCompose, flowExposeProd, "valid ./env and quoted flow expose");
-    assertComposeParity(scalarEnvCompose, unquotedFlowExposeProd, "valid scalar .env and numeric flow expose");
+    assertComposeParity(compliantCompose, flowExposeProd, "quoted flow expose");
+    assertComposeParity(compliantCompose, unquotedFlowExposeProd, "numeric flow expose");
 
     assert.throws(
       () =>
@@ -307,21 +312,21 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
     assert.throws(
       () =>
         assertComposeParity(
-          compliantCompose.replace('"${POSTGRES_PORT:-5432}:5432"', '"54320:5432"'),
+          compliantCompose.replace('"127.0.0.1:${POSTGRES_PORT:-5432}:5432"', '"${POSTGRES_PORT:-5432}:5432"'),
           compliantComposeProd,
-          "missing 5432:5432",
+          "unscoped wildcard db port",
         ),
-      /5432/,
+      /127\.0\.0\.1/,
     );
     assert.throws(
       () =>
         assertComposeParity(
           compliantCompose.replace(
-            "  ai-service-dev:\n    env_file:\n      - path: .env\n        required: false",
             "  ai-service-dev:",
+            "  ai-service-dev:\n    env_file:\n      - path: .env\n        required: false",
           ),
           compliantComposeProd,
-          "missing env_file on ai-service-dev",
+          "forbidden env_file on ai-service-dev",
         ),
       /env_file/,
     );

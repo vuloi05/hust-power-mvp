@@ -176,12 +176,6 @@ export interface StudentSessionRequest {
   studentCode: string;
 }
 
-export interface StudentSessionResponse {
-  token: string;
-  studentCode: string;
-  expiresAt: string;
-}
-
 export interface StaffLoginRequest {
   username: string;
   password: string;
@@ -209,6 +203,8 @@ export interface ShiftInfo {
 export interface ShiftStatusResponse {
   currentShift: ShiftInfo;
   allShifts: ShiftInfo[];
+  checkInOpen?: boolean;
+  activeCheckInShiftCode?: SelectableShiftCode | null;
 }
 
 export interface BuildingSummary {
@@ -450,13 +446,69 @@ export interface StaffCheckoutRequest {
   needExtensionCord?: boolean;
 }
 
+export type BatteryUnitStatus = "AVAILABLE" | "LOANED" | "CHARGING" | "MAINTENANCE" | "DAMAGED";
+export type ReturnedUnitStatus = "CHARGING" | "AVAILABLE" | "DAMAGED";
+
 export interface StaffReturnRequest {
   counterId: number;
   conditionNote?: string;
+  returnedUnitStatus?: ReturnedUnitStatus;
+  returnedChargePercent?: number;
 }
 
 export interface StaffSwapRequest {
   counterId: number;
+  returnedUnitStatus?: ReturnedUnitStatus;
+  returnedChargePercent?: number;
+}
+
+export interface StaffHoldView {
+  holdId: number;
+  counterId: number;
+  counterCode: string;
+  studentCode: string;
+  pickupCode: string;
+  qrPayload: string;
+  needExtensionCord: boolean;
+  laptopBatteryPercent: number | null;
+  status: HoldStatus;
+  heldAt: string;
+  expiresAt: string;
+}
+
+export interface StaffLoanLookupView {
+  loanId: number;
+  studentCode: string;
+  counterId: number;
+  counterCode: string;
+  batterySerial: string;
+  status: LoanStatus;
+  checkedOutAt: string;
+  dueAt: string;
+  hasExtensionCord: boolean;
+}
+
+export interface BatteryUnitDto {
+  id: number;
+  serialCode: string;
+  chargePercent: number;
+  status: BatteryUnitStatus;
+}
+
+export interface StaffLendingSettingsView {
+  allowWalkInUnregisteredCheckout: boolean;
+  maxRestockDelta: number;
+}
+
+export interface AdminLendingSettingsView {
+  allowWalkInUnregisteredCheckout: boolean;
+  maxRestockDelta: number;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+export interface AdminLendingSettingsPatchRequest {
+  allowWalkInUnregisteredCheckout: boolean;
 }
 
 export interface StaffRestockRequest {

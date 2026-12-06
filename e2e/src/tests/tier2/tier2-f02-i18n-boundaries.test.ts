@@ -38,7 +38,7 @@ await describe("Tier 2 Feature #02 — Trilingual i18n Boundary & Fallback Cases
     const tqbT4 = await findCounterByCode(client, "TQB-T4");
 
     const [badSession, outOfStock] = await Promise.all([
-      client.createStudentSession("12345"),
+      client.login({ username: "", password: "" }),
       client.createHold(
         { counterId: tqbT4.id, studentCode: sharedStudent.studentCode, needExtensionCord: false },
         { bearerToken: sharedStudent.token },

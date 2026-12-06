@@ -26,6 +26,7 @@ import {
   findCounterByCode,
   loginWithCookie,
   obtainStaffToken,
+  obtainStaffTokenForCounter,
 } from "../tier1/_helpers.js";
 
 const REPO_ROOT = path.resolve(
@@ -629,12 +630,27 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
             effectiveConfig.requestTimeoutMs,
           );
 
-          const scanBtnReady = await waitForCondition<boolean>(
+          const scanBtnReady = await waitForCondition<{
+            hasScanBtn: boolean;
+            hasSelect: boolean;
+            lockText: string;
+          }>(
             session,
-            `() => Boolean(document.querySelector('[data-testid="staff-scan-qr-checkout"]'))`,
+            `() => {
+              const scanBtn = document.querySelector('[data-testid="staff-scan-qr-checkout"]');
+              const lockBadge = document.querySelector('[data-testid="staff-assigned-counter-lock"]');
+              if (!scanBtn || !lockBadge) return false;
+              return {
+                hasScanBtn: true,
+                hasSelect: Boolean(document.querySelector('.pl-ws-staff-counter-control select')),
+                lockText: (lockBadge.textContent ?? '').trim(),
+              };
+            }`,
             8000,
           );
-          assert.equal(scanBtnReady.ok, true, "Expected staff-scan-qr-checkout button on /staff/terminal");
+          assert.equal(scanBtnReady.ok, true, "Expected staff-scan-qr-checkout and A4 counter lock badge on /staff/terminal");
+          assert.equal(scanBtnReady.value?.hasSelect, false, "A4: ROLE_STAFF must NOT see interactive counter <select>");
+          assert.ok(scanBtnReady.value?.lockText.includes("D9-T1"));
 
           // Verify dynamic @hust-power/qr-decoder import via direct checkout image upload
           await uploadFileViaCdp(session, '[data-testid="staff-upload-qr-checkout-input"]', validHoldPngPath);
@@ -741,7 +757,68 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           assert.ok(issuedLoan, `Expected ACTIVE loan for ${studentCode}`);
           tracker.trackLoan({ loanId: issuedLoan.loanId, counterId: d9Counter.id });
 
-          // Switch terminal counter to TC-T1 to prove cross-counter lookup & return
+          // Verify A4 cross-counter narrow loan lookup works for ROLE_STAFF at a different counter (TC-T1)
+          const tcStaffToken = await obtainStaffTokenForCounter(client, "TC-T1");
+          const crossLookupByQr = await client.lookupStaffLoans(tcStaffToken, {
+            loanQr: expectedHoldQrPayload,
+          });
+          assert.equal(crossLookupByQr.status, 200);
+          assert.ok(
+            crossLookupByQr.json?.some(
+              (l) => l.loanId === issuedLoan.loanId && l.counterCode === "D9-T1",
+            ),
+            "Expected ROLE_STAFF at TC-T1 to match D9-T1 loan via /api/v1/staff/loans/lookup",
+          );
+          const crossLookupByStudent = await client.lookupStaffLoans(tcStaffToken, {
+            studentCode,
+          });
+          assert.equal(crossLookupByStudent.status, 200);
+          assert.ok(
+            crossLookupByStudent.json?.some((l) => l.loanId === issuedLoan.loanId),
+            "Expected studentCode narrow lookup for ROLE_STAFF",
+          );
+
+          // R15 Item 4: bare pickup codes, legacy hold payloads, battery serials, and loanIds must return 400 VALIDATION_ERROR
+          for (const rejectedLoanQr of [
+            expectedPickupCode,
+            `POWERLINK:HOLD:1:${expectedPickupCode}`,
+            `powerlink:hold:${expectedPickupCode}`,
+            issuedLoan.batterySerial,
+            String(issuedLoan.loanId),
+          ]) {
+            const rejectedLookup = await client.lookupStaffLoans(tcStaffToken, {
+              loanQr: rejectedLoanQr,
+            });
+            assertProblemDetailSchema(
+              rejectedLookup,
+              400,
+              "VALIDATION_ERROR",
+              `Expected /api/v1/staff/loans/lookup?loanQr=${rejectedLoanQr} to fail with 400 VALIDATION_ERROR`,
+            );
+          }
+
+          // Switch session cookie to ADMIN to verify interactive counter <select> switcher + cross-counter lookup & return at TC-T1
+          const adminSessionRes = await loginWithCookie(
+            client,
+            effectiveConfig.adminUsername,
+            effectiveConfig.adminPassword,
+          );
+          const adminCookieVal = adminSessionRes.cookie.slice("HUST_POWER_SESSION=".length);
+          await setContextCookies(session, effectiveConfig.baseUrl, [
+            { name: "HUST_POWER_SESSION", value: adminCookieVal, url: effectiveConfig.baseUrl },
+          ]);
+          await navigateAndWaitReady(
+            session,
+            `${effectiveConfig.baseUrl}/staff/terminal`,
+            effectiveConfig.requestTimeoutMs,
+          );
+          const adminSelectReady = await waitForCondition<boolean>(
+            session,
+            `() => Boolean(document.querySelector('.pl-ws-staff-counter-control select'))`,
+            8000,
+          );
+          assert.equal(adminSelectReady.ok, true, "Expected ROLE_ADMIN counter switcher <select> on /staff/terminal");
+
           const switchedCounter = await session.evaluate<boolean>(`(() => {
             const sel = document.querySelector('.pl-ws-staff-counter-control select');
             if (!(sel instanceof HTMLSelectElement)) return false;
@@ -752,6 +829,34 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
             return true;
           })()`);
           assert.equal(switchedCounter, true, "Failed switching terminal counter select to TC-T1");
+
+          // R15 Item 4 UI guard: bare pickup code must show localized role="alert" without matching loan
+          await dispatchInputText(
+            session,
+            '[data-testid="staff-return-lookup-input"]',
+            expectedPickupCode,
+          );
+          await dispatchClickAtSelector(session, '[data-testid="staff-return-lookup-submit"]');
+          const barePickupAlert = await waitForCondition<string>(
+            session,
+            `() => {
+              const section = document.querySelector('section[aria-labelledby="pl-staff-return-heading"]');
+              const alertEl = section ? section.querySelector('[role="alert"]') : null;
+              if (!alertEl) return false;
+              const txt = (alertEl.textContent ?? '').trim();
+              return txt.length > 0 ? txt : false;
+            }`,
+            5000,
+          );
+          assert.equal(
+            barePickupAlert.ok,
+            true,
+            "Expected inline role=\"alert\" when submitting bare pickup code in return lookup",
+          );
+          const matchedBannerAfterBare = await session.evaluate<boolean>(
+            `Boolean(document.querySelector('[data-testid="staff-matched-loan-banner"]'))`,
+          );
+          assert.equal(matchedBannerAfterBare, false, "Bare pickup code must NOT match any loan");
 
           await dispatchInputText(
             session,
@@ -829,6 +934,13 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
               (l) => l.status === "ACTIVE" || l.status === "OVERDUE",
             );
             if (existing20235776.status === 200 && active20235776.length === 0) {
+              // Ensure sample QR student 20235776 is registered since A4 disables unregistered walk-ins by default.
+              await client.register({
+                studentCode: "20235776",
+                displayName: "Sample Student 20235776",
+                email: "20235776@sis.hust.edu.vn",
+                password: studentPass,
+              });
               await dispatchClickAtSelector(session, '[data-testid="staff-scan-qr-checkout"]');
               const modalOpen = await waitForCondition<boolean>(
                 session,
