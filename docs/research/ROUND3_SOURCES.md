@@ -7,11 +7,11 @@
 
 ---
 
-## 1. Live Google Sheet MVP Specification (`rev 1273`) & Local 2D Blueprint Reference
+## 1. MVP Phase 2 Field Research Specification & Local 2D Blueprint Reference
 
-| # | Source / Artifact | Verified Revision / Reference | Original Synthesis & Round 3 Impact for Hust Power |
+| # | Source / Artifact | Verified Reference | Original Synthesis & Round 3 Impact for Hust Power |
 | --- | --- | --- | --- |
-| 1 | **Live Google Sheet (`MVP資料_水1_名前なし`)** | Spreadsheet ID `17i1B6v_wkf8uPZDlRNv1xcRYb1xsGL-O1SbqUmbElqA`, revision **`1273`** (`2026-12-02T06:30:00.703Z`), **`17` sheets** (expanded from the `15`-sheet local `.xlsx` snapshot) | Adds 4 MVP Phase 2 tracking tabs (`MVP(Phase2)開発進捗管理シート`, `のA`, `のB`, `（例）`) and 4 Solution Interview #2 tabs (`2回目のソリューションインタビュー...`, `16/12` demo milestone). Explicitly drives: (a) **FB No.7** 4-channel color-blind-safe legend and room floorplan priorities for `D9`, `TC`, `D4`, and `TQB` (+ 10 contextual landmarks); (b) `5` counters (`D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`) with explicit `180W` gaming laptop advisory; (c) `5m` Quick Hold + nearest counter fallback (`TQB-T4 -> TQB-T3`); and (d) `10s` QR/MSSV staff checkout/return/swap + `2h` countdown with `10m` pre-expiry alert and `+30m/+60m` extension. |
+| 1 | **Field Interviews & MVP Phase 2 Synthesis** | Structured interviews with 18 HUST students & Phase 2 solution validation (`2026-12-02`, internal research workbook redacted from public repo) | Explicitly drives: (a) 4-channel color-blind-safe legend and room floorplan priorities for `D9`, `TC`, `D4`, and `TQB` (+ 10 contextual landmarks); (b) `5` counters (`D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`) with explicit `180W` gaming laptop advisory; (c) `5m` Quick Hold + nearest counter fallback (`TQB-T4 -> TQB-T3`); and (d) `10s` QR/MSSV staff checkout/return/swap + `2h` countdown with `10m` pre-expiry alert and `+30m/+60m` extension. |
 | 2 | **Local 2D Room Schematic Reference** | Phase 1 single-file prototype (commit `0fe2f51`, superseded by `frontend/index.html` + `frontend/src/features/spatial/`) | Demonstrates a clean architectural classroom floorplan without background checkered clutter: `wall-top` podium/board or librarian zone + door, `wall-left` corridor power strip, `wall-right` exterior windows, color-coded desk grid with embedded `.pl-plug-strip` port cells, and a persistent right-side inspector. Adapted into Hust Power's 3-level Dual 2D Blueprint (`CampusBlueprint2D`, `BuildingBlueprint2D`, `RoomBlueprint2D`). |
 
 ---

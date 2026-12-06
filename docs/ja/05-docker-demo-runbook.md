@@ -27,9 +27,9 @@
 
 ```mermaid
 flowchart TB
-  subgraph Local["ローカル Compose - compose.yaml"]
-    LH["Localhost ポート - :3000 / :8080 / :8000 / :5432"]
-    LDev["Dev プロファイル - :5173 / :8081 / :8001"]
+  subgraph Local["ローカル Compose - compose.yaml（127.0.0.1 のみ）"]
+    LH["ループバックポート - 127.0.0.1:3000 / :8080 / :8000 / :5432"]
+    LDev["Dev プロファイル - 127.0.0.1:5173 / :8081 / :8001"]
   end
 
   subgraph Prod["本番 VPS - compose.prod.yaml"]
@@ -39,7 +39,7 @@ flowchart TB
   subgraph Net["Docker Bridge hust-power-net - 本番では ports !reset"]
     FE["frontend nginx :80 - 静的配信 + /api & /api/v1/ai"]
     BE["backend Spring Boot :8080"]
-    AI["ai-service FastAPI :8000 - env_file .env"]
+    AI["ai-service FastAPI :8000 - 最小限 x-ai-environment"]
     DB[("db PostgreSQL 18.7 :5432 - 本番は内部 expose のみ")]
     Vol[("hust_power_pgdata + backup-db.sh / restore-db.sh")]
   end
@@ -92,31 +92,32 @@ flowchart TB
 | `FRONTEND_PORT` | `3000` | 内部専用（`ports: !reset []`） | ホスト側Nginx HTTPポート |
 | `FRONTEND_DEV_PORT` | `5173` | `prod` では未使用 | ホスト側 Vite HMR ポート |
 | `HUST_POWER_PUBLIC_URL` | `http://localhost:3000` | `https://<your-domain>` | 正規公開オリジン |
-| `HUST_POWER_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:5173` | `https://<your-domain>` | カンマ区切りCORS許可オリジン |
+| `HUST_POWER_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,https://hustpower.id.vn` | `https://<your-domain>` | カンマ区切りCORS許可オリジン |
 | `HUST_POWER_FORWARDED_STRATEGY` | `web-server` | `web-server` | 転送ヘッダ処理方式 |
 | `HUST_POWER_INTERNAL_PROXIES` | RFC 1918 + `127.0.0.1` 正規表現 | Dockerブリッジ / 信頼プロキシ正規表現 | Tomcat `RemoteIpValve` 対象 |
-| `HUST_POWER_AUTH_SECRET` | *(空 -> devではSecureRandom)* | `>= 32` 文字の CSPRNG 必須 | HS256 JWT & OAuth state HMAC鍵 |
+| `HUST_POWER_AUTH_SECRET` | *(空 -> devでは一時 `SecureRandom`、`/admin/ai` とAIチャット不可)* | `>= 32` 文字の CSPRNG 必須（`/admin/ai` とAIチャットに必須） | `backend` + `ai-service` 共有の HS256 JWT & OAuth state HMAC鍵 |
 | `HUST_POWER_JWT_ISSUER` | `hust-power` | `hust-power` | RFC 7519 `iss` クレーム |
 | `HUST_POWER_JWT_ACCESS_TTL_MINUTES` | `15` | `15` | Access JWT & `HUST_POWER_SESSION` TTL |
 | `HUST_POWER_JWT_REFRESH_TTL_DAYS` | `7` | `7` | Refresh JWT & `HUST_POWER_REFRESH` TTL |
 | `HUST_POWER_COOKIE_SECURE` | `auto` | `true`（`compose.prod.yaml` で強制） | Cookie `Secure` 属性 |
 | `HUST_POWER_COOKIE_SAME_SITE` | `Lax` | `Lax` | Cookie `SameSite` ポリシー |
-| `HUST_POWER_GOOGLE_MODE` | `sandbox`（またはローカル `oauth2`） | `oauth2`（または `disabled`；`prod` で `sandbox` 禁止） | Googleログイン動作モード |
+| `HUST_POWER_GOOGLE_MODE` | `disabled`（ローカルではオプトインで `sandbox` または `oauth2`） | `oauth2`（または `disabled`；`prod` で `sandbox` 禁止） | Googleログイン動作モード |
 | `HUST_POWER_GOOGLE_CLIENT_ID` | *(空)* | Google Cloud OAuth2 Client ID | Google OAuth2 クライアントID |
 | `HUST_POWER_GOOGLE_CLIENT_SECRET` | *(空)* | Google Cloud OAuth2 Client Secret | Google OAuth2 シークレット |
 | `HUST_POWER_GOOGLE_REDIRECT_URI` | `http://localhost:3000/api/v1/auth/google/callback` | `https://<your-domain>/api/v1/auth/google/callback` | OAuth2 コールバックURI |
-| `HUST_POWER_STUDENT_PASSWORD` | *(空 -> `!BOOTSTRAP_PENDING!` ロック)* | `demoSeedAuthEnabled=false` 時は無視 | ローカル開発/デモ用のシード学生パスワード設定 |
-| `HUST_POWER_STAFF_PASSWORD` | *(空 -> `!BOOTSTRAP_PENDING!` ロック)* | シード有効時は強固なパスワード設定 | 窓口スタッフ初期パスワード設定 |
-| `HUST_POWER_ADMIN_PASSWORD` | *(空 -> `!BOOTSTRAP_PENDING!` ロック)* | **`prod` では強力な値設定が必須** | `admin_hust` パスワード設定 |
-| `HUST_POWER_DEMO_SEED_AUTH_ENABLED` | `true` | `false`（`compose.prod.yaml` で強制） | 未変更シードアカウントログインの無効化 |
+| `HUST_POWER_STUDENT_PASSWORD` | *(空 -> `!BOOTSTRAP_PENDING!` ロック)* | `demoSeedAuthEnabled=false` 時は無視 | 未初期化のシード学生パスワード初回投入（`demoSeedAuthEnabled=true` 時） |
+| `HUST_POWER_STAFF_PASSWORD` | *(空 -> `!BOOTSTRAP_PENDING!` ロック)* | 未初期化シード有効時は強固なパスワード設定 | 窓口スタッフ初期パスワード初回投入 |
+| `HUST_POWER_ADMIN_PASSWORD` | *(空 -> `!BOOTSTRAP_PENDING!` ロック)* | **未初期化の `prod` では強力な値設定が必須** | `admin_hust` パスワード初回投入 |
+| `HUST_POWER_DEMO_SEED_AUTH_ENABLED` | `false` | `false`（`compose.prod.yaml` で強制） | デモ用シードアカウントログインの有効化（オプトイン） |
 | `HUST_POWER_SCHEDULER_ENABLED` | `true` | `true` | 予約期限・シフト終了スイーパー有効化 |
 | `HUST_POWER_RATE_LIMIT_ENABLED` | `true` | `true` | Bucket4j `429` レート制限有効化 |
-| `HUST_POWER_MAIL_MODE` | `sandbox` | `smtp`（`HUST_POWER_PROD_MAIL_MODE` 経由；`prod` では `sandbox` 禁止） | パスワード再設定メール配信モード（`sandbox \| smtp \| disabled`） |
+| `HUST_POWER_MAX_RESTOCK_DELTA` | `50` | `50`（範囲 `1..500`） | 1回の補充で追加可能な最大台数 |
+| `HUST_POWER_MAIL_MODE` | `disabled` | `smtp`（`HUST_POWER_PROD_MAIL_MODE` 経由；`prod` では `sandbox` 禁止） | パスワード再設定メール配信モード（`disabled \| sandbox \| smtp`） |
 | `HUST_POWER_SMTP_HOST` | *(空)* | SMTPリレーホスト名 | JDK 25 `JdkSmtpMailSender` 向け SMTP ホスト |
 | `HUST_POWER_SMTP_PORT` | `587` | `587`（`STARTTLS`）または `465`（暗黙的TLS） | SMTP 接続ポート（`1..65535`） |
 | `HUST_POWER_SMTP_USERNAME` | *(空)* | SMTPアカウントユーザー名 | SMTP `AUTH PLAIN` / `AUTH LOGIN` 認証ユーザー名 |
 | `HUST_POWER_SMTP_PASSWORD` | *(空)* | SMTPアプリパスワード / 秘密鍵 | SMTP 認証パスワード |
-| `HUST_POWER_SMTP_FROM` | `no-reply@powerlink.hust.edu.vn` | 検証済み送信元アドレス | パスワード再設定メールの `From` ヘッダアドレス |
+| `HUST_POWER_SMTP_FROM` | `no-reply@hustpower.id.vn` | 検証済み送信元アドレス | パスワード再設定メールの `From` ヘッダアドレス |
 | `HUST_POWER_SMTP_STARTTLS` | `true` | `true`（`587`番ポート） | `STARTTLS` 暗号化アップグレードを強制 |
 | `HUST_POWER_SMTP_TLS` | `false` | `false`（`465` 番暗黙TLS時は `true`） | 接続開始時からの暗黙的TLSソケットを有効化 |
 | `HUST_POWER_DOMAIN` | `hustpower.id.vn` | `hustpower.id.vn` | `compose.prod.yaml`・`vps-tls.conf` 向け本番ドメイン |
@@ -128,7 +129,7 @@ flowchart TB
 | `ORCAROUTER_MODEL` / `OPENROUTER_MODEL` (+ `_FALLBACK`) | `deepseek/deepseek-v4-flash-free` (`tencent/hy4-preview-free`) / `nvidia/nemotron-3-ultra-550b-a55b:free` | 同左または `/admin/ai` で変更 | OrcaRouter / OpenRouter プライマリ／フォールバックモデル |
 | `ORCAROUTER_API_URL` / `OPENROUTER_API_URL` | `https://api.orcarouter.ai/v1/chat/completions` / `https://openrouter.ai/api/v1/chat/completions` | 同左 | OrcaRouter & OpenRouter チャット補完エンドポイント |
 | `GROQ_REASONING_EFFORT_DEFAULT` | `medium` | `low \| medium \| high` | Groq デフォルト推論強度 |
-| `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `ORCAROUTER_API_KEY` | *( `.env.example` では空)* | `.env` 内の実APIキー（任意数の `_2.._N`・カンマ／改行区切り・`*_KEYS` / `*_API_KEYS` に対応） | Compose `env_file` 経由で `ai-service` が自動検出するマルチプロバイダ API キー群 |
+| `GROQ_API_KEY`, `GROQ_API_KEYS`, `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `ORCAROUTER_API_KEY`, `ORCAROUTER_API_KEYS` | *( `.env.example` では空)* | `.env` 内の実APIキー（単一キーまたは `*_API_KEYS` のカンマ区切り一覧） | `compose.yaml` 経由で `ai-service` に明示転送されるマルチプロバイダAPIキー（`env_file` を使わず `SMTP_*` 等を隔離） |
 
 ### VPS 本番・ランタイム用追加変数（`9` 項目）
 
@@ -166,7 +167,7 @@ docker compose config
 docker compose up -d --build --wait
 ```
 
-`docker compose up -d --build --wait` により2フォルダ偶数/奇数方式の Flyway マイグレーション（`schema/V1__init_schema.sql` + `schema/V3__hardening_constraints.sql`：全 `20` テーブル・明示 `28` インデックス・`5` つの時系列 `CHECK` 制約・`ai_config.guest_chat_enabled = FALSE`、`seed/V2__seed_initial_data.sql`：`14` 棟のHUST建物（対応棟 `4`）、**`17` 教室**、`5` シフト、**`287` 座席**、**`288` コンセント口**、`1` 件のアクティブな座席セッション、`5` か所の100W貸出カウンター（`TQB-T4 = 0/10`）、**`46` バッテリー**、**`5` 名の窓口スタッフ + `counter_staff`**、**`6` 名の学生**、`!BOOTSTRAP_PENDING!` 設定済み `admin_hust`、`3` 件の予約、`4` 件のサンプル貸出、および `4` 件の報告データ）が自動適用されます。
+`docker compose up -d --build --wait` により2フォルダ偶数/奇数方式の Flyway マイグレーション（`schema/V1`..`schema/V9` + `seed/V2`..`seed/V10`、`prod` プロファイル時は `prod/V8` も適用：全 `20` テーブル・`idx_desk_reports_open_expires` を含む明示 `28+` インデックス・`5` つの時系列 `CHECK` 制約・`ai_config.guest_chat_enabled = FALSE`、`seed/V2__seed_initial_data.sql` + `seed/V6` + `seed/V10`：`14` 棟のHUST建物（対応棟 `4`）、**`17` 教室**、`5` シフト、**`287` 座席**、**`288` コンセント口**、`1` 件のアクティブな座席セッション、`5` か所の100W貸出カウンター（`TQB-T4 = 0/10`）、**`46` バッテリー**、**`5` 名の窓口スタッフ + `counter_staff`**、**`6` 名の学生**、`!BOOTSTRAP_PENDING!` 設定済み `admin_hust`、`3` 件の予約、`4` 件のサンプル貸出、および `V10` により `60` 分 `expires_at` が補完された `4` 件の `desk_reports`）が自動適用されます。
 
 ### 起動後スモークチェック
 
@@ -188,10 +189,15 @@ curl -sSI http://localhost:3000/ | grep -i permissions-policy
 
 - `docker compose ps` で `db`・`backend`・`ai-service`・`frontend` のすべてが `healthy` であること。
 - 3コンテナすべての `id` コマンドで非root（`uid != 0`）が確認できること。
-- `/api/v1/ai/health`（`8000` および `3000` 経由）が `status: "UP"`・`db: "UP"`・`backend: "UP"` を返すこと。
+- `/api/v1/ai/health`（`8000` および `3000` 経由）がステータス専用の `{ "status": "UP", "service": "ai-service", "timestamp": "..." }` を返すこと（プロバイダ名・モデル・キー数は非公開）。
 - `localhost:3000` 経由の `/api/v1/topology/buildings` が `ETag`、`gzip`（`Accept-Encoding: gzip` 指定時）、および Nginx OWASP セキュリティヘッダを返すこと。
 - `/api/v1/counters` が5つのカウンター（`D9-T1`・`TC-T1`・`D4-T1`・`TQB-T3`・`TQB-T4`）を返すこと。
-- `http://localhost:3000/` が `Permissions-Policy: camera=(self), microphone=(), geolocation=()` を返すこと。
+- `http://localhost:3000/` と `http://127.0.0.1:3000/` が `Permissions-Policy: camera=(self), microphone=(), geolocation=()` を返すこと。
+
+### 新規インストール後にデモアカウント・AI機能を有効化する手順
+
+1. `.env` に `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true`、`HUST_POWER_STUDENT_PASSWORD`・`HUST_POWER_STAFF_PASSWORD`・`HUST_POWER_ADMIN_PASSWORD`、および共通の `HUST_POWER_AUTH_SECRET`（`>= 32` 文字、`/admin/ai` と認証済みAIチャットに必須）を設定します。
+2. すでに `.env.example` の初期値のまま一度起動していた場合（シードアカウントが自動ロックされている状態）は、`docker compose up -d --force-recreate` を実行して `backend` と `ai-service` に新しい `.env` を読み込ませ、ブートストラップ無効化されたデモアカウントを再有効化します（管理者が手動無効化したアカウントは無効のまま維持されます）。
 
 ---
 
@@ -205,14 +211,14 @@ curl -sSI http://localhost:3000/ | grep -i permissions-policy
 | **窓口スタッフ**（`STAFF`） | `staff_d9`（`D9-T1`）, `staff_tc`（`TC-T1`）, `staff_d4`（`D4-T1`）, `staff_tqb3`（`TQB-T3`）, `staff_tqb4`（`TQB-T4`）, `counter_staff`（`D9-T1`） | `HUST_POWER_STAFF_PASSWORD` | `/staff`・`/staff/terminal` |
 | **システム管理者**（`ADMIN`） | `admin_hust` | `HUST_POWER_ADMIN_PASSWORD`（`prod` では必須） | `/admin/overview`・`/admin/buildings`・`/admin/users`・`/admin/reports`・`/admin/ai` + 全ロール横断アクセス |
 
-ブラウザで `http://localhost:3000`（`/login` へ自動遷移。**`/login` では AI ウィジェットは非表示**で、`AiRobotTrigger` と `AiAssistantDrawer` は `/map`・`/lending`・`/staff`・`/admin` へログイン後にのみ表示されます）を開き、以下の手順で一連の体験を実演します：
+ブラウザで `http://localhost:3000` または `http://127.0.0.1:3000`（`/login` へ自動遷移。**`/login` では AI ウィジェットは非表示**で、`AiRobotTrigger` と `AiAssistantDrawer` は `/map`・`/lending`・`/staff`・`/admin` へログイン後にのみ表示されます）を開き、以下の手順で一連の体験を実演します：
 
 ### パート A — 本番準拠認証（`/login`）・パスワード再設定（`/forgot-password`）・Google + 初回パスワード設定・デュアル2D/3Dマップ
 
 1. **中央単一カード・公式4色 Google ロゴ・クイック登録・パスワード再設定（`/login`, `/forgot-password`）**: クリーンな本番カード（`HustPowerLogo`・学生向けプレースホルダー・公式4色 `GoogleBrandMark`）を確認し、`[ログイン | クイック登録]` タブを切替。「**パスワードをお忘れですか？**」から `/forgot-password` へ遷移し（新規登録学生で再設定コード発行 -> ローカル `sandboxPreviewCode` 取得 -> 新パスワード設定 -> 旧セッション失効確認および再ログイン成功）、または **Googleで続行**（ローカル時は `GoogleSandboxModal` から初回ユーザー `minh.google.new@sis.hust.edu.vn` を選択し、閉じられない **初回パスワード設定ポップアップ** `PasswordSetupModal` を検証）を実行します。
 2. **ミニマルヘッダーとデュアル `'3d'` / `'2d'` 空間ステージ**: コンパクトな **言語ドロップダウン**（`VI`/`EN`/`JA`）、**テーマアイコンスイッチ**（`role="switch"`）、統合 **アカウント/ユーティリティメニュー**（`HealthBadge` は `down` 時のみ上部に表示）を確認し、**17教室**を擁する4対応棟（`D9`・`TC`・`D4`・`TQB`）と周辺10棟を **3D Campus** / **2D Blueprint** で切り替えます。
 3. **周辺棟ガード誘導**: `C7` または `C1` をクリックして建築情報カードを表示し、**1タップジャンプ** で `D9` へ遷移します（`searchQuery` がクリアされることを確認）。
-4. **3言語切替・テーマ・`FB No.7` 4チャネル凡例**: 言語ドロップダウンで `vi` -> `en` -> `ja`、アイコンスイッチでライト <-> ダークを切り替え、アカウントメニューから **4チャネル凡例** および **3ステップ簡単ガイド** を開きます。
+4. **3言語切替・テーマ・4チャネル色覚バリアフリー凡例**: 言語ドロップダウンで `vi` -> `en` -> `ja`、アイコンスイッチでライト <-> ダークを切り替え、アカウントメニューから **4チャネル凡例** および **3ステップ簡単ガイド** を開きます。
 5. **建物断面図・対話型カウンター＆教室2D/3Dブループリント**: `/map/D9/D9-401` または `/map/TQB/TQB-501` へ進み（または Level-2 `BuildingBlueprint2D` / `BuildingCutaway3D` 内の貸出カウンターをクリックして `/lending` へ選択状態で遷移）、`onlyAvailable` と `minFreePorts >= 2` で絞り込み、**チェックイン**、折りたたみ式 `DeskInspectorDrawer` 現場報告フォーム、1タップ **「Rời chỗ」（離席する）** を実演します。
 
 ### パート B — 学生側 100W 5分間クイック予約＆最寄りカウンター案内（`/lending`）
@@ -274,23 +280,33 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    docker compose -f compose.yaml -f compose.prod.yaml ps
    ```
 
-### 6.3 PostgreSQL バックアップ＆リストア（`scripts/backup-db.sh`・`scripts/restore-db.sh`）
+### 6.3 PostgreSQL バックアップ・保持管理・オフサーバー複製・リストア（`scripts/backup-db.sh`・`scripts/restore-db.sh`）
 
-- **SHA-256 チェックサム付き圧縮バックアップ作成**:
+- **SHA-256 チェックサム付き圧縮バックアップ作成（`0600` 権限・自動世代整理）**:
 
   ```bash
   ./scripts/backup-db.sh
   ```
 
-  `hust-power` の `db` コンテナ上で `pg_dump -Fc --no-owner --no-privileges` を実行し、`./backups/hust_power_<UTC_TIMESTAMP>.dump` と `.dump.sha256` を生成します。
+  `hust-power` の `db` コンテナ上で `umask 077` 下にて `pg_dump -Fc --no-owner --no-privileges` を実行し、`0600` 権限の `./backups/hust_power_<UTC_TIMESTAMP>.dump` と `.dump.sha256` を生成します。`BACKUP_RETENTION_DAYS`（既定 `14` 日）を超過した古いダンプは、最新の `BACKUP_MIN_KEEP`（既定 `7` 世代）を必ず残したうえで自動削除されます。
 
-- **検証済みバックアップの安全なリストア**:
+- **VPS 日次 systemd スケジュール（`hust-power-backup.service`・`hust-power-backup.timer`）**:
+  `scripts/deploy/vps-setup.sh` が `hust-power-backup.service`（新規ダンプ作成時から `0600` 権限を保証するため `[Service]` に `UMask=0077` を設定）と `hust-power-backup.timer` を `/etc/systemd/system/` へ配置し、毎日 `02:15:00` に `User=deploy` で `/opt/hust-power/scripts/backup-db.sh` を自動実行します。保持期間による自動削除（`BACKUP_RETENTION_DAYS`・`BACKUP_MIN_KEEP`）は更新済み `scripts/backup-db.sh` の本番デプロイ後に有効になります（`systemctl list-timers hust-power-backup.timer` および `journalctl -u hust-power-backup.service -n 20` で確認可能）。
+
+- **オフサーバー複製およびリストア検証訓練**:
+  日次バックアップ完了後、`/opt/hust-power/backups/*.dump*` を暗号化された外部ストレージ（`aws s3 sync` / `rclone sync` によるサーバー側暗号化バケット、または別ホストからの `rsync` / `scp` プル取得）へ複製し、単一VPS障害時にも復旧可能にします。月次で分離された検証用 PostgreSQL コンテナにて `sha256sum -c` + `pg_restore` + `SELECT COUNT(*)` のリストア確認訓練を実施してください。
+
+- **検証済みバックアップの安全なリストア（ローカル開発 / 本番 Compose 両対応）**:
 
   ```bash
+  # ローカル開発スタック:
   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --yes
+
+  # 本番VPSスタック（tls-proxy 稼働時は自動検出も可）:
+  ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes
   ```
 
-  `.sha256` を検証し、`backend` を停止したうえで `pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction` を実行し、`backend` を再起動します。
+  `.sha256` を検証し、`backend` と `ai-service` を停止したうえで（`--prod` 時は `--profile dev` を使わず `-f compose.yaml -f compose.prod.yaml` で実行）`pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction` を実行し、停止サービスを再起動します。
 
 ### 6.4 ローカル Docker CI ゲートと Pre-Push フック（`compose.ci.yaml`・`scripts/ci/run-ci-docker.*`・`.githooks/pre-push`）
 
@@ -351,13 +367,13 @@ flowchart LR
 
 ### 6.6 VPS ブートストラップ・TLS 自動更新・自動デプロイ／ロールバック・Flyway 前進専用方針
 
-1. **べき等 VPS ブートストラップ（`scripts/deploy/vps-setup.sh`）**: Ubuntu 24.04（`x86_64`）上に `unattended-upgrades`、UFW（`default deny incoming`、`22/tcp`・`80/tcp`・`443/tcp` 許可）、`fail2ban`、`4G` `/swapfile`（`vm.swappiness=10`）、公式 Docker Engine + Compose v2（`json-file` `10m x 5` ログローテーション）、`docker` グループ所属の非 root `deploy` ユーザー、`main` のみを追跡（`remote.origin.fetch` を `main` に限定）する `/opt/hust-power` への読み取り専用 HTTPS チェックアウト、`/etc/hust-power/certs/`、`/var/www/certbot`、および `chmod 600 /opt/hust-power/.env` を構築します。
+1. **べき等 VPS ブートストラップ（`scripts/deploy/vps-setup.sh`）**: Ubuntu 24.04（`x86_64`）上に `unattended-upgrades`、UFW（`default deny incoming`、`22/tcp`・`80/tcp`・`443/tcp` 許可）、`fail2ban`、`4G` `/swapfile`（`vm.swappiness=10`）、公式 Docker Engine + Compose v2（`json-file` `10m x 5` ログローテーション）、`docker` グループ所属の非 root `deploy` ユーザー、`main` のみを追跡（`remote.origin.fetch` を `main` に限定）する `/opt/hust-power` への読み取り専用 HTTPS チェックアウト、`/etc/hust-power/certs/`、`/var/www/certbot`、`chmod 600 /opt/hust-power/.env`、および日次バックアップ `hust-power-backup.timer` を構築します。
 2. **Let's Encrypt TLS と自動更新フック**: `hustpower.id.vn`・`www.hustpower.id.vn` の DNS `A` レコードがホストの公開 IPv4 と一致することを確認後、`certbot certonly`（`--webroot -w /var/www/certbot` または `--standalone`）で証明書を発行し、実体ファイルとして `fullchain.pem`（`0644`）と `privkey.pem`（`deploy:deploy` `0640`）を `/etc/hust-power/certs/` へ配置します。`certbot.timer` 連動の `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` が証明書を再配置し、`cd /opt/hust-power` のうえで `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true` を実行します。
 3. **アトミックデプロイ・`origin/main` 祖先検証・スモーク検証・イメージ整理・自動ロールバック（`scripts/deploy/deploy.sh`）**: `ssh ... bash -s` 実行に対応するため `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` と `cd "${DEPLOY_DIR}"` を用い、排他ロック `flock`（`/var/lock/hust-power-deploy.lock`）下で動作します。`.env` 秘密値と TLS ファイルを事前検証し、`origin` から `main` を取得後、**`git merge-base --is-ancestor <sha> origin/main` により `origin/main` から到達不可能なコミット SHA を拒否**します。そのうえで `PREV_SHA` 記録とサービス別 `:rollback` タグ付けを行い、`db` 稼働中なら `./scripts/backup-db.sh` を実行してから `TARGET_SHA` をチェックアウトし、`compose.yaml` + `compose.prod.yaml` をビルド・起動（`--wait`）します。全5サービスの健全性と HTTPS スモーク（`301` HTTP->HTTPS、OWASP ヘッダ、`/actuator/health`、`/api/v1/ai/health`、`/api/v1/topology/buildings`、`--simulate-failure` 対応）が成功すれば `:rollback` を残して旧イメージを整理し、失敗時は `PREV_SHA` と `:rollback`（`up -d --no-build --wait`）へ自動ロールバックして復旧確認後に非ゼロ終了します。
-4. **Flyway 前進専用（Forward-Only）ロールバック方針**: Flyway マイグレーション（`V1`・`V2`・`V3`・`V5`）は厳格に前進専用であり、ダウングレードは行いません。通常のアプリロールバックは前方互換な DB 状態を維持し、将来の破壊的 DDL を含むリリースを戻す場合のみ事前に取得したバックアップを復元してから旧アプリを起動します：
+4. **Flyway 前進専用（Forward-Only）ロールバック方針**: Flyway マイグレーション（`V1`・`V2`・`V3`・`V5`・`V6`・`V7`・`prod/V8`）は厳格に前進専用であり、ダウングレードは行いません。通常のアプリロールバックは前方互換な DB 状態を維持し、将来の破壊的 DDL を含むリリースを戻す場合のみ事前に取得したバックアップを復元してから旧アプリを起動します：
 
    ```bash
-   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --yes
+   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes
    ```
 
 ```mermaid

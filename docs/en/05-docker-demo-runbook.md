@@ -27,9 +27,9 @@
 
 ```mermaid
 flowchart TB
-  subgraph Local["Local Compose - compose.yaml"]
-    LH["Localhost Ports - :3000 / :8080 / :8000 / :5432"]
-    LDev["Dev Profile - :5173 / :8081 / :8001"]
+  subgraph Local["Local Compose - compose.yaml (127.0.0.1 only)"]
+    LH["Loopback Ports - 127.0.0.1:3000 / :8080 / :8000 / :5432"]
+    LDev["Dev Profile - 127.0.0.1:5173 / :8081 / :8001"]
   end
 
   subgraph Prod["Production VPS - compose.prod.yaml"]
@@ -39,7 +39,7 @@ flowchart TB
   subgraph Net["Docker Bridge hust-power-net - ports !reset on Prod"]
     FE["frontend nginx :80 - Static + /api & /api/v1/ai"]
     BE["backend Spring Boot :8080"]
-    AI["ai-service FastAPI :8000 - env_file .env"]
+    AI["ai-service FastAPI :8000 - minimal x-ai-environment"]
     DB[("db PostgreSQL 18.7 :5432 - expose only in Prod")]
     Vol[("hust_power_pgdata + backup-db.sh / restore-db.sh")]
   end
@@ -92,31 +92,32 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 | `FRONTEND_PORT` | `3000` | Internal only (`ports: !reset []`) | Host Nginx HTTP port |
 | `FRONTEND_DEV_PORT` | `5173` | Unused in `prod` | Host Vite HMR port |
 | `HUST_POWER_PUBLIC_URL` | `http://localhost:3000` | `https://<your-domain>` | Canonical public origin |
-| `HUST_POWER_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:5173` | `https://<your-domain>` | Comma-separated CORS origins |
+| `HUST_POWER_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,https://hustpower.id.vn` | `https://<your-domain>` | Comma-separated CORS origins |
 | `HUST_POWER_FORWARDED_STRATEGY` | `web-server` | `web-server` | Spring forwarded header handling |
 | `HUST_POWER_INTERNAL_PROXIES` | RFC 1918 + `127.0.0.1` regex | Docker bridge / trusted proxy regex | Tomcat `RemoteIpValve` proxies |
-| `HUST_POWER_AUTH_SECRET` | *(empty -> SecureRandom in dev)* | Required `>= 32` chars CSPRNG | HS256 JWT & OAuth state HMAC key |
+| `HUST_POWER_AUTH_SECRET` | *(empty -> backend uses ephemeral `SecureRandom`, `/admin/ai` & AI chat unavailable)* | Required `>= 32` chars CSPRNG (required for `/admin/ai` & AI chat) | Shared HS256 JWT & OAuth state HMAC key (`backend` + `ai-service`) |
 | `HUST_POWER_JWT_ISSUER` | `hust-power` | `hust-power` | RFC 7519 `iss` claim |
 | `HUST_POWER_JWT_ACCESS_TTL_MINUTES` | `15` | `15` | Access JWT & `HUST_POWER_SESSION` TTL |
 | `HUST_POWER_JWT_REFRESH_TTL_DAYS` | `7` | `7` | Refresh JWT & `HUST_POWER_REFRESH` TTL |
 | `HUST_POWER_COOKIE_SECURE` | `auto` | `true` (forced in `compose.prod.yaml`) | Cookie `Secure` attribute |
 | `HUST_POWER_COOKIE_SAME_SITE` | `Lax` | `Lax` | Cookie `SameSite` policy |
-| `HUST_POWER_GOOGLE_MODE` | `sandbox` (or `oauth2` locally) | `oauth2` (or `disabled`; `sandbox` blocked in `prod`) | Google Sign-In mode |
+| `HUST_POWER_GOOGLE_MODE` | `disabled` (opt-in `sandbox` or `oauth2` locally) | `oauth2` (or `disabled`; `sandbox` blocked in `prod`) | Google Sign-In mode |
 | `HUST_POWER_GOOGLE_CLIENT_ID` | *(empty)* | Google Cloud OAuth2 Client ID | Google OAuth2 client ID |
 | `HUST_POWER_GOOGLE_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth2 Client Secret | Google OAuth2 client secret |
 | `HUST_POWER_GOOGLE_REDIRECT_URI` | `http://localhost:3000/api/v1/auth/google/callback` | `https://<your-domain>/api/v1/auth/google/callback` | OAuth2 callback URL |
-| `HUST_POWER_STUDENT_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | Ignored when `demoSeedAuthEnabled=false` | Hydrates seeded student accounts in local dev/demo |
-| `HUST_POWER_STAFF_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | Strong password if staff seed enabled | Hydrates seeded counter staff accounts |
-| `HUST_POWER_ADMIN_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | **Required** strong password in `prod` | Hydrates `admin_hust` account |
-| `HUST_POWER_DEMO_SEED_AUTH_ENABLED` | `true` | `false` (forced in `compose.prod.yaml`) | Disables unchanged demo seed logins |
+| `HUST_POWER_STUDENT_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | Ignored when `demoSeedAuthEnabled=false` | Hydrates pending seeded student accounts once when `demoSeedAuthEnabled=true` |
+| `HUST_POWER_STAFF_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | Strong password if staff seed enabled | Hydrates pending seeded counter staff accounts once |
+| `HUST_POWER_ADMIN_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | **Required** strong password in `prod` if pending | Hydrates `admin_hust` once when pending |
+| `HUST_POWER_DEMO_SEED_AUTH_ENABLED` | `false` | `false` (forced in `compose.prod.yaml`) | Opt-in switch for demo seed logins |
 | `HUST_POWER_SCHEDULER_ENABLED` | `true` | `true` | Enables hold/shift/overdue sweepers |
 | `HUST_POWER_RATE_LIMIT_ENABLED` | `true` | `true` | Enables Bucket4j `429` rate limits |
-| `HUST_POWER_MAIL_MODE` | `sandbox` | `smtp` (via `HUST_POWER_PROD_MAIL_MODE`; `sandbox` blocked in `prod`) | Password reset mail delivery mode (`sandbox \| smtp \| disabled`) |
+| `HUST_POWER_MAX_RESTOCK_DELTA` | `50` | `50` (bounded `1..500`) | Max batteries/cords added per staff restock |
+| `HUST_POWER_MAIL_MODE` | `disabled` | `smtp` (via `HUST_POWER_PROD_MAIL_MODE`; `sandbox` blocked in `prod`) | Password reset mail delivery mode (`disabled \| sandbox \| smtp`) |
 | `HUST_POWER_SMTP_HOST` | *(empty)* | SMTP relay host | Outbound SMTP host for JDK 25 `JdkSmtpMailSender` |
 | `HUST_POWER_SMTP_PORT` | `587` | `587` (`STARTTLS`) or `465` (implicit TLS) | Outbound SMTP port (`1..65535`) |
 | `HUST_POWER_SMTP_USERNAME` | *(empty)* | SMTP account username | SMTP `AUTH PLAIN` / `AUTH LOGIN` username |
 | `HUST_POWER_SMTP_PASSWORD` | *(empty)* | SMTP app password / secret | SMTP authentication password |
-| `HUST_POWER_SMTP_FROM` | `no-reply@powerlink.hust.edu.vn` | Verified sender address | `From` header address for reset emails |
+| `HUST_POWER_SMTP_FROM` | `no-reply@hustpower.id.vn` | Verified sender address | `From` header address for reset emails |
 | `HUST_POWER_SMTP_STARTTLS` | `true` | `true` (port `587`) | Require mandatory `STARTTLS` upgrade |
 | `HUST_POWER_SMTP_TLS` | `false` | `false` (`true` for implicit TLS `465`) | Enable implicit TLS socket transport |
 | `HUST_POWER_DOMAIN` | `hustpower.id.vn` | `hustpower.id.vn` | Canonical VPS domain for `compose.prod.yaml` & `vps-tls.conf` |
@@ -128,7 +129,7 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 | `ORCAROUTER_MODEL` / `OPENROUTER_MODEL` (+ `_FALLBACK`) | `deepseek/deepseek-v4-flash-free` (`tencent/hy4-preview-free`) / `nvidia/nemotron-3-ultra-550b-a55b:free` | Same or tuned in `/admin/ai` | Primary & fallback OrcaRouter / OpenRouter models |
 | `ORCAROUTER_API_URL` / `OPENROUTER_API_URL` | `https://api.orcarouter.ai/v1/chat/completions` / `https://openrouter.ai/api/v1/chat/completions` | Same | OrcaRouter & OpenRouter chat completions endpoints |
 | `GROQ_REASONING_EFFORT_DEFAULT` | `medium` | `low \| medium \| high` | Default Groq reasoning effort |
-| `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `ORCAROUTER_API_KEY` | *(empty in `.env.example`)* | Real secret keys in `.env` (optional `_2.._N`, comma/newline lists, or `*_KEYS` / `*_API_KEYS`) | Dynamic multi-provider API key pool auto-discovered by `ai-service` via Compose `env_file` |
+| `GROQ_API_KEY`, `GROQ_API_KEYS`, `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `ORCAROUTER_API_KEY`, `ORCAROUTER_API_KEYS` | *(empty in `.env.example`)* | Real secret keys in `.env` (single key or comma-separated list in `*_API_KEYS`) | Explicit multi-provider AI key pool forwarded cleanly to `ai-service` (without exposing `SMTP_*`/`GOOGLE_*`/`*_PASSWORD` via `env_file`) |
 
 ### Additional VPS Production & Runtime Variables (`9` Overrides)
 
@@ -166,7 +167,7 @@ docker compose config
 docker compose up -d --build --wait
 ```
 
-`docker compose up -d --build --wait` automatically executes Flyway two-folder odd/even migrations (`schema/V1__init_schema.sql` + `schema/V3__hardening_constraints.sql`: `20` tables, `28` explicit indexes, `5` time-order `CHECK` constraints, `ai_config.guest_chat_enabled = FALSE`; `seed/V2__seed_initial_data.sql`: `14` HUST buildings with `4` active, **`17` rooms**, `5` shifts, **`287` desks**, **`288` outlet ports**, `1` active desk session, `5` 100W lending counters with `TQB-T4 = 0/10`, **`46` batteries**, **`5` counter staff accounts + `counter_staff`**, **`6` student accounts**, `admin_hust` with `!BOOTSTRAP_PENDING!`, `3` holds, `4` loans, and `4` `desk_reports`).
+`docker compose up -d --build --wait` automatically executes Flyway two-folder odd/even migrations (`schema/V1`..`schema/V9` + `seed/V2`..`seed/V10`, plus `prod/V8` when `prod` profile is active: `20` tables, `28+` explicit indexes including `idx_desk_reports_open_expires`, `5` time-order `CHECK` constraints, `ai_config.guest_chat_enabled = FALSE`; `seed/V2__seed_initial_data.sql` + `seed/V6` + `seed/V10`: `14` HUST buildings with `4` active, **`17` rooms**, `5` shifts, **`287` desks**, **`288` outlet ports**, `1` active desk session, `5` 100W lending counters with `TQB-T4 = 0/10`, **`46` batteries**, **`5` counter staff accounts + `counter_staff`**, **`6` student accounts**, `admin_hust` with `!BOOTSTRAP_PENDING!`, `3` holds, `4` loans, and `4` `desk_reports` with `60`-minute `expires_at` backfilled by `V10`).
 
 ### Post-Boot Smoke Checks
 
@@ -188,10 +189,15 @@ Expected confirmations:
 
 - `docker compose ps` shows `healthy` on `db`, `backend`, `ai-service`, and `frontend`.
 - All three `id` commands confirm non-root `uid != 0`.
-- `/api/v1/ai/health` (both `8000` and `3000`) returns `status: "UP"`, `db: "UP"`, `backend: "UP"`.
+- `/api/v1/ai/health` (both `8000` and `3000`) returns status-only JSON `{ "status": "UP", "service": "ai-service", "timestamp": "..." }` (no provider names, models, or key counts).
 - `/api/v1/topology/buildings` via `localhost:3000` returns `ETag`, `gzip` (with `Accept-Encoding: gzip`), and Nginx OWASP security headers.
-- `http://localhost:3000/` returns `Permissions-Policy: camera=(self), microphone=(), geolocation=()`.
+- `http://localhost:3000/` and `http://127.0.0.1:3000/` return `Permissions-Policy: camera=(self), microphone=(), geolocation=()`.
 - `/api/v1/counters` returns all 5 counters (`D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`).
+
+### Enabling Demo Accounts & AI Features After Fresh Install
+
+1. In `.env`, set `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true`, populate `HUST_POWER_STUDENT_PASSWORD`, `HUST_POWER_STAFF_PASSWORD`, and `HUST_POWER_ADMIN_PASSWORD`, and set a shared non-empty `HUST_POWER_AUTH_SECRET` (`>= 32` chars, required for `/admin/ai` and authenticated AI chat).
+2. If you already booted the stack once with `.env.example` defaults (which auto-locks unconfigured seeded accounts), run `docker compose up -d --force-recreate` so `backend` and `ai-service` reload `.env`, hydrate/re-enable bootstrap-disabled demo accounts (while preserving any admin-disabled accounts), and share the JWT signing key.
 
 ---
 
@@ -205,14 +211,14 @@ Expected confirmations:
 | **Counter Staff** (`STAFF`) | `staff_d9` (`D9-T1`), `staff_tc` (`TC-T1`), `staff_d4` (`D4-T1`), `staff_tqb3` (`TQB-T3`), `staff_tqb4` (`TQB-T4`), `counter_staff` (`D9-T1`) | `HUST_POWER_STAFF_PASSWORD` | `/staff`, `/staff/terminal` |
 | **System Admin** (`ADMIN`) | `admin_hust` | `HUST_POWER_ADMIN_PASSWORD` (required in `prod`) | `/admin/overview`, `/admin/buildings`, `/admin/users`, `/admin/reports`, `/admin/ai` + full cross-role access |
 
-Open `http://localhost:3000` (redirects to `/login`, where **no AI Assistant widget is shown** — `AiRobotTrigger` and `AiAssistantDrawer` appear strictly after signing in on authenticated workspace routes `/map`, `/lending`, `/staff`, or `/admin`) in a browser and demonstrate the end-to-end Hust Power workflow:
+Open `http://localhost:3000` or `http://127.0.0.1:3000` (redirects to `/login`, where **no AI Assistant widget is shown** — `AiRobotTrigger` and `AiAssistantDrawer` appear strictly after signing in on authenticated workspace routes `/map`, `/lending`, `/staff`, or `/admin`) in a browser and demonstrate the end-to-end Hust Power workflow:
 
 ### Part A — Minimalist Auth (`/login`), Forgot Password (`/forgot-password`), Google + Password Setup & Dual 2D/3D HUST Campus
 
 1. **Clean Login, Official 4-Color Google Brand Mark, Quick Register & Forgot Password (`/login`, `/forgot-password`)**: Show the clean centered production card (`HustPowerLogo`, student-only placeholders, official 4-color `GoogleBrandMark`), switch between `[Sign In | Quick Register]` tabs, test **Forgot password?** -> `/forgot-password` (request reset code for a registered student -> obtain `sandboxPreviewCode` in local `sandbox` mode -> set new password -> verify old session revocation and sign in with the new password), or click **Continue with Google** (`GoogleSandboxModal` locally -> select first-time user `minh.google.new@sis.hust.edu.vn` to verify the non-dismissible **First-Time Password Setup Popup** `PasswordSetupModal` before entering `/map`).
 2. **Minimalist Header & Dual `'3d'` / `'2d'` Spatial Stage**: Showcase the compact **Language Dropdown** (`VI`/`EN`/`JA`), compact **Theme Icon Switch** (`role="switch"`), and consolidated **Account/Utility Menu** (`HealthBadge` only appears on the bar when `down`). Explore `Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, 4 active buildings (`D9`, `TC`, `D4`, `TQB` across **17 rooms**), and 10 contextual landmarks (`C1`–`B1`), toggling live between **3D Campus** and **2D Blueprint**.
 3. **Contextual Landmark Guard**: Click `C7` or `C1` to display its architectural context card and use the **1-tap jump** button to navigate directly to `D9` (confirming `searchQuery` resets cleanly).
-4. **Trilingual, Theme & `FB No.7` 4-Channel Legend**: Toggle live between `vi` -> `en` -> `ja` via Language Dropdown, switch Light <-> Dark via Theme Icon Switch, and open the **4-Channel Color-Blind Legend** + **3-Step Onboarding** from the Account/Utility Menu.
+4. **Trilingual, Theme & 4-Channel Color-Blind Legend**: Toggle live between `vi` -> `en` -> `ja` via Language Dropdown, switch Light <-> Dark via Theme Icon Switch, and open the **4-Channel Color-Blind Legend** + **3-Step Onboarding** from the Account/Utility Menu.
 5. **Building Cutaway, Interactive Counters & Room 2D/3D Blueprint**: Drill down into `/map/D9/D9-401` or `/map/TQB/TQB-501` (or click a lending counter badge/mesh in Level-2 `BuildingBlueprint2D` / `BuildingCutaway3D` to jump directly to `/lending` with that counter selected), filter by `onlyAvailable` and `minFreePorts >= 2`, tap **Check-In**, open the collapsible report toggle inside `DeskInspectorDrawer`, and tap **"Rời chỗ" (Leave Desk)**.
 
 ### Part B — Student 100W Quick Hold & Nearest Counter Fallback (`/lending`)
@@ -274,23 +280,33 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    docker compose -f compose.yaml -f compose.prod.yaml ps
    ```
 
-### 6.3 PostgreSQL Backup & Restore (`scripts/backup-db.sh`, `scripts/restore-db.sh`)
+### 6.3 PostgreSQL Backup, Retention, Off-Server Replication & Restore (`scripts/backup-db.sh`, `scripts/restore-db.sh`)
 
-- **Create Compressed Backup + SHA-256 Checksum**:
+- **Create Compressed Backup + SHA-256 Checksum (`0600` Permissions & Retention Pruning)**:
 
   ```bash
   ./scripts/backup-db.sh
   ```
 
-  Runs `pg_dump -Fc --no-owner --no-privileges` against container `db` (`hust-power`), writing `./backups/hust_power_<UTC_TIMESTAMP>.dump` and `.dump.sha256`.
+  Runs `pg_dump -Fc --no-owner --no-privileges` against container `db` (`hust-power`) under `umask 077`, writing `0600`-protected `./backups/hust_power_<UTC_TIMESTAMP>.dump` + `.dump.sha256`, and prunes backups older than `BACKUP_RETENTION_DAYS` (default `14`) while always preserving at least `BACKUP_MIN_KEEP` (default `7`) newest dumps.
 
-- **Restore Verified Backup Safely**:
+- **Daily Systemd Schedule on VPS (`hust-power-backup.service`, `hust-power-backup.timer`)**:
+  `scripts/deploy/vps-setup.sh` installs `scripts/deploy/hust-power-backup.service` (with `UMask=0077` under `[Service]` so newly created dumps start as `0600`) and `hust-power-backup.timer` into `/etc/systemd/system/` to run `/opt/hust-power/scripts/backup-db.sh` daily at `02:15:00` (`Persistent=true`, `User=deploy`). Script-level retention pruning (`BACKUP_RETENTION_DAYS`, `BACKUP_MIN_KEEP`) takes effect once the updated `scripts/backup-db.sh` is deployed. Inspect via `systemctl list-timers hust-power-backup.timer` and `journalctl -u hust-power-backup.service -n 20`.
+
+- **Off-Server Backup Replication & Restore Verification Drill**:
+  Replicate `/opt/hust-power/backups/*.dump*` off-host after each daily backup to encrypted remote storage (e.g., an encrypted S3/R2 bucket via `aws s3 sync` / `rclone sync` with server-side encryption, or an automated `rsync` / `scp` pull from a separate backup host) so a single VPS disk failure never loses backups. Perform a monthly restore verification drill against an isolated test PostgreSQL container (`sha256sum -c` + `pg_restore` + `SELECT COUNT(*)` sanity query), never against live production without prior snapshot.
+
+- **Restore Verified Backup Safely (Dev or Production Compose)**:
 
   ```bash
+  # Local dev/demo stack:
   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --yes
+
+  # Production VPS stack (or auto-detected when tls-proxy is running):
+  ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes
   ```
 
-  Verifies the `.sha256` checksum, stops `backend`, executes `pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction`, and restarts `backend`.
+  Verifies the `.sha256` checksum, stops `backend` and `ai-service` cleanly (using `-f compose.yaml -f compose.prod.yaml` in `--prod` mode without `--profile dev`), executes `pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction`, and restarts the stopped services.
 
 ### 6.4 Local Docker CI Gate & Pre-Push Hook (`compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, `.githooks/pre-push`)
 
@@ -351,13 +367,13 @@ flowchart LR
 
 ### 6.6 VPS Bootstrap, TLS Auto-Renewal, Automated Deploy/Rollback & Flyway Forward-Only Policy
 
-1. **Idempotent VPS Bootstrap (`scripts/deploy/vps-setup.sh`)**: Provisions Ubuntu 24.04 (`x86_64`) with `unattended-upgrades`, UFW (`default deny incoming`, allow `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `4G` `/swapfile` (`vm.swappiness=10`), official Docker Engine + Compose v2 (`json-file` `10m x 5` log rotation), non-root `deploy` user in the `docker` group, read-only HTTPS checkout at `/opt/hust-power` restricted to `main` only (`remote.origin.fetch` configured for `main`), `/etc/hust-power/certs/`, `/var/www/certbot`, and `chmod 600 /opt/hust-power/.env`.
+1. **Idempotent VPS Bootstrap (`scripts/deploy/vps-setup.sh`)**: Provisions Ubuntu 24.04 (`x86_64`) with `unattended-upgrades`, UFW (`default deny incoming`, allow `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `4G` `/swapfile` (`vm.swappiness=10`), official Docker Engine + Compose v2 (`json-file` `10m x 5` log rotation), non-root `deploy` user in the `docker` group, read-only HTTPS checkout at `/opt/hust-power` restricted to `main` only (`remote.origin.fetch` configured for `main`), `/etc/hust-power/certs/`, `/var/www/certbot`, `chmod 600 /opt/hust-power/.env`, and daily systemd `hust-power-backup.timer`.
 2. **Let's Encrypt TLS & Renewal Hook**: Verifies DNS `A` records (`hustpower.id.vn`, `www.hustpower.id.vn`) match the host IPv4, issues certs via `certbot certonly` (`--webroot -w /var/www/certbot` or `--standalone`), copies dereferenced `fullchain.pem` (`0644`) and `privkey.pem` (`deploy:deploy` `0640`) into `/etc/hust-power/certs/`, and installs `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` + `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) under `certbot.timer`.
 3. **Atomic Deploy, `origin/main` Ancestry Guard, Smoke Checks, Prune & Automatic Rollback (`scripts/deploy/deploy.sh`)**: Uses `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` and `cd "${DEPLOY_DIR}"` (safe when streamed via `ssh ... bash -s`) under an exclusive `flock` (`/var/lock/hust-power-deploy.lock`). Validates `.env` secrets and TLS files, fetches `main` from `origin`, **refuses any commit SHA not reachable from `origin/main` via `git merge-base --is-ancestor <sha> origin/main`**, records `PREV_SHA`, tags per-service `:rollback` images, runs `./scripts/backup-db.sh` if `db` is running, checks out `TARGET_SHA`, builds and starts `compose.yaml` + `compose.prod.yaml --wait`, verifies all 5 services healthy + HTTPS smoke checks (`301` HTTP->HTTPS, OWASP headers, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; supports `--simulate-failure`), prunes dangling/superseded images while preserving `:rollback` on GREEN, or automatically rolls back to `PREV_SHA` + `:rollback` tags (`up -d --no-build --wait`), re-verifies health, and exits non-zero on RED.
-4. **Flyway Forward-Only Rollback Policy**: Flyway migrations (`V1`, `V2`, `V3`, `V5`) are strictly forward-only and never down-migrated. Standard app rollbacks keep the forward-compatible database intact; only if a future deployment applies a breaking schema change must an operator restore the pre-deploy snapshot before starting the previous code:
+4. **Flyway Forward-Only Rollback Policy**: Flyway migrations (`V1`, `V2`, `V3`, `V5`, `V6`, `V7`, `prod/V8`) are strictly forward-only and never down-migrated. Standard app rollbacks keep the forward-compatible database intact; only if a future deployment applies a breaking schema change must an operator restore the pre-deploy snapshot before starting the previous code:
 
    ```bash
-   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --yes
+   ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes
    ```
 
 ```mermaid
