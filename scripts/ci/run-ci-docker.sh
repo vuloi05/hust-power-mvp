@@ -23,7 +23,7 @@ case "${UNAME_S}" in
     export TESTCONTAINERS_HOST_OVERRIDE="${TESTCONTAINERS_HOST_OVERRIDE:-host.docker.internal}"
     ;;
   Linux*)
-    if grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+    if [[ -e /proc/sys/fs/binfmt_misc/WSLInterop || -n "${WSL_DISTRO_NAME:-}" ]] || grep -qi 'wsl' /proc/version 2>/dev/null; then
       export TESTCONTAINERS_HOST_OVERRIDE="${TESTCONTAINERS_HOST_OVERRIDE:-host.docker.internal}"
     else
       unset TESTCONTAINERS_HOST_OVERRIDE || true
