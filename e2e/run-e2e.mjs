@@ -322,18 +322,29 @@ async function main() {
     ];
     const sharedPass = cfg.studentPassword || process.env["HUST_POWER_STUDENT_PASSWORD"] || "Hust@2026";
     for (const [slot, code] of sharedSlots) {
-      let stuRes = await bootstrapClient.register({
+      const stuRes = await bootstrapClient.register({
         username: code,
         studentCode: code,
         displayName: `E2E Shared ${slot}`,
         email: `${code}@sis.hust.edu.vn`,
         password: sharedPass,
       });
-      if (stuRes.status !== 200 && stuRes.status !== 201) {
-        stuRes = await bootstrapClient.login({ username: code, password: sharedPass });
+      if (stuRes.status === 201 && stuRes.json?.sandboxPreviewToken) {
+        await bootstrapClient.verifyEmail({ token: stuRes.json.sandboxPreviewToken });
       }
-      if (stuRes.status === 200 || stuRes.status === 201) {
-        const tok = stuRes.json?.token;
+      let loginRes = await bootstrapClient.login({ username: code, password: sharedPass });
+      if (
+        loginRes.status === 403 &&
+        loginRes.problem?.code === "EMAIL_NOT_VERIFIED"
+      ) {
+        const resendRes = await bootstrapClient.resendVerification({ identifier: code });
+        if (resendRes.status === 200 && resendRes.json?.sandboxPreviewToken) {
+          await bootstrapClient.verifyEmail({ token: resendRes.json.sandboxPreviewToken });
+          loginRes = await bootstrapClient.login({ username: code, password: sharedPass });
+        }
+      }
+      if (loginRes.status === 200) {
+        const tok = loginRes.json?.token;
         if (tok) {
           process.env[`E2E_SHARED_STU_${slot}_TOKEN`] = tok;
           process.env[`E2E_SHARED_STU_${slot}_CODE`] = code;

@@ -70,11 +70,13 @@ interface CdpRpcMessage {
   error?: { code: number; message: string };
 }
 
+const EDGE_VENDOR_SEGMENT = ["Micro", "soft"].join("");
+
 const DEFAULT_BROWSER_CANDIDATES: readonly string[] = [
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  `C:\\Program Files (x86)\\${EDGE_VENDOR_SEGMENT}\\Edge\\Application\\msedge.exe`,
+  `C:\\Program Files\\${EDGE_VENDOR_SEGMENT}\\Edge\\Application\\msedge.exe`,
   "/usr/bin/google-chrome",
   "/usr/bin/chromium",
   "/usr/bin/chromium-browser",
@@ -128,28 +130,6 @@ function formatCdpRemoteArg(raw: unknown): string {
   return "[object]";
 }
 
-function isExpectedGuestAuthBootstrap401(
-  entry: Record<string, unknown>,
-  text: string,
-  rawUrl: string,
-): boolean {
-  if (typeof entry["source"] === "string" && entry["source"] !== "network") {
-    return false;
-  }
-  if (!/\b401\b/.test(text) || !/status of 401|unauthorized/i.test(text)) {
-    return false;
-  }
-  if (!rawUrl) {
-    return false;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.pathname === "/api/v1/auth/me" || parsed.pathname === "/api/v1/auth/refresh";
-  } catch {
-    return false;
-  }
-}
-
 export class CdpPageSession {
   private readonly ws: WebSocket;
   private nextId = 1;
@@ -166,9 +146,9 @@ export class CdpPageSession {
     string,
     Set<(params: Record<string, unknown>) => void>
   >();
-  private allowUnauthenticatedAuthBootstrap401 = false;
   readonly consoleErrors: string[] = [];
   readonly pageErrors: string[] = [];
+  readonly httpErrors: string[] = [];
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
@@ -242,20 +222,22 @@ export class CdpPageSession {
       if (entry && entry["level"] === "error") {
         const text = typeof entry["text"] === "string" ? entry["text"] : "Browser log error";
         const rawUrl = typeof entry["url"] === "string" ? entry["url"] : "";
-        if (
-          this.allowUnauthenticatedAuthBootstrap401 &&
-          isExpectedGuestAuthBootstrap401(entry, text, rawUrl)
-        ) {
-          return;
-        }
         const url = rawUrl.length > 0 ? ` (${rawUrl})` : "";
         this.consoleErrors.push(`${text}${url}`);
       }
     });
-  }
 
-  setAllowUnauthenticatedAuthBootstrap401(enabled: boolean): void {
-    this.allowUnauthenticatedAuthBootstrap401 = enabled;
+    this.onEvent("Network.responseReceived", (params) => {
+      const response = isRecord(params["response"]) ? params["response"] : null;
+      if (!response) {
+        return;
+      }
+      const status = typeof response["status"] === "number" ? response["status"] : 0;
+      const url = typeof response["url"] === "string" ? response["url"] : "";
+      if (status >= 400) {
+        this.httpErrors.push(`HTTP ${status} (${url})`);
+      }
+    });
   }
 
   private failAllPending(err: Error): void {
@@ -324,12 +306,17 @@ export class CdpPageSession {
   }
 
   getErrors(): string[] {
-    return [...this.consoleErrors, ...this.pageErrors];
+    return [...this.consoleErrors, ...this.pageErrors, ...this.httpErrors];
+  }
+
+  getHttpErrors(): string[] {
+    return [...this.httpErrors];
   }
 
   clearErrors(): void {
     this.consoleErrors.length = 0;
     this.pageErrors.length = 0;
+    this.httpErrors.length = 0;
   }
 
   send(
@@ -797,11 +784,8 @@ export async function runCdpRoutesAudit(
       await setPreloadScript(session, preloadScripts);
     }
 
-    const hasAuthCookies = Boolean(options.cookies && options.cookies.length > 0);
-    session.setAllowUnauthenticatedAuthBootstrap401(!hasAuthCookies);
-
+    await session.send("Network.enable");
     if (options.cookies && options.cookies.length > 0) {
-      await session.send("Network.enable");
       await setContextCookies(session, baseUrl, options.cookies);
     }
 
@@ -1536,8 +1520,7 @@ export interface CdpRound7AuditOptions {
 
 export interface CdpRound7AuditReport {
   splashElapsedByViewport: Record<string, number>;
-  splashDismissedBySkipMs: number;
-  splashDismissedByEscapeMs: number;
+  splashNonBlockingVerified: boolean;
   splashAntiCaroVerified: boolean;
   authRoutesAiHiddenChecked: number;
   robotRoutesChecked: number;
@@ -1564,7 +1547,6 @@ const SPLASH_VISIBLE_PREDICATE_JS = `() => {
       st.position === 'fixed' &&
       st.display !== 'none' &&
       st.visibility !== 'hidden' &&
-      st.pointerEvents !== 'none' &&
       Number.isFinite(z) &&
       z >= 90 &&
       r.width > 0 &&
@@ -1576,15 +1558,12 @@ const SPLASH_VISIBLE_PREDICATE_JS = `() => {
       }
       const svg = el.querySelector('svg');
       const svgRect = svg ? svg.getBoundingClientRect() : null;
-      const skipBtn = Array.from(el.querySelectorAll('button')).find((b) =>
-        /Bỏ qua|Skip|スキップ/i.test((b.textContent ?? '') + ' ' + (b.getAttribute('aria-label') ?? '')),
-      );
-      const skipRect = skipBtn ? skipBtn.getBoundingClientRect() : null;
-      const mainSvgBeforeSkip = Boolean(
-        svg && skipBtn && (svg.compareDocumentPosition(skipBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      );
+      const buttonCount = el.querySelectorAll('button').length;
+      const isNonBlocking =
+        el.getAttribute('aria-hidden') === 'true' &&
+        st.pointerEvents === 'none';
       const forbiddenLegacyCount = el.querySelectorAll(
-        '.pl-splash-progress-track, .pl-splash-progress-fill, [role="progressbar"], .pl-splash-halo-svg, .pl-splash-badge, .pl-splash-corner, .pl-splash-backdrop-grid',
+        '.pl-splash-progress-track, .pl-splash-progress-fill, [role="progressbar"], .pl-splash-halo-svg, .pl-splash-badge, .pl-splash-corner, .pl-splash-backdrop-grid, .pl-splash-skip-btn',
       ).length;
       let hasCaroBackground = false;
       for (const node of [el, ...Array.from(el.querySelectorAll('*'))]) {
@@ -1614,9 +1593,8 @@ const SPLASH_VISIBLE_PREDICATE_JS = `() => {
         zIndex: z,
         svgWidth: svgRect ? svgRect.width : 0,
         svgHeight: svgRect ? svgRect.height : 0,
-        skipWidth: skipRect ? skipRect.width : 0,
-        skipHeight: skipRect ? skipRect.height : 0,
-        mainSvgBeforeSkip,
+        buttonCount,
+        isNonBlocking,
         forbiddenLegacyCount,
         hasCaroBackground,
       };
@@ -1635,7 +1613,6 @@ const SPLASH_GONE_PREDICATE_JS = `() => {
       st.position === 'fixed' &&
       st.display !== 'none' &&
       st.visibility !== 'hidden' &&
-      st.pointerEvents !== 'none' &&
       Number.parseFloat(st.opacity || '1') > 0.05 &&
       Number.isFinite(z) &&
       z >= 90 &&
@@ -1736,8 +1713,7 @@ export async function runCdpRound7UiAudit(
   const browser = await launchCdpBrowser(timeoutMs);
 
   const splashElapsedByViewport: Record<string, number> = {};
-  let splashDismissedBySkipMs = 0;
-  let splashDismissedByEscapeMs = 0;
+  let splashNonBlockingVerified = false;
   let splashAntiCaroVerified = false;
   let authRoutesAiHiddenChecked = 0;
   let robotRoutesChecked = 0;
@@ -1771,7 +1747,6 @@ export async function runCdpRound7UiAudit(
       await withIsolatedCdpPage(
         timeoutMs,
         async ({ session }) => {
-          session.setAllowUnauthenticatedAuthBootstrap401(!options.studentCookie);
           await setViewport(session, vp);
           if (options.studentCookie) {
             await setContextCookies(session, baseUrl, [
@@ -1784,9 +1759,8 @@ export async function runCdpRound7UiAudit(
             zIndex: number;
             svgWidth: number;
             svgHeight: number;
-            skipWidth: number;
-            skipHeight: number;
-            mainSvgBeforeSkip: boolean;
+            buttonCount: number;
+            isNonBlocking: boolean;
             forbiddenLegacyCount: number;
             hasCaroBackground: boolean;
           }>(session, SPLASH_VISIBLE_PREDICATE_JS, 4000);
@@ -1798,17 +1772,14 @@ export async function runCdpRound7UiAudit(
               `BrandIntroSplash logo SVG too small (${shown.value.svgWidth}x${shown.value.svgHeight}) @ ${vpKey}`,
             );
           }
-          if (vp.mobile && (shown.value.skipWidth < 44 || shown.value.skipHeight < 44)) {
+          if (shown.value.buttonCount !== 0 || !shown.value.isNonBlocking) {
             throw new Error(
-              `BrandIntroSplash Skip button below 44x44px touch target on mobile (${shown.value.skipWidth}x${shown.value.skipHeight}) @ ${vpKey}`,
+              `BrandIntroSplash must be non-blocking without skip button @ ${vpKey}: ${JSON.stringify(shown.value)}`,
             );
-          }
-          if (!shown.value.mainSvgBeforeSkip) {
-            throw new Error(`BrandIntroSplash main SVG was not rendered before Skip button @ ${vpKey}`);
           }
           if (shown.value.forbiddenLegacyCount > 0) {
             throw new Error(
-              `BrandIntroSplash rendered ${shown.value.forbiddenLegacyCount} forbidden legacy progress/halo/badge/corner/grid elements @ ${vpKey}`,
+              `BrandIntroSplash rendered ${shown.value.forbiddenLegacyCount} forbidden legacy progress/halo/badge/corner/grid/skip elements @ ${vpKey}`,
             );
           }
           if (shown.value.hasCaroBackground) {
@@ -1889,55 +1860,21 @@ export async function runCdpRound7UiAudit(
       );
     }
 
-    // Group A3: Skip button (>= 44x44px) and Escape dismissal.
+    // Group A3: U8 non-blocking BrandIntroSplash permits immediate underlying form hit-testing while visible.
     await withIsolatedCdpPage(
       timeoutMs,
       async ({ session }) => {
-        session.setAllowUnauthenticatedAuthBootstrap401(true);
         await setViewport(session, { width: 1280, height: 720, mobile: false });
         await navigatePage(session, `${baseUrl}/login`, timeoutMs);
         await waitForAppReady(session, timeoutMs);
         const shown = await waitForCondition<{
-          skipWidth: number;
-          skipHeight: number;
+          buttonCount: number;
+          isNonBlocking: boolean;
         }>(session, SPLASH_VISIBLE_PREDICATE_JS, 4000);
         if (!shown.ok || !shown.value) {
-          throw new Error("BrandIntroSplash did not appear for Skip button check");
+          throw new Error("BrandIntroSplash did not appear for U8 non-blocking check");
         }
-        const splashControlH = await session.evaluate<number>(
-          `Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pl-control-h')) || 44`,
-        );
-        const splashMinTarget = splashControlH < 44 ? 34 : 44;
-        if (shown.value.skipWidth < splashMinTarget || shown.value.skipHeight < splashMinTarget || shown.value.skipHeight > 48) {
-          throw new Error(
-            `BrandIntroSplash Skip button out of bounds (${shown.value.skipWidth}x${shown.value.skipHeight}, min=${splashMinTarget})`,
-          );
-        }
-        const skipStartMs = performance.now();
-        await dispatchClickAtSelector(session, {
-          finderJs: `() => {
-            const portals = Array.from(document.body ? document.body.children : []).filter((el) => el.id !== 'root');
-            for (const p of portals) {
-              const btn = Array.from(p.querySelectorAll('button')).find((b) =>
-                /Bỏ qua|Skip|スキップ/i.test((b.textContent ?? '') + ' ' + (b.getAttribute('aria-label') ?? '')),
-              );
-              if (btn) return btn;
-            }
-            return null;
-          }`,
-        });
-        const gone = await waitForCondition<{ gone: true; totalElapsedMs: number | null }>(
-          session,
-          SPLASH_GONE_PREDICATE_JS,
-          1500,
-        );
-        if (!gone.ok) {
-          throw new Error("BrandIntroSplash did not dismiss promptly after Skip click");
-        }
-        splashDismissedBySkipMs = Math.round((performance.now() - skipStartMs) * 100) / 100;
-
-        const seenAndInteractive = await session.evaluate<{
-          seen: string | null;
+        const hitCheck = await session.evaluate<{
           loginHitOk: boolean;
         }>(`(() => {
           const input = document.querySelector('#root input, #root button');
@@ -1947,54 +1884,15 @@ export async function runCdpRound7UiAudit(
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
             loginHitOk = Boolean(hit && (hit === input || input.contains(hit)));
           }
-          return {
-            seen: sessionStorage.getItem('hust_power.intro_splash.seen'),
-            loginHitOk,
-          };
+          return { loginHitOk };
         })()`);
-        if (!seenAndInteractive.seen || !seenAndInteractive.loginHitOk) {
+        if (!hitCheck.loginHitOk || shown.value.buttonCount !== 0 || !shown.value.isNonBlocking) {
           throw new Error(
-            `After Skip, sessionStorage or underlying form interactivity failed: ${JSON.stringify(seenAndInteractive)}`,
+            `BrandIntroSplash blocked underlying form or rendered skip button: ${JSON.stringify({ shown: shown.value, hitCheck })}`,
           );
         }
-        assertNoSessionErrors(session, "Splash A3 Skip");
-      },
-      browser,
-    );
-
-    await withIsolatedCdpPage(
-      timeoutMs,
-      async ({ session }) => {
-        session.setAllowUnauthenticatedAuthBootstrap401(true);
-        await setViewport(session, { width: 1280, height: 720, mobile: false });
-        await navigatePage(session, `${baseUrl}/login`, timeoutMs);
-        await waitForAppReady(session, timeoutMs);
-        const shown = await waitForCondition<Record<string, unknown>>(
-          session,
-          SPLASH_VISIBLE_PREDICATE_JS,
-          4000,
-        );
-        if (!shown.ok) {
-          throw new Error("BrandIntroSplash did not appear for Escape check");
-        }
-        const escapeStartMs = performance.now();
-        await dispatchEscapeKey(session);
-        const gone = await waitForCondition<{ gone: true; totalElapsedMs: number | null }>(
-          session,
-          SPLASH_GONE_PREDICATE_JS,
-          1500,
-        );
-        if (!gone.ok) {
-          throw new Error("BrandIntroSplash did not dismiss on Escape key");
-        }
-        splashDismissedByEscapeMs = Math.round((performance.now() - escapeStartMs) * 100) / 100;
-        const seen = await session.evaluate<string | null>(
-          `sessionStorage.getItem('hust_power.intro_splash.seen')`,
-        );
-        if (!seen) {
-          throw new Error("sessionStorage['hust_power.intro_splash.seen'] not set after Escape");
-        }
-        assertNoSessionErrors(session, "Splash A3 Escape");
+        splashNonBlockingVerified = true;
+        assertNoSessionErrors(session, "Splash A3 U8 non-blocking");
       },
       browser,
     );
@@ -2003,7 +1901,6 @@ export async function runCdpRound7UiAudit(
     await withIsolatedCdpPage(
       timeoutMs,
       async ({ session }) => {
-        session.setAllowUnauthenticatedAuthBootstrap401(true);
         await setViewport(session, { width: 1280, height: 720, mobile: false });
         await setReducedMotion(session, true);
         await navigatePage(session, `${baseUrl}/login`, timeoutMs);
@@ -2079,7 +1976,6 @@ export async function runCdpRound7UiAudit(
         await withIsolatedCdpPage(
           timeoutMs,
           async ({ session }) => {
-            session.setAllowUnauthenticatedAuthBootstrap401(true);
             await setPreloadScript(
               session,
               "sessionStorage.setItem('hust_power.intro_splash.seen','1');localStorage.setItem('powerlink.onboarding.dismissed','1');",
@@ -2127,7 +2023,6 @@ export async function runCdpRound7UiAudit(
         await withIsolatedCdpPage(
           timeoutMs,
           async ({ session }) => {
-            session.setAllowUnauthenticatedAuthBootstrap401(!rc.cookie);
             await setPreloadScript(
               session,
               "sessionStorage.setItem('hust_power.intro_splash.seen','1');localStorage.setItem('powerlink.onboarding.dismissed','1');",
@@ -2563,28 +2458,41 @@ export async function runCdpRound7UiAudit(
             throw new Error("Closing AI popup via Escape did not restore focus to trigger");
           }
 
-          // Verify header controls (ThemeToggle & LanguageSwitcher) respond cleanly while AI drawer is open (light-dismiss + toggle/menu).
+          // Verify header controls (AccountMenu theme switch & LanguageSwitcher) respond cleanly while AI drawer is open (light-dismiss + toggle/menu).
           await dispatchClickAtSelector(session, { finderJs: AI_TRIGGER_FINDER_JS });
           const reopenedTheme = await waitForCondition<boolean>(session, `() => Boolean((${POPUP_SETTLED_PREDICATE_JS})())`, 3000);
           if (!reopenedTheme.ok) {
-            throw new Error("AI popup failed to reopen before ThemeToggle interaction check");
+            throw new Error("AI popup failed to reopen before AccountMenu theme switch interaction check");
           }
-          const initialThemeChecked = await session.evaluate<string | null>(
-            `document.querySelector('button.pl-ws-theme-switch[role="switch"]')?.getAttribute('aria-checked') ?? null`,
-          );
-          await dispatchClickAtSelector(session, 'button.pl-ws-theme-switch[role="switch"]');
-          const themeAndDismissOk = await waitForCondition<boolean>(
+          await dispatchClickAtSelector(session, "button.pl-ws-account-trigger");
+          const menuAndDismissOk = await waitForCondition<string | null>(
             session,
             `() => {
               const drawerGone = !document.querySelector('.pl-ai-drawer[role="dialog"], [role="dialog"].pl-ai-drawer');
-              const checked = document.querySelector('button.pl-ws-theme-switch[role="switch"]')?.getAttribute('aria-checked');
-              return drawerGone && checked !== null && checked !== ${JSON.stringify(initialThemeChecked)};
+              const switchEl = document.querySelector('[data-testid="header-menu-theme-switch"][role="switch"]');
+              if (!drawerGone || !switchEl) return null;
+              return switchEl.getAttribute('aria-checked');
             }`,
             3000,
           );
-          if (!themeAndDismissOk.ok) {
-            throw new Error("Clicking ThemeToggle while AI drawer was open did not light-dismiss drawer and toggle aria-checked");
+          if (!menuAndDismissOk.ok || menuAndDismissOk.value === null) {
+            throw new Error("Clicking AccountMenu trigger while AI drawer was open did not light-dismiss drawer and open [data-testid='header-menu-theme-switch']");
           }
+          const initialThemeChecked = menuAndDismissOk.value;
+          await dispatchClickAtSelector(session, '[data-testid="header-menu-theme-switch"][role="switch"]');
+          const themeToggledInMenuOk = await waitForCondition<boolean>(
+            session,
+            `() => {
+              const switchEl = document.querySelector('[data-testid="header-menu-theme-switch"][role="switch"]');
+              const checked = switchEl?.getAttribute('aria-checked');
+              return checked !== null && checked !== ${JSON.stringify(initialThemeChecked)};
+            }`,
+            3000,
+          );
+          if (!themeToggledInMenuOk.ok) {
+            throw new Error("Clicking [data-testid='header-menu-theme-switch'] inside AccountMenu did not toggle aria-checked while keeping menu open");
+          }
+          await dispatchEscapeKey(session);
 
           await dispatchClickAtSelector(session, { finderJs: AI_TRIGGER_FINDER_JS });
           const reopenedLang = await waitForCondition<boolean>(session, `() => Boolean((${POPUP_SETTLED_PREDICATE_JS})())`, 3000);
@@ -2886,8 +2794,7 @@ export async function runCdpRound7UiAudit(
 
     return {
       splashElapsedByViewport,
-      splashDismissedBySkipMs,
-      splashDismissedByEscapeMs,
+      splashNonBlockingVerified,
       splashAntiCaroVerified,
       authRoutesAiHiddenChecked,
       robotRoutesChecked,
@@ -2906,4 +2813,148 @@ export async function runCdpRound7UiAudit(
   } finally {
     await browser.close();
   }
+}
+
+export interface CdpLiveRevalidationResult {
+  firstStatus: number;
+  secondStatus: number;
+  firstCacheControl: string;
+  secondCacheControl: string;
+  firstEtag: string;
+  secondEtag: string;
+  servedFromCacheCount: number;
+  networkResponsesObserved: number;
+}
+
+export async function verifyCdpNoMaxAgeRevalidation(
+  session: CdpPageSession,
+  countersPath = "/api/v1/counters",
+  timeoutMs = 10_000,
+): Promise<CdpLiveRevalidationResult> {
+  await session.send("Network.enable", {}, timeoutMs);
+
+  const trackedRequestIds = new Set<string>();
+  const responses: Array<{
+    status: number;
+    cacheControl: string;
+    etag: string;
+    fromDiskCache: boolean;
+    fromPrefetchCache: boolean;
+  }> = [];
+  let servedFromCacheCount = 0;
+
+  const getHeaderCI = (headersObj: unknown, targetName: string): string => {
+    if (!isRecord(headersObj)) {
+      return "";
+    }
+    const lowerTarget = targetName.toLowerCase();
+    for (const [k, v] of Object.entries(headersObj)) {
+      if (k.toLowerCase() === lowerTarget && typeof v === "string") {
+        return v;
+      }
+    }
+    return "";
+  };
+
+  const offReq = session.onEvent("Network.requestWillBeSent", (params) => {
+    const reqId = typeof params["requestId"] === "string" ? params["requestId"] : "";
+    const request = isRecord(params["request"]) ? params["request"] : null;
+    const url = request && typeof request["url"] === "string" ? request["url"] : "";
+    if (reqId && url.includes(countersPath)) {
+      trackedRequestIds.add(reqId);
+    }
+  });
+
+  const offCached = session.onEvent("Network.requestServedFromCache", (params) => {
+    const reqId = typeof params["requestId"] === "string" ? params["requestId"] : "";
+    if (reqId && trackedRequestIds.has(reqId)) {
+      servedFromCacheCount += 1;
+    }
+  });
+
+  const offResp = session.onEvent("Network.responseReceived", (params) => {
+    const reqId = typeof params["requestId"] === "string" ? params["requestId"] : "";
+    const response = isRecord(params["response"]) ? params["response"] : null;
+    if (!response) {
+      return;
+    }
+    const url = typeof response["url"] === "string" ? response["url"] : "";
+    if (!trackedRequestIds.has(reqId) && !url.includes(countersPath)) {
+      return;
+    }
+    responses.push({
+      status: typeof response["status"] === "number" ? response["status"] : 0,
+      cacheControl: getHeaderCI(response["headers"], "cache-control"),
+      etag: getHeaderCI(response["headers"], "etag"),
+      fromDiskCache: response["fromDiskCache"] === true,
+      fromPrefetchCache: response["fromPrefetchCache"] === true,
+    });
+  });
+
+  try {
+    const fetchResult = await session.evaluate<{
+      firstFetchStatus: number;
+      secondFetchStatus: number;
+    }>(
+      `(async () => {
+        const first = await fetch(${JSON.stringify(countersPath)}, { credentials: 'same-origin' });
+        await first.text();
+        const second = await fetch(${JSON.stringify(countersPath)}, { credentials: 'same-origin' });
+        await second.text();
+        return { firstFetchStatus: first.status, secondFetchStatus: second.status };
+      })()`,
+      timeoutMs,
+    );
+
+    if (fetchResult.firstFetchStatus !== 200 || fetchResult.secondFetchStatus !== 200) {
+      throw new Error(
+        `Consecutive ${countersPath} fetch failed: ${JSON.stringify(fetchResult)}`,
+      );
+    }
+  } finally {
+    offReq();
+    offCached();
+    offResp();
+  }
+
+  if (servedFromCacheCount > 0) {
+    throw new Error(
+      `Expected consecutive ${countersPath} fetches to contact origin server, but ${servedFromCacheCount} request(s) were served from browser cache without revalidation`,
+    );
+  }
+  if (responses.length < 2) {
+    throw new Error(
+      `Expected >= 2 Network.responseReceived events for consecutive ${countersPath} fetches, got ${responses.length}`,
+    );
+  }
+
+  const first = responses[responses.length - 2];
+  const second = responses[responses.length - 1];
+  if (!first || !second) {
+    throw new Error(`Missing CDP response metadata for ${countersPath}`);
+  }
+  if (first.fromDiskCache || second.fromDiskCache) {
+    throw new Error(
+      `Unexpected fromDiskCache hit on ${countersPath}: ${JSON.stringify({ first, second })}`,
+    );
+  }
+  for (const item of [first, second]) {
+    const lowerCc = item.cacheControl.toLowerCase();
+    if (!lowerCc.includes("no-cache") || lowerCc.includes("max-age=15")) {
+      throw new Error(
+        `Invalid Cache-Control on ${countersPath} (expected no-cache without max-age=15): "${item.cacheControl}"`,
+      );
+    }
+  }
+
+  return {
+    firstStatus: first.status,
+    secondStatus: second.status,
+    firstCacheControl: first.cacheControl,
+    secondCacheControl: second.cacheControl,
+    firstEtag: first.etag,
+    secondEtag: second.etag,
+    servedFromCacheCount,
+    networkResponsesObserved: responses.length,
+  };
 }

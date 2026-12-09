@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { TestTracker } from "../../cleanup.js";
 import { HttpClient } from "../../client.js";
-import { loadConfig } from "../../config.js";
+import { type E2EConfig, loadConfig } from "../../config.js";
 import {
   createAuthenticatedStudent,
   findCounterByCode,
@@ -10,10 +10,12 @@ import {
 } from "./_helpers.js";
 
 await describe("Tier 1 Feature #16 — Autonomous Student Bot Workflows", async () => {
+  let config: E2EConfig;
   let client: HttpClient;
 
   before(() => {
-    client = new HttpClient(loadConfig());
+    config = loadConfig();
+    client = new HttpClient(config);
   });
 
   await it("discovers quiet/outlet rooms and emits valid /map/:building/:room deep links", async () => {
@@ -225,14 +227,22 @@ await describe("Tier 1 Feature #16 — Autonomous Student Bot Workflows", async 
         "Expected non-empty pendingAction for extend loan",
       );
 
-      const confirmExtend = await client.aiConfirmAction(pending.actionId, { bearerToken: token });
-      assert.equal(confirmExtend.status, 200);
-      assert.equal(confirmExtend.json?.executed, true);
-      assert.ok(confirmExtend.json?.stateChanged.includes("lending"));
+      if (!config.mockMode) {
+        const earlyConfirm = await client.aiConfirmAction(pending.actionId, { bearerToken: token });
+        assert.equal(earlyConfirm.status, 409);
+      } else {
+        const confirmExtend = await client.aiConfirmAction(pending.actionId, {
+          bearerToken: token,
+          headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+        });
+        assert.equal(confirmExtend.status, 200);
+        assert.equal(confirmExtend.json?.executed, true);
+        assert.ok(confirmExtend.json?.stateChanged.includes("lending"));
 
-      const statusAfter = await client.getStudentLendingStatus({ bearerToken: token });
-      assert.equal(statusAfter.status, 200);
-      assert.equal(statusAfter.json?.activeLoan?.extensionCount, 1);
+        const statusAfter = await client.getStudentLendingStatus({ bearerToken: token });
+        assert.equal(statusAfter.status, 200);
+        assert.equal(statusAfter.json?.activeLoan?.extensionCount, 1);
+      }
     } finally {
       const cleanup = await tracker.cleanupAll(client, staffToken);
       assert.equal(cleanup.errors.length, 0);

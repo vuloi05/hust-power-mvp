@@ -338,7 +338,7 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
           });
         }
 
-        const zeroStockExtend = await client.extendLoan(
+        const earlyExtend = await client.extendLoan(
           checkout.json.loanId,
           {
             studentCode: borrower.studentCode,
@@ -346,46 +346,97 @@ await describe("Tier 2 Feature #05 — 100W Power Bank Lending Boundaries & Stat
           },
           { bearerToken: borrower.token },
         );
-        const pZero = assertProblemDetailSchema(
-          zeroStockExtend,
+        assertProblemDetailSchema(
+          earlyExtend,
           409,
-          "OUT_OF_STOCK",
-          "extend at 0 counter stock",
+          "EXTENSION_WINDOW_NOT_OPEN",
+          "extend outside 5-minute window",
         );
-        assert.ok(Array.isArray(pZero.suggestedAlternatives) && pZero.suggestedAlternatives.length >= 1);
+
+        if (config.mockMode) {
+          const boundary5m01s = await client.extendLoan(
+            checkout.json.loanId,
+            {
+              studentCode: borrower.studentCode,
+              extendMinutes: 30,
+            },
+            {
+              bearerToken: borrower.token,
+              headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000 - 1000) },
+            },
+          );
+          assertProblemDetailSchema(
+            boundary5m01s,
+            409,
+            "EXTENSION_WINDOW_NOT_OPEN",
+            "extend at 5:01 remaining",
+          );
+
+          const zeroStockExtend = await client.extendLoan(
+            checkout.json.loanId,
+            {
+              studentCode: borrower.studentCode,
+              extendMinutes: 30,
+            },
+            {
+              bearerToken: borrower.token,
+              headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+            },
+          );
+          const pZero = assertProblemDetailSchema(
+            zeroStockExtend,
+            409,
+            "OUT_OF_STOCK",
+            "extend at 0 counter stock",
+          );
+          assert.ok(
+            Array.isArray(pZero.suggestedAlternatives) && pZero.suggestedAlternatives.length >= 1,
+          );
+        }
       } finally {
         // Release drained holds before verifying maxExtensions cap.
         const partialCleanup = await drainTracker.cleanupAll(client);
         assert.equal(partialCleanup.errors.length, 0);
       }
 
-      const ext1 = await client.extendLoan(
-        checkout.json.loanId,
-        {
-          studentCode: borrower.studentCode,
-          extendMinutes: 30,
-        },
-        { bearerToken: borrower.token },
-      );
-      assert.equal(ext1.status, 200);
-      const ext2 = await client.extendLoan(
-        checkout.json.loanId,
-        {
-          studentCode: borrower.studentCode,
-          extendMinutes: 30,
-        },
-        { bearerToken: borrower.token },
-      );
-      assert.equal(ext2.status, 200);
-      const ext3 = await client.extendLoan(
-        checkout.json.loanId,
-        {
-          studentCode: borrower.studentCode,
-          extendMinutes: 30,
-        },
-        { bearerToken: borrower.token },
-      );
-      assertProblemDetailSchema(ext3, 409, "INVALID_STATE_TRANSITION", "3rd loan extension");
+      if (config.mockMode) {
+        const ext1 = await client.extendLoan(
+          checkout.json.loanId,
+          {
+            studentCode: borrower.studentCode,
+            extendMinutes: 30,
+          },
+          {
+            bearerToken: borrower.token,
+            headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+          },
+        );
+        assert.equal(ext1.status, 200);
+        const ext2 = await client.extendLoan(
+          checkout.json.loanId,
+          {
+            studentCode: borrower.studentCode,
+            extendMinutes: 30,
+          },
+          {
+            bearerToken: borrower.token,
+            headers: { "X-Mock-Now-Offset-Ms": String(145 * 60_000) },
+          },
+        );
+        assert.equal(ext2.status, 200);
+        const ext3 = await client.extendLoan(
+          checkout.json.loanId,
+          {
+            studentCode: borrower.studentCode,
+            extendMinutes: 30,
+          },
+          {
+            bearerToken: borrower.token,
+            headers: { "X-Mock-Now-Offset-Ms": String(175 * 60_000) },
+          },
+        );
+        assertProblemDetailSchema(ext3, 409, "INVALID_STATE_TRANSITION", "3rd loan extension");
+      }
     } finally {
       const cleanup = await tracker.cleanupAll(client, d4StaffToken);
       assert.equal(cleanup.errors.length, 0);

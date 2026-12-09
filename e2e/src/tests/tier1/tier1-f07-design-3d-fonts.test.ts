@@ -168,10 +168,14 @@ await describe("Tier 1 Feature #07 — Hust Power Design System, 2D/3D Campus & 
     ]);
     assert.equal(providersRes.status, 200);
     assert.ok(providersRes.json);
-    assert.equal(typeof providersRes.json.googleEnabled, "boolean");
-    assert.ok(["oauth2", "sandbox", "disabled"].includes(providersRes.json.googleMode));
+    assert.deepEqual(
+      Object.keys(providersRes.json).sort(),
+      ["allowedEmailDomains", "avatarUploadEnabled", "demoQuickLoginEnabled", "registrationEnabled"],
+    );
     assert.equal(typeof providersRes.json.registrationEnabled, "boolean");
     assert.equal(typeof providersRes.json.demoQuickLoginEnabled, "boolean");
+    assert.equal(typeof providersRes.json.avatarUploadEnabled, "boolean");
+    assert.ok(Array.isArray(providersRes.json.allowedEmailDomains));
 
     const meRes = await client.getMe({
       target: "base",
@@ -182,5 +186,9 @@ await describe("Tier 1 Feature #07 — Hust Power Design System, 2D/3D Campus & 
     assert.equal(meRes.json?.user.mustSetPassword, false);
     assert.equal(typeof meRes.json?.user.authProvider, "string");
     assert.ok((meRes.json?.user.authProvider ?? "").length > 0);
+    assert.ok(
+      meRes.json?.user.avatarUrl === null || typeof meRes.json?.user.avatarUrl === "string",
+      "Expected AuthUserView.avatarUrl to be string | null",
+    );
   });
 });

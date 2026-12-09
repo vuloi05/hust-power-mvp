@@ -55,6 +55,9 @@ import type {
 } from "./types.js";
 
 const STUDENT_CODE_REGEX = /^(20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$/;
+const HUST_STUDENT_CODE_REGEX = /^20[1-3][0-9]{5}$/;
+const EMAIL_VERIFICATION_TTL_HOURS = 24;
+const EMAIL_VERIFICATION_RATE_LIMIT_CAPACITY = 15;
 const HOLD_URI_REGEX = /^powerlink:\/\/hold\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/?$/i;
 const LOOKUP_HOLD_URI_REGEX = /^powerlink:\/\/hold\/(PL-\d{3,})\/([A-Za-z0-9_-]{4,32})\/?$/i;
 const LEGACY_HOLD_URI_REGEX = /^POWERLINK:HOLD:(\d+):([A-Za-z0-9_-]+)$/i;
@@ -63,19 +66,43 @@ const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{3,64}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RATE_LIMIT_CAPACITY = 60;
 const IP_WRITE_RATE_LIMIT_CAPACITY = 1200;
-const AUTH_RATE_LIMIT_CAPACITY = 180;
+const AUTH_RATE_LIMIT_CAPACITY = 360;
 const PASSWORD_RESET_RATE_LIMIT_CAPACITY = 15;
 const PASSWORD_RESET_TTL_MS = 15 * 60 * 1000;
 const PASSWORD_RESET_MAX_ATTEMPTS = 5;
 const PASSWORD_RESET_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PASSWORD_RESET_CODE_LENGTH = 8;
 const STAFF_LOGIN_CAPACITY = 60;
+const CHANGE_PASSWORD_RATE_LIMIT_CAPACITY = 10;
+const PROFILE_WRITE_RATE_LIMIT_CAPACITY = 30;
 const STAFF_LOOKUP_RATE_LIMIT_CAPACITY = 20;
 const STAFF_RATE_LIMIT_CAPACITY = 300;
 const READ_RATE_LIMIT_CAPACITY = 1200;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const HOLD_TTL_MS = 5 * 60 * 1000;
 const LOAN_TTL_MS = 120 * 60 * 1000;
+const DEFAULT_MAX_LOAN_DURATION_MINUTES = 120;
+const DEFAULT_EXTENSION_WINDOW_MINUTES = 5;
+const DEFAULT_LOAN_REMINDER_MINUTES = 5;
+const MAX_AVATAR_BYTES = 2_097_152;
+const MAX_MULTIPART_BODY_BYTES = 4_194_304;
+const WEAK_PASSWORD_BLOCKLIST = new Set<string>([
+  "password",
+  "password1",
+  "password123",
+  "12345678",
+  "123456789",
+  "1234567890",
+  "qwerty123",
+  "qwertyui",
+  "letmein1",
+  "admin123",
+  "welcome1",
+  "hust1234",
+  "hustpower",
+  "iloveyou",
+  "abc12345",
+]);
 const ACCESS_TOKEN_TTL_SECONDS = 900;
 const REFRESH_TOKEN_TTL_SECONDS = 604_800;
 const JWT_ISSUER = "hust-power";
@@ -98,7 +125,7 @@ const OWASP_HEADERS: Record<string, string> = {
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://res.cloudinary.com; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'",
 };
 
 const CUE_KEYS_BY_CODE: Record<string, readonly string[]> = {
@@ -133,11 +160,13 @@ interface InternalHoldRecord extends HoldResponse {
   counterId: number;
   studentCode: string;
   laptopBatteryPercent?: number | null;
+  requestedLoanMinutes: number;
 }
 
 interface InternalLoanRecord extends LoanResponse {
   counterId: number;
   holdId: number | null;
+  requestedLoanMinutes: number;
 }
 
 interface InternalDeskSession extends DeskSessionResponse {
@@ -148,19 +177,30 @@ interface InternalDeskSession extends DeskSessionResponse {
 interface InternalAppUser {
   id: number;
   username: string;
-  password: string;
+  password: string | null;
   role: DbRole;
   displayName: string;
   studentCode: string | null;
   email: string | null;
+  avatarUrl: string | null;
+  avatarPublicId: string | null;
   counterId: number | null;
   counterCode: string | null;
   authProvider: AuthProvider;
   mustSetPassword: boolean;
-  googleSub: string | null;
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
   tokenVersion: number;
   enabled: boolean;
   createdAt: string;
+}
+
+interface EmailVerificationRecord {
+  id: number;
+  userId: number;
+  tokenHash: string;
+  expiresAtMs: number;
+  usedAtMs: number | null;
 }
 
 interface InternalReportRecord {
@@ -1206,7 +1246,7 @@ function createSeedUsers(creds: {
   studentPassword: string;
 }): InternalAppUser[] {
   const now = "2026-12-01T00:00:00Z";
-  const users: InternalAppUser[] = [
+  const users: Array<Omit<InternalAppUser, "avatarUrl" | "avatarPublicId" | "emailVerified" | "emailVerifiedAt">> = [
     {
       id: 1,
       username: creds.studentUsername,
@@ -1219,7 +1259,6 @@ function createSeedUsers(creds: {
       counterCode: null,
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1236,7 +1275,6 @@ function createSeedUsers(creds: {
       counterCode: null,
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1253,7 +1291,6 @@ function createSeedUsers(creds: {
       counterCode: "D9-T1",
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1270,7 +1307,6 @@ function createSeedUsers(creds: {
       counterCode: null,
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1287,7 +1323,6 @@ function createSeedUsers(creds: {
       counterCode: "D9-T1",
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1304,7 +1339,6 @@ function createSeedUsers(creds: {
       counterCode: "TC-T1",
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1321,7 +1355,6 @@ function createSeedUsers(creds: {
       counterCode: "D4-T1",
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1338,7 +1371,6 @@ function createSeedUsers(creds: {
       counterCode: "TQB-T3",
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1355,7 +1387,6 @@ function createSeedUsers(creds: {
       counterCode: "TQB-T4",
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1372,7 +1403,6 @@ function createSeedUsers(creds: {
       counterCode: null,
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1389,7 +1419,6 @@ function createSeedUsers(creds: {
       counterCode: null,
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1406,7 +1435,6 @@ function createSeedUsers(creds: {
       counterCode: null,
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1423,7 +1451,6 @@ function createSeedUsers(creds: {
       counterCode: null,
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
@@ -1443,14 +1470,19 @@ function createSeedUsers(creds: {
       counterCode: "D9-T1",
       authProvider: "LOCAL",
       mustSetPassword: false,
-      googleSub: null,
       tokenVersion: 1,
       enabled: true,
       createdAt: now,
     });
   }
 
-  return users;
+  return users.map((u) => ({
+    ...u,
+    avatarUrl: null,
+    avatarPublicId: null,
+    emailVerified: true,
+    emailVerifiedAt: now,
+  }));
 }
 
 function resolveLoginUser(
@@ -1489,6 +1521,7 @@ function createSeedLoans(primaryStudentCode: string): InternalLoanRecord[] {
       batterySerial: "HP-100W-D9-T1-001",
       batteryChargePercent: 100,
       hasExtensionCord: true,
+      requestedLoanMinutes: 120,
       status: "RETURNED",
       checkedOutAt: new Date(twoDaysAgoMs).toISOString(),
       dueAt: new Date(twoDaysAgoMs + LOAN_TTL_MS).toISOString(),
@@ -1506,6 +1539,7 @@ function createSeedLoans(primaryStudentCode: string): InternalLoanRecord[] {
       batterySerial: "HP-100W-TC-T1-002",
       batteryChargePercent: 100,
       hasExtensionCord: false,
+      requestedLoanMinutes: 120,
       status: "RETURNED",
       checkedOutAt: new Date(oneDayAgoMs).toISOString(),
       dueAt: new Date(oneDayAgoMs + LOAN_TTL_MS).toISOString(),
@@ -1856,7 +1890,7 @@ class PayloadTooLargeError extends Error {
   }
 }
 
-function readBodyText(req: IncomingMessage): Promise<string> {
+function readBodyBuffer(req: IncomingMessage, maxBytes = MAX_REQUEST_BODY_BYTES): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -1866,7 +1900,7 @@ function readBodyText(req: IncomingMessage): Promise<string> {
         return;
       }
       totalBytes += chunk.length;
-      if (totalBytes > MAX_REQUEST_BODY_BYTES) {
+      if (totalBytes > maxBytes) {
         settled = true;
         reject(new PayloadTooLargeError());
         return;
@@ -1876,7 +1910,7 @@ function readBodyText(req: IncomingMessage): Promise<string> {
     req.on("end", () => {
       if (!settled) {
         settled = true;
-        resolve(Buffer.concat(chunks).toString("utf8"));
+        resolve(Buffer.concat(chunks));
       }
     });
     req.on("error", (err) => {
@@ -1886,6 +1920,170 @@ function readBodyText(req: IncomingMessage): Promise<string> {
       }
     });
   });
+}
+
+async function readBodyText(req: IncomingMessage): Promise<string> {
+  const buf = await readBodyBuffer(req, MAX_REQUEST_BODY_BYTES);
+  return buf.toString("utf8");
+}
+
+function extractMultipartFile(
+  rawBody: Buffer,
+  contentTypeHeader: string | undefined,
+): Buffer | null {
+  if (!contentTypeHeader) {
+    return null;
+  }
+  const match = /multipart\/form-data[^;]*;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentTypeHeader);
+  const boundary = match?.[1] ?? match?.[2];
+  if (!boundary) {
+    return null;
+  }
+  const boundaryBuf = Buffer.from(`--${boundary}`, "latin1");
+  let pos = rawBody.indexOf(boundaryBuf);
+  while (pos !== -1) {
+    const partStart = pos + boundaryBuf.length;
+    if (rawBody.subarray(partStart, partStart + 2).toString("latin1") === "--") {
+      break;
+    }
+    const headerStart = rawBody[partStart] === 13 && rawBody[partStart + 1] === 10 ? partStart + 2 : partStart;
+    const headerEnd = rawBody.indexOf(Buffer.from("\r\n\r\n", "latin1"), headerStart);
+    if (headerEnd === -1) {
+      break;
+    }
+    const headersText = rawBody.subarray(headerStart, headerEnd).toString("utf8");
+    const nextBoundary = rawBody.indexOf(boundaryBuf, headerEnd + 4);
+    if (nextBoundary === -1) {
+      break;
+    }
+    const bodyStart = headerEnd + 4;
+    let bodyEnd = nextBoundary;
+    if (bodyEnd >= 2 && rawBody[bodyEnd - 2] === 13 && rawBody[bodyEnd - 1] === 10) {
+      bodyEnd -= 2;
+    }
+    if (/name="file"/i.test(headersText)) {
+      return rawBody.subarray(bodyStart, bodyEnd);
+    }
+    pos = nextBoundary;
+  }
+  return null;
+}
+
+function validateStaticAvatarBytes(bytes: Buffer): "image/jpeg" | "image/png" | "image/webp" | null {
+  if (bytes.length < 12) {
+    return null;
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  const isPng =
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a;
+  if (isPng) {
+    if (bytes.length < 24 || bytes.subarray(12, 16).toString("ascii") !== "IHDR") {
+      return null;
+    }
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    if (width < 1 || width > 4096 || height < 1 || height > 4096) {
+      return null;
+    }
+    return "image/png";
+  }
+  if (
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    // Reject animated WebP chunks (ANIM / ANMF).
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const chunkId = bytes.subarray(offset, offset + 4).toString("ascii");
+      const chunkSize = bytes.readUInt32LE(offset + 4);
+      if (chunkId === "ANIM" || chunkId === "ANMF") {
+        return null;
+      }
+      offset += 8 + chunkSize + (chunkSize % 2);
+    }
+    return "image/webp";
+  }
+  return null;
+}
+
+function containsIsoControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isWeakPassword(password: string, username: string, studentCode: string | null): boolean {
+  const lower = password.trim().toLowerCase();
+  if (WEAK_PASSWORD_BLOCKLIST.has(lower)) {
+    return true;
+  }
+  const fullLower = password.toLowerCase();
+  if (username.length >= 3 && fullLower.includes(username.toLowerCase())) {
+    return true;
+  }
+  if (studentCode && studentCode.length >= 3 && fullLower.includes(studentCode.toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+
+const PUBLIC_CACHE_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-cache, private",
+};
+
+function validateRequestedLoanMinutes(
+  raw: unknown,
+  maxAllowedMinutes: number,
+  violations: ValidationViolation[],
+): number | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (
+    typeof raw !== "number" ||
+    !Number.isInteger(raw) ||
+    raw < 30 ||
+    raw > maxAllowedMinutes ||
+    raw % 30 !== 0
+  ) {
+    violations.push({
+      field: "requestedLoanMinutes",
+      message: `must be a multiple of 30 between 30 and ${maxAllowedMinutes}`,
+    });
+    return undefined;
+  }
+  return raw;
+}
+
+function resolveMockLoanNowMs(req: IncomingMessage): number {
+  const isoRaw = String(req.headers["x-mock-now-iso"] ?? "").trim();
+  if (isoRaw.length > 0) {
+    const parsed = Date.parse(isoRaw);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  const offsetRaw = String(req.headers["x-mock-now-offset-ms"] ?? "").trim();
+  if (offsetRaw.length > 0) {
+    const offset = Number.parseInt(offsetRaw, 10);
+    if (Number.isFinite(offset)) {
+      return Date.now() + offset;
+    }
+  }
+  return Date.now();
 }
 
 function extractCookieValue(req: IncomingMessage, cookieName: string): string | null {
@@ -2180,9 +2378,46 @@ export async function createMockServer(options?: {
   studentPassword?: string;
   jwtSecret?: string;
   serveFrontendDist?: boolean;
-  googleMode?: "sandbox" | "oauth2" | "disabled";
+  mailMode?: "sandbox" | "smtp" | "disabled";
+  allowedEmailDomains?: string[];
+  avatarUploadEnabled?: boolean;
 }): Promise<MockServerInstance> {
-  const googleMode = options?.googleMode ?? "sandbox";
+  const mailMode = options?.mailMode ?? "sandbox";
+  const allowedEmailDomains = (options?.allowedEmailDomains ?? ["sis.hust.edu.vn"]).map((d) =>
+    d.trim().toLowerCase(),
+  );
+  const isAllowedHustEmail = (email: string): boolean => {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || normalized.includes("#ext#") || !normalized.includes("@")) {
+      return false;
+    }
+    const atIdx = normalized.lastIndexOf("@");
+    const domain = normalized.slice(atIdx + 1);
+    return allowedEmailDomains.some(
+      (allowed) => domain === allowed || domain.endsWith(`.${allowed}`),
+    );
+  };
+  const isEmailLocalPartMatchingStudentCode = (email: string, studentCode: string): boolean => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedCode = studentCode.trim().toUpperCase();
+    const atIdx = normalizedEmail.indexOf("@");
+    if (atIdx <= 0 || !HUST_STUDENT_CODE_REGEX.test(normalizedCode)) {
+      return false;
+    }
+    const localPart = normalizedEmail.slice(0, atIdx);
+    const plusIdx = localPart.indexOf("+");
+    const baseLocalPart = plusIdx >= 0 ? localPart.slice(0, plusIdx) : localPart;
+    const shortCode = normalizedCode.slice(2);
+    return baseLocalPart.length > 0 && baseLocalPart.includes(shortCode);
+  };
+  const maskEmail = (email: string): string => {
+    const atIdx = email.indexOf("@");
+    if (atIdx <= 1) {
+      return atIdx > 0 ? `${email[0]}***${email.slice(atIdx)}` : "***";
+    }
+    return `${email.slice(0, 2)}***${email.slice(atIdx)}`;
+  };
+  const avatarUploadEnabled = options?.avatarUploadEnabled ?? true;
   const defaultTestPassword = resolveDefaultTestPassword();
   const expectedStaffUsername =
     options?.staffUsername ??
@@ -2232,6 +2467,7 @@ export async function createMockServer(options?: {
   let revokedJtis = new Set<string>();
   let refreshTokens = new Map<string, RefreshTokenRecord>();
   let passwordResetTokens: PasswordResetRecord[] = [];
+  let emailVerificationTokens: EmailVerificationRecord[] = [];
   let rateBuckets = new Map<string, RateBucket>();
   let aiConfig: AiAdminConfig = createInitialAiConfig();
   let aiKeys: AiRouterKeyStatus[] = createInitialAiKeys();
@@ -2246,12 +2482,135 @@ export async function createMockServer(options?: {
   let nextUserId = 20;
   let nextReportId = 10;
   let nextPasswordResetId = 1;
+  let nextEmailVerificationId = 1;
   let nextAiUsageId = 2;
   let nextUnitId = 1000;
+  let nextSseSubscriberId = 1;
+  let nextSseEventId = 1;
   let mockTimeIct: string | null = null;
+
+  interface StudentSseSubscriber {
+    id: number;
+    studentCode: string;
+    userId?: number;
+    username: string;
+    res: ServerResponse;
+    heartbeatTimer: ReturnType<typeof setInterval>;
+  }
+  const MAX_SSE_EMITTERS_PER_STUDENT = 3;
+  const SSE_HEARTBEAT_INTERVAL_MS = 20_000;
+  const studentSseSubscribers = new Map<string, StudentSseSubscriber[]>();
+
+  const closeSseSubscriber = (sub: StudentSseSubscriber): void => {
+    clearInterval(sub.heartbeatTimer);
+    const list = studentSseSubscribers.get(sub.studentCode);
+    if (list) {
+      const idx = list.findIndex((item) => item.id === sub.id);
+      if (idx >= 0) {
+        list.splice(idx, 1);
+      }
+      if (list.length === 0) {
+        studentSseSubscribers.delete(sub.studentCode);
+      }
+    }
+    if (!sub.res.writableEnded && !sub.res.destroyed) {
+      try {
+        sub.res.end();
+      } catch {
+        // Ignore already closed SSE stream.
+      }
+    }
+  };
+
+  const closeAllStudentSseSubscribers = (): void => {
+    for (const list of [...studentSseSubscribers.values()]) {
+      for (const sub of [...list]) {
+        closeSseSubscriber(sub);
+      }
+    }
+    studentSseSubscribers.clear();
+  };
+
+  const closeStudentSseSubscribersForUser = (params: {
+    userId?: number;
+    username?: string;
+    studentCode?: string | null;
+  }): void => {
+    for (const list of [...studentSseSubscribers.values()]) {
+      for (const sub of [...list]) {
+        const matchesUserId = params.userId !== undefined && sub.userId === params.userId;
+        const matchesUsername = Boolean(params.username && sub.username === params.username);
+        const matchesStudentCode = Boolean(params.studentCode && sub.studentCode === params.studentCode);
+        if (matchesUserId || matchesUsername || matchesStudentCode) {
+          closeSseSubscriber(sub);
+        }
+      }
+    }
+  };
+
+  const emitStudentLendingEvent = (params: {
+    eventType:
+      | "HOLD_CREATED"
+      | "HOLD_CANCELLED"
+      | "HOLD_EXPIRED"
+      | "LOAN_CHECKED_OUT"
+      | "LOAN_EXTENDED"
+      | "LOAN_RETURNED"
+      | "LOAN_SWAPPED"
+      | "LOAN_OVERDUE";
+    studentCode: string;
+    holdId: number | null;
+    loanId: number | null;
+    counterCode: string | null;
+    batterySerial: string | null;
+    occurredAt?: string;
+  }): void => {
+    const key = params.studentCode.trim();
+    if (!key) {
+      return;
+    }
+    const list = studentSseSubscribers.get(key);
+    if (!list || list.length === 0) {
+      return;
+    }
+    const eventId = String(nextSseEventId++);
+    const payload = {
+      eventType: params.eventType,
+      studentCode: key,
+      holdId: params.holdId,
+      loanId: params.loanId,
+      counterCode: params.counterCode,
+      batterySerial: params.batterySerial,
+      occurredAt: params.occurredAt ?? new Date().toISOString(),
+    };
+    const frame = `id: ${eventId}\nevent: lending-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const sub of [...list]) {
+      if (sub.res.writableEnded || sub.res.destroyed) {
+        closeSseSubscriber(sub);
+        continue;
+      }
+      try {
+        sub.res.write(frame);
+      } catch {
+        closeSseSubscriber(sub);
+      }
+    }
+  };
+
+  const findStudentDisplayName = (studentCode: string): string | null => {
+    const user = appUsers.find(
+      (u) =>
+        u.role === "ROLE_STUDENT" &&
+        (u.studentCode === studentCode || u.username === studentCode),
+    );
+    return user?.displayName ?? null;
+  };
   let lendingSettings = {
     allowWalkInUnregisteredCheckout: false,
     maxRestockDelta: 50,
+    maxLoanDurationMinutes: DEFAULT_MAX_LOAN_DURATION_MINUTES,
+    loanReminderMinutes: DEFAULT_LOAN_REMINDER_MINUTES,
+    extensionWindowMinutes: DEFAULT_EXTENSION_WINDOW_MINUTES,
     updatedBy: null as string | null,
     updatedAt: null as string | null,
   };
@@ -2303,6 +2662,7 @@ export async function createMockServer(options?: {
     revokedJtis = new Set<string>();
     refreshTokens = new Map<string, RefreshTokenRecord>();
     passwordResetTokens = [];
+    emailVerificationTokens = [];
     rateBuckets = new Map<string, RateBucket>();
     aiConfig = createInitialAiConfig();
     aiKeys = createInitialAiKeys();
@@ -2317,12 +2677,19 @@ export async function createMockServer(options?: {
     nextUserId = 20;
     nextReportId = 10;
     nextPasswordResetId = 1;
+    nextEmailVerificationId = 1;
     nextAiUsageId = 2;
     nextUnitId = 1000;
+    nextSseSubscriberId = 1;
+    nextSseEventId = 1;
+    closeAllStudentSseSubscribers();
     mockTimeIct = null;
     lendingSettings = {
       allowWalkInUnregisteredCheckout: false,
       maxRestockDelta: 50,
+      maxLoanDurationMinutes: DEFAULT_MAX_LOAN_DURATION_MINUTES,
+      loanReminderMinutes: DEFAULT_LOAN_REMINDER_MINUTES,
+      extensionWindowMinutes: DEFAULT_EXTENSION_WINDOW_MINUTES,
       updatedBy: null,
       updatedAt: null,
     };
@@ -2429,6 +2796,7 @@ export async function createMockServer(options?: {
     role: toExternalRole(user.role),
     displayName: user.displayName,
     studentCode: user.studentCode,
+    avatarUrl: user.avatarUrl,
     counterId: user.counterId,
     counterCode: user.counterCode,
     enabled: user.enabled,
@@ -2442,6 +2810,7 @@ export async function createMockServer(options?: {
     displayName: user.displayName,
     studentCode: user.studentCode,
     email: user.email,
+    avatarUrl: user.avatarUrl,
     counterId: user.counterId,
     counterCode: user.counterCode,
     authProvider: user.authProvider,
@@ -2486,7 +2855,7 @@ export async function createMockServer(options?: {
     record: InternalRoomRecord,
     resolvedShiftCode?: ShiftCode,
     previewNextShift?: boolean,
-  ): RoomSummary => {
+  ): RoomSummary & { isEstimated: boolean } => {
     const freePorts = record.desks.reduce((sum, desk) => sum + desk.freePorts, 0);
     const availableDesks = record.desks.filter(
       (desk) => desk.freePorts > 0 && desk.status !== "MAINTENANCE",
@@ -2499,6 +2868,7 @@ export async function createMockServer(options?: {
     }
     return {
       ...record.info,
+      isEstimated: false,
       totalDesks: record.desks.length,
       availableDesks,
       freePorts,
@@ -3233,7 +3603,9 @@ export async function createMockServer(options?: {
     const clientIp = req.socket.remoteAddress ?? "127.0.0.1";
 
     const contentLengthHeader = Number.parseInt(String(req.headers["content-length"] ?? "0"), 10);
-    if (Number.isFinite(contentLengthHeader) && contentLengthHeader > MAX_REQUEST_BODY_BYTES) {
+    const maxAllowedContentBytes =
+      pathname === "/api/v1/auth/me/avatar" ? MAX_MULTIPART_BODY_BYTES : MAX_REQUEST_BODY_BYTES;
+    if (Number.isFinite(contentLengthHeader) && contentLengthHeader > maxAllowedContentBytes) {
       sendProblem(req, res, {
         status: 413,
         code: "PAYLOAD_TOO_LARGE",
@@ -3331,23 +3703,35 @@ export async function createMockServer(options?: {
     if (pathname.startsWith("/api/") && !pathname.startsWith("/api/v1/ai/")) {
       if (
         pathname.startsWith("/api/v1/auth/") &&
-        pathname !== "/api/v1/auth/me" &&
+        !(pathname === "/api/v1/auth/me" && method === "GET") &&
+        !(pathname === "/api/v1/auth/session" && method === "GET") &&
         pathname !== "/api/v1/auth/providers"
       ) {
         const isPasswordReset =
           pathname === "/api/v1/auth/forgot-password" ||
           pathname === "/api/v1/auth/reset-password";
         const isStaffLogin = pathname === "/api/v1/auth/staff-login";
+        const isChangePassword = pathname === "/api/v1/auth/change-password";
+        const isProfileWrite =
+          pathname === "/api/v1/auth/me" || pathname === "/api/v1/auth/me/avatar";
         const bucket = isPasswordReset
           ? `PASSWORD_RESET:ip:${clientIp}`
           : isStaffLogin
             ? `STAFF_LOGIN:ip:${clientIp}`
-            : `AUTH:ip:${clientIp}`;
+            : isChangePassword
+              ? `CHANGE_PASSWORD:ip:${clientIp}`
+              : isProfileWrite
+                ? `PROFILE_WRITE:ip:${clientIp}`
+                : `AUTH:ip:${clientIp}`;
         const cap = isPasswordReset
           ? PASSWORD_RESET_RATE_LIMIT_CAPACITY
           : isStaffLogin
             ? STAFF_LOGIN_CAPACITY
-            : AUTH_RATE_LIMIT_CAPACITY;
+            : isChangePassword
+              ? CHANGE_PASSWORD_RATE_LIMIT_CAPACITY
+              : isProfileWrite
+                ? PROFILE_WRITE_RATE_LIMIT_CAPACITY
+                : AUTH_RATE_LIMIT_CAPACITY;
         if (!consumeSingleRateLimit(req, res, bucket, locale, cap)) {
           return;
         }
@@ -3445,6 +3829,24 @@ export async function createMockServer(options?: {
         );
         return;
       }
+      if (user.role === "ROLE_STUDENT" && !user.emailVerified) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 403,
+            code: "EMAIL_NOT_VERIFIED",
+            title: "Email not verified",
+            detail: localizedMessage(locale, {
+              vi: "Vui lòng xác minh email trường trước khi đăng nhập.",
+              en: "Email address must be verified before signing in.",
+              ja: "ログイン前に学校メールアドレスを確認してください。",
+            }),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
 
       issueUserAuthResponse(req, res, 200, user);
       return;
@@ -3512,8 +3914,8 @@ export async function createMockServer(options?: {
       if (!resolvedUsername || !USERNAME_REGEX.test(resolvedUsername)) {
         violations.push({ field: "username", message: "must be 3-64 safe chars" });
       }
-      if (!resolvedStudentCode || !STUDENT_CODE_REGEX.test(resolvedStudentCode)) {
-        violations.push({ field: "studentCode", message: "must match HUST MSSV or 6-20 char ID" });
+      if (!resolvedStudentCode || !HUST_STUDENT_CODE_REGEX.test(resolvedStudentCode)) {
+        violations.push({ field: "studentCode", message: "must match 8-digit HUST student code format" });
       }
       if (displayName.length < 2 || displayName.length > 120) {
         violations.push({ field: "displayName", message: "must be 2-120 characters" });
@@ -3521,8 +3923,8 @@ export async function createMockServer(options?: {
       if (password.trim().length === 0 || password.length < 8 || password.length > 100) {
         violations.push({ field: "password", message: "must be 8-100 non-blank characters" });
       }
-      if (rawEmail.length > 0 && (!EMAIL_REGEX.test(rawEmail) || rawEmail.length > 160)) {
-        violations.push({ field: "email", message: "must be a valid email address" });
+      if (rawEmail.length === 0 || !EMAIL_REGEX.test(rawEmail) || rawEmail.length > 160) {
+        violations.push({ field: "email", message: "must be a valid HUST email address" });
       }
 
       if (violations.length > 0) {
@@ -3541,30 +3943,127 @@ export async function createMockServer(options?: {
         return;
       }
 
-      const emailToSave = rawEmail.length > 0 ? rawEmail : null;
-      const duplicate = appUsers.some(
-        (u) =>
-          u.username.toLowerCase() === resolvedUsername.toLowerCase() ||
-          (u.studentCode !== null && u.studentCode.toLowerCase() === resolvedStudentCode.toLowerCase()) ||
-          (emailToSave !== null && u.email !== null && u.email.toLowerCase() === emailToSave),
-      );
-      if (duplicate) {
+      if (Buffer.byteLength(password, "utf8") > 72) {
         sendProblem(
           req,
           res,
           {
-            status: 409,
-            code: "DUPLICATE_USER",
-            title: "Duplicate user",
+            status: 400,
+            code: "PASSWORD_TOO_WEAK",
+            title: "Password too weak",
             detail: localizedMessage(locale, {
-              vi: "Tên đăng nhập, mã số sinh viên hoặc email đã tồn tại.",
-              en: "Username, student code, or email already exists.",
-              ja: "ユーザー名、学籍番号、またはメールアドレスは既に登録されています。",
+              vi: "Mật khẩu không được vượt quá 72 byte UTF-8.",
+              en: "Password must not exceed 72 UTF-8 bytes.",
+              ja: "パスワードは72 UTF-8バイト以内で入力してください。",
             }),
+            violations: [{ field: "password", message: "must not exceed 72 UTF-8 bytes" }],
           },
           { "Cache-Control": "no-store" },
         );
         return;
+      }
+
+      if (isWeakPassword(password, resolvedUsername, resolvedStudentCode)) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "PASSWORD_TOO_WEAK",
+            title: "Password too weak",
+            detail: localizedMessage(locale, {
+              vi: "Mật khẩu quá yếu hoặc chứa mã số sinh viên.",
+              en: "Password is too weak or contains your username/student code.",
+              ja: "パスワードが脆弱すぎるか、学籍番号またはユーザー名を含んでいます。",
+            }),
+            violations: [{ field: "password", message: "password is too weak" }],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      if (!isAllowedHustEmail(rawEmail)) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "INVALID_HUST_EMAIL_DOMAIN",
+            title: "Invalid HUST email domain",
+            detail: localizedMessage(locale, {
+              vi: "Chỉ chấp nhận email sinh viên HUST hợp lệ.",
+              en: "Only allowed HUST student email domains are accepted.",
+              ja: "許可されたHUST学生メールアドレスのみ登録できます。",
+            }),
+            violations: [{ field: "email", message: "must use an allowed HUST student email domain" }],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      if (!isEmailLocalPartMatchingStudentCode(rawEmail, resolvedStudentCode)) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "EMAIL_STUDENT_CODE_MISMATCH",
+            title: "Email does not match student code",
+            detail: localizedMessage(locale, {
+              vi: "Phần tên email HUST phải khớp với mã số sinh viên đã nhập.",
+              en: "The HUST email address must contain your student code.",
+              ja: "大学メールアドレスのローカル部には学籍番号を含める必要があります。",
+            }),
+            violations: [{ field: "email", message: "must match the entered student code" }],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      const uniformRegisterMessage = localizedMessage(locale, {
+        vi: "Nếu đây là tài khoản mới, vui lòng kiểm tra email trường để xác minh trước khi đăng nhập.",
+        en: "If this is a new account, check your school email to verify it before signing in.",
+        ja: "新規アカウントの場合は、サインイン前に大学メールを確認して認証を完了してください。",
+      });
+
+      const nowMs = Date.now();
+      const matchingUsers = appUsers.filter(
+        (u) =>
+          u.username.toLowerCase() === resolvedUsername.toLowerCase() ||
+          (u.studentCode !== null && u.studentCode.toLowerCase() === resolvedStudentCode.toLowerCase()) ||
+          (u.email !== null && u.email.toLowerCase() === rawEmail),
+      );
+      if (matchingUsers.length > 0) {
+        const hasVerifiedOrPrivileged = matchingUsers.some(
+          (u) => u.emailVerified || u.role !== "ROLE_STUDENT",
+        );
+        const matchingIds = new Set(matchingUsers.map((u) => u.id));
+        const hasActiveToken = emailVerificationTokens.some(
+          (t) => matchingIds.has(t.userId) && t.usedAtMs === null && t.expiresAtMs > nowMs,
+        );
+        if (hasVerifiedOrPrivileged || hasActiveToken) {
+          sendJson(
+            req,
+            res,
+            201,
+            {
+              pendingVerification: true,
+              studentCode: resolvedStudentCode,
+              emailMasked: maskEmail(rawEmail),
+              deliveryMode: mailMode,
+              sandboxPreviewToken: null,
+              expiresInHours: EMAIL_VERIFICATION_TTL_HOURS,
+              message: uniformRegisterMessage,
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+        appUsers = appUsers.filter((u) => !matchingIds.has(u.id));
+        emailVerificationTokens = emailVerificationTokens.filter((t) => !matchingIds.has(t.userId));
       }
 
       const newUser: InternalAppUser = {
@@ -3574,70 +4073,48 @@ export async function createMockServer(options?: {
         role: "ROLE_STUDENT",
         displayName,
         studentCode: resolvedStudentCode,
-        email: emailToSave,
+        email: rawEmail,
+        avatarUrl: null,
+        avatarPublicId: null,
         counterId: null,
         counterCode: null,
         authProvider: "LOCAL",
         mustSetPassword: false,
-        googleSub: null,
+        emailVerified: false,
+        emailVerifiedAt: null,
         tokenVersion: 1,
         enabled: true,
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(nowMs).toISOString(),
       };
       appUsers.push(newUser);
-      issueUserAuthResponse(req, res, 201, newUser);
-      return;
-    }
+      const rawVerifyToken = `verify_${randomBytes(18).toString("hex")}`;
+      emailVerificationTokens.push({
+        id: nextEmailVerificationId++,
+        userId: newUser.id,
+        tokenHash: createHash("sha256").update(rawVerifyToken).digest("hex"),
+        expiresAtMs: nowMs + EMAIL_VERIFICATION_TTL_HOURS * 3600 * 1000,
+        usedAtMs: null,
+      });
 
-    if (method === "GET" && pathname === "/api/v1/auth/providers") {
       sendJson(
         req,
         res,
-        200,
+        201,
         {
-          googleEnabled: googleMode !== "disabled",
-          googleMode,
-          registrationEnabled: true,
-          demoQuickLoginEnabled: true,
+          pendingVerification: true,
+          studentCode: resolvedStudentCode,
+          emailMasked: maskEmail(rawEmail),
+          deliveryMode: mailMode,
+          sandboxPreviewToken: mailMode === "sandbox" ? rawVerifyToken : null,
+          expiresInHours: EMAIL_VERIFICATION_TTL_HOURS,
+          message: uniformRegisterMessage,
         },
         { "Cache-Control": "no-store" },
       );
       return;
     }
 
-    if (method === "GET" && pathname === "/api/v1/auth/google/authorize") {
-      if (googleMode === "oauth2") {
-        const redirectTarget =
-          "https://accounts.google.com/o/oauth2/v2/auth?client_id=mock-client-id.apps.googleusercontent.com&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fapi%2Fv1%2Fauth%2Fgoogle%2Fcallback&response_type=code&scope=openid%20email%20profile&state=mock-state&nonce=mock-nonce";
-        res.writeHead(302, {
-          ...OWASP_HEADERS,
-          Location: redirectTarget,
-          "Cache-Control": "no-store",
-          "Set-Cookie":
-            "HUST_POWER_OAUTH_STATE=mock-state%3Amock-nonce; Path=/api/v1/auth/google; HttpOnly; SameSite=Lax",
-        });
-        res.end();
-        return;
-      }
-      sendForbidden(req, res, locale, "Google OAuth2 redirect flow is not configured.");
-      return;
-    }
-
-    if (method === "GET" && pathname === "/api/v1/auth/google/callback") {
-      if (googleMode === "oauth2") {
-        res.writeHead(302, {
-          ...OWASP_HEADERS,
-          Location: "http://localhost:3000/login?oauth=error&reason=oauth_failed",
-          "Cache-Control": "no-store",
-        });
-        res.end();
-        return;
-      }
-      sendForbidden(req, res, locale, "Google OAuth2 callback is disabled.");
-      return;
-    }
-
-    if (method === "POST" && pathname === "/api/v1/auth/google") {
+    if (method === "POST" && pathname === "/api/v1/auth/verify-email") {
       if (!isJsonContentType(req)) {
         sendProblem(req, res, {
           status: 415,
@@ -3661,53 +4138,19 @@ export async function createMockServer(options?: {
         });
         return;
       }
-      if (!isRecord(body)) {
-        sendProblem(req, res, {
-          status: 400,
-          code: "VALIDATION_ERROR",
-          title: "Invalid JSON payload",
-          detail: "Request body must be a JSON object.",
-        });
-        return;
-      }
-
-      if (
-        rejectNullByteFields(req, res, [
-          ["idToken", body["idToken"]],
-          ["sandboxEmail", body["sandboxEmail"]],
-          ["sandboxName", body["sandboxName"]],
-          ["sandboxSub", body["sandboxSub"]],
-        ])
-      ) {
-        return;
-      }
-
-      const rawIdToken = typeof body["idToken"] === "string" ? body["idToken"].trim() : "";
-      if (googleMode === "disabled") {
-        sendForbidden(req, res, locale, "Google Sign-In is disabled.");
-        return;
-      }
-      if (googleMode === "oauth2") {
-        if (rawIdToken.length > 0) {
-          sendUnauthorized(req, res, locale, "INVALID_CREDENTIALS");
-          return;
+      if (!isRecord(body) || rejectNullByteFields(req, res, [["token", body["token"]]])) {
+        if (!isRecord(body)) {
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid JSON payload",
+            detail: "Request body must be a JSON object.",
+          });
         }
-        sendForbidden(req, res, locale, "Google sandbox sign-in is disabled in oauth2 mode.");
         return;
       }
-      if (googleMode !== "sandbox" && rawIdToken.length === 0) {
-        sendForbidden(req, res, locale, "Google sandbox sign-in is disabled in oauth2 mode.");
-        return;
-      }
-
-      const sandboxEmail =
-        typeof body["sandboxEmail"] === "string" ? body["sandboxEmail"].trim().toLowerCase() : "";
-      const sandboxName =
-        typeof body["sandboxName"] === "string" ? body["sandboxName"].trim() : "";
-      const sandboxSub =
-        typeof body["sandboxSub"] === "string" ? body["sandboxSub"].trim() : "";
-
-      if (!sandboxEmail || !EMAIL_REGEX.test(sandboxEmail) || sandboxEmail.length > 160) {
+      const token = typeof body["token"] === "string" ? body["token"].trim() : "";
+      if (!token || token.length > 256) {
         sendProblem(
           req,
           res,
@@ -3715,73 +4158,183 @@ export async function createMockServer(options?: {
             status: 400,
             code: "VALIDATION_ERROR",
             title: "Request validation failed",
-            detail: "Valid sandboxEmail is required for Google sandbox sign-in.",
-            violations: [{ field: "sandboxEmail", message: "must be a valid email address" }],
+            detail: "Verification token is required.",
+            violations: [{ field: "token", message: "must not be blank" }],
           },
           { "Cache-Control": "no-store" },
         );
         return;
       }
-
-      const resolvedSub =
-        sandboxSub ||
-        `sbx_${createHash("sha256").update(sandboxEmail).digest("hex").slice(0, 16)}`;
-      let user = appUsers.find(
-        (u) =>
-          (u.googleSub !== null && u.googleSub === resolvedSub) ||
-          (u.email !== null && u.email.toLowerCase() === sandboxEmail),
+      const nowMs = Date.now();
+      const tokenHash = createHash("sha256").update(token).digest("hex");
+      const record = emailVerificationTokens.find(
+        (t) => t.tokenHash === tokenHash && t.usedAtMs === null && t.expiresAtMs > nowMs,
       );
-
-      if (!user) {
-        const localPart = sandboxEmail.split("@")[0] ?? "student";
-        const mssvMatch = localPart.match(/(20[1-3][0-9]{5})/);
-        let generatedStudentCode = mssvMatch?.[1] ?? "";
-        if (
-          !generatedStudentCode ||
-          appUsers.some((u) => u.studentCode === generatedStudentCode || u.username === generatedStudentCode)
-        ) {
-          const hashSuffix = createHash("sha256")
-            .update(`${sandboxEmail}:${nextUserId}`)
-            .digest("hex")
-            .slice(0, 10)
-            .toUpperCase();
-          generatedStudentCode = `GG_${hashSuffix}`;
-        }
-        const displayName = sandboxName || localPart.slice(0, 80) || "Google Student";
-        user = {
-          id: nextUserId++,
-          username: generatedStudentCode,
-          password: randomBytes(24).toString("hex"),
-          role: "ROLE_STUDENT",
-          displayName,
-          studentCode: generatedStudentCode,
-          email: sandboxEmail,
-          counterId: null,
-          counterCode: null,
-          authProvider: "GOOGLE",
-          mustSetPassword: true,
-          googleSub: resolvedSub,
-          tokenVersion: 1,
-          enabled: true,
-          createdAt: new Date().toISOString(),
-        };
-        appUsers.push(user);
-      } else if (user.role !== "ROLE_STUDENT") {
-        sendForbidden(req, res, locale, "Google Sign-In is restricted to student accounts.");
+      const targetUser = record ? appUsers.find((u) => u.id === record.userId && u.enabled) : undefined;
+      if (!record || !targetUser) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "EMAIL_VERIFICATION_INVALID",
+            title: "Invalid verification token",
+            detail: localizedMessage(locale, {
+              vi: "Liên kết xác minh email không hợp lệ hoặc đã hết hạn.",
+              en: "Email verification token is invalid, already used, or expired.",
+              ja: "メール認証トークンが無効または期限切れです。",
+            }),
+          },
+          { "Cache-Control": "no-store" },
+        );
         return;
-      } else if (!user.enabled) {
-        sendUnauthorized(req, res, locale, "INVALID_CREDENTIALS");
-        return;
-      } else {
-        if (!user.googleSub) {
-          user.googleSub = resolvedSub;
-        }
-        if (user.authProvider === "LOCAL") {
-          user.authProvider = "LOCAL_AND_GOOGLE";
+      }
+      record.usedAtMs = nowMs;
+      for (const rec of emailVerificationTokens) {
+        if (rec.userId === targetUser.id && rec.usedAtMs === null) {
+          rec.usedAtMs = nowMs;
         }
       }
+      targetUser.emailVerified = true;
+      targetUser.emailVerifiedAt = new Date(nowMs).toISOString();
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          verified: true,
+          message: localizedMessage(locale, {
+            vi: "Xác minh email thành công. Bạn có thể đăng nhập ngay.",
+            en: "Email verified successfully. You can now sign in.",
+            ja: "メール認証が完了しました。ログインできます。",
+          }),
+        },
+        { "Cache-Control": "no-store" },
+      );
+      return;
+    }
 
-      issueUserAuthResponse(req, res, 200, user);
+    if (method === "POST" && pathname === "/api/v1/auth/resend-verification") {
+      if (!isJsonContentType(req)) {
+        sendProblem(req, res, {
+          status: 415,
+          code: "UNSUPPORTED_MEDIA_TYPE",
+          title: "Unsupported media type",
+          detail: "Please send application/json.",
+        });
+        return;
+      }
+      const raw = await readBodyText(req);
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid JSON payload",
+          detail: "Malformed JSON request body.",
+        });
+        return;
+      }
+      if (!isRecord(body) || rejectNullByteFields(req, res, [["identifier", body["identifier"]]])) {
+        if (!isRecord(body)) {
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid JSON payload",
+            detail: "Request body must be a JSON object.",
+          });
+        }
+        return;
+      }
+      const identifier = typeof body["identifier"] === "string" ? body["identifier"].trim() : "";
+      if (!identifier || identifier.length > 254) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Request validation failed",
+            detail: "Identifier is required.",
+            violations: [{ field: "identifier", message: "must not be blank" }],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      if (
+        !consumeSingleRateLimit(
+          req,
+          res,
+          `RESEND_VERIFY:${identifier.toLowerCase()}`,
+          locale,
+          EMAIL_VERIFICATION_RATE_LIMIT_CAPACITY,
+        )
+      ) {
+        return;
+      }
+      const nowMs = Date.now();
+      const targetUser = resolveLoginUser(appUsers, identifier);
+      let previewToken: string | null = null;
+      if (
+        targetUser &&
+        targetUser.enabled &&
+        targetUser.role === "ROLE_STUDENT" &&
+        !targetUser.emailVerified &&
+        targetUser.email
+      ) {
+        for (const rec of emailVerificationTokens) {
+          if (rec.userId === targetUser.id && rec.usedAtMs === null) {
+            rec.usedAtMs = nowMs;
+          }
+        }
+        const rawVerifyToken = `verify_${randomBytes(18).toString("hex")}`;
+        emailVerificationTokens.push({
+          id: nextEmailVerificationId++,
+          userId: targetUser.id,
+          tokenHash: createHash("sha256").update(rawVerifyToken).digest("hex"),
+          expiresAtMs: nowMs + EMAIL_VERIFICATION_TTL_HOURS * 3600 * 1000,
+          usedAtMs: null,
+        });
+        if (mailMode === "sandbox") {
+          previewToken = rawVerifyToken;
+        }
+      }
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          accepted: true,
+          expiresInHours: EMAIL_VERIFICATION_TTL_HOURS,
+          deliveryMode: mailMode,
+          sandboxPreviewToken: previewToken,
+          message: localizedMessage(locale, {
+            vi: "Nếu tài khoản chưa xác minh tồn tại, liên kết xác minh mới đã được gửi.",
+            en: "If an unverified account exists, a fresh verification link has been sent.",
+            ja: "未確認のアカウントが存在する場合、新しい確認リンクを送信しました。",
+          }),
+        },
+        { "Cache-Control": "no-store" },
+      );
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/auth/providers") {
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          registrationEnabled: true,
+          demoQuickLoginEnabled: true,
+          avatarUploadEnabled,
+          allowedEmailDomains,
+        },
+        { "Cache-Control": "no-store" },
+      );
       return;
     }
 
@@ -3862,9 +4415,7 @@ export async function createMockServer(options?: {
 
       dbUser.password = newPassword;
       dbUser.mustSetPassword = false;
-      if (dbUser.authProvider === "GOOGLE") {
-        dbUser.authProvider = "LOCAL_AND_GOOGLE";
-      }
+      dbUser.authProvider = "LOCAL";
       dbUser.tokenVersion += 1;
       revokedJtis.add(entry.jti);
       for (const rec of refreshTokens.values()) {
@@ -4157,9 +4708,7 @@ export async function createMockServer(options?: {
 
       targetUser.password = newPassword;
       targetUser.mustSetPassword = false;
-      if (targetUser.authProvider === "GOOGLE") {
-        targetUser.authProvider = "LOCAL_AND_GOOGLE";
-      }
+      targetUser.authProvider = "LOCAL";
       targetUser.tokenVersion += 1;
       revokeAllRefreshTokensForUser(targetUser.id, targetUser.username);
 
@@ -4286,6 +4835,16 @@ export async function createMockServer(options?: {
             dbUser.tokenVersion += 1;
             bumpedUserIds.add(dbUser.id);
             revokeAllRefreshTokensForUser(dbUser.id, dbUser.username);
+            closeStudentSseSubscribersForUser({
+              userId: dbUser.id,
+              username: dbUser.username,
+              studentCode: dbUser.studentCode,
+            });
+          } else if (!dbUser) {
+            closeStudentSseSubscribersForUser({
+              username: claims.sub,
+              studentCode: claims.studentCode ?? claims.sub,
+            });
           }
           revokedJtis.add(claims.jti);
         }
@@ -4312,6 +4871,11 @@ export async function createMockServer(options?: {
             dbUser.tokenVersion += 1;
             bumpedUserIds.add(dbUser.id);
             revokeAllRefreshTokensForUser(dbUser.id, dbUser.username);
+            closeStudentSseSubscribersForUser({
+              userId: dbUser.id,
+              username: dbUser.username,
+              studentCode: dbUser.studentCode,
+            });
           }
           revokedJtis.add(refreshClaims.jti);
           if (stored) {
@@ -4338,16 +4902,11 @@ export async function createMockServer(options?: {
       return;
     }
 
-    if (method === "GET" && pathname === "/api/v1/auth/me") {
-      const entry = resolveRawTokenEntry(req);
-      if (!entry) {
-        sendUnauthorized(req, res, locale);
-        return;
-      }
+    const buildAuthUserView = (entry: VerifiedTokenContext): AuthUserView => {
       const dbUser = appUsers.find((u) =>
         entry.userId !== undefined ? u.id === entry.userId : u.username === entry.subject,
       );
-      const userView: AuthUserView = dbUser
+      return dbUser
         ? toAuthUserView(dbUser)
         : {
             id: null,
@@ -4356,12 +4915,488 @@ export async function createMockServer(options?: {
             displayName: entry.displayName,
             studentCode: entry.studentCode,
             email: null,
+            avatarUrl: null,
             counterId: null,
             counterCode: entry.counterCode,
             authProvider: "LOCAL",
             mustSetPassword: false,
           };
-      sendJson(req, res, 200, { user: userView }, { "Cache-Control": "no-store" });
+    };
+
+    const hasUsableRefreshToken = (): boolean => {
+      const refreshCookieToken = extractCookieValue(req, REFRESH_COOKIE_NAME);
+      if (!refreshCookieToken) {
+        return false;
+      }
+      const claims = verifyHs256Jwt(refreshCookieToken, jwtSecret);
+      if (!claims || claims.type !== "refresh") {
+        return false;
+      }
+      const stored = refreshTokens.get(claims.jti);
+      if (
+        !stored ||
+        stored.revoked ||
+        revokedJtis.has(claims.jti) ||
+        Date.now() > stored.expiresAtMs
+      ) {
+        return false;
+      }
+      const dbUser = appUsers.find((u) =>
+        claims.uid !== undefined ? u.id === claims.uid : u.username === claims.sub,
+      );
+      return Boolean(dbUser && dbUser.enabled && dbUser.tokenVersion === claims.ver);
+    };
+
+    if (method === "GET" && pathname === "/api/v1/auth/session") {
+      const entry = resolveRawTokenEntry(req);
+      if (entry) {
+        sendJson(
+          req,
+          res,
+          200,
+          { authenticated: true, canRefresh: true, user: buildAuthUserView(entry) },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      sendJson(
+        req,
+        res,
+        200,
+        { authenticated: false, canRefresh: hasUsableRefreshToken(), user: null },
+        { "Cache-Control": "no-store" },
+      );
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/auth/me") {
+      const entry = resolveRawTokenEntry(req);
+      if (!entry) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      sendJson(req, res, 200, { user: buildAuthUserView(entry) }, { "Cache-Control": "no-store" });
+      return;
+    }
+
+    if (method === "PATCH" && pathname === "/api/v1/auth/me") {
+      const entry = resolveRawTokenEntry(req);
+      if (!entry) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      if (entry.authMethod === "student_session") {
+        sendForbidden(req, res, locale, "Temporary sessions cannot edit account profile.");
+        return;
+      }
+      if (!requireJsonContentType(req, res)) {
+        return;
+      }
+      const raw = await readBodyText(req);
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid JSON payload",
+          detail: "Malformed JSON request body.",
+          violations: [{ field: "body", message: "must be valid JSON" }],
+        });
+        return;
+      }
+      if (!isRecord(body)) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid JSON payload",
+          detail: "Request body must be a JSON object.",
+        });
+        return;
+      }
+      const forbiddenProfileFields = [
+        "email",
+        "username",
+        "studentCode",
+        "role",
+        "counterCode",
+        "counterId",
+        "authProvider",
+        "id",
+        "enabled",
+        "mustSetPassword",
+      ];
+      const immutableViolations: ValidationViolation[] = [];
+      for (const field of forbiddenProfileFields) {
+        if (field in body && body[field] !== undefined) {
+          immutableViolations.push({
+            field,
+            message: `${field} is read-only and cannot be modified`,
+          });
+        }
+      }
+      if (immutableViolations.length > 0) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Immutable profile field",
+            detail: "Only displayName can be updated.",
+            violations: immutableViolations,
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      if (rejectNullByteFields(req, res, [["displayName", body["displayName"]]])) {
+        return;
+      }
+      const rawDisplayName = typeof body["displayName"] === "string" ? body["displayName"].trim() : "";
+      if (
+        rawDisplayName.length < 2 ||
+        rawDisplayName.length > 120 ||
+        containsIsoControlChars(rawDisplayName)
+      ) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Request validation failed",
+            detail: "displayName must be 2-120 characters without control characters.",
+            violations: [
+              { field: "displayName", message: "must be 2-120 safe characters" },
+            ],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      const dbUser = appUsers.find((u) =>
+        entry.userId !== undefined ? u.id === entry.userId : u.username === entry.subject,
+      );
+      if (!dbUser || !dbUser.enabled) {
+        sendProblem(req, res, {
+          status: 409,
+          code: "INVALID_STATE_TRANSITION",
+          title: "Profile unavailable",
+          detail: "Account record is unavailable for profile updates.",
+        });
+        return;
+      }
+      if (!consumeSingleRateLimit(req, res, `PROFILE_WRITE:usr:${dbUser.username}`, locale, PROFILE_WRITE_RATE_LIMIT_CAPACITY)) {
+        return;
+      }
+      dbUser.displayName = rawDisplayName;
+      sendJson(req, res, 200, { user: toAuthUserView(dbUser) }, { "Cache-Control": "no-store" });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/v1/auth/change-password") {
+      const entry = resolveRawTokenEntry(req);
+      if (!entry) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      if (entry.authMethod === "student_session") {
+        sendForbidden(req, res, locale, "Temporary student session tokens cannot change passwords.");
+        return;
+      }
+      if (!requireJsonContentType(req, res)) {
+        return;
+      }
+      const raw = await readBodyText(req);
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid JSON payload",
+          detail: "Malformed JSON request body.",
+          violations: [{ field: "body", message: "must be valid JSON" }],
+        });
+        return;
+      }
+      if (!isRecord(body)) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid JSON payload",
+          detail: "Request body must be a JSON object.",
+        });
+        return;
+      }
+      if (
+        rejectNullByteFields(req, res, [
+          ["currentPassword", body["currentPassword"]],
+          ["newPassword", body["newPassword"]],
+        ])
+      ) {
+        return;
+      }
+      const dbUser = appUsers.find((u) =>
+        entry.userId !== undefined ? u.id === entry.userId : u.username === entry.subject,
+      );
+      if (!dbUser || !dbUser.enabled) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      if (
+        !consumeSingleRateLimit(
+          req,
+          res,
+          `CHANGE_PASSWORD:usr:${dbUser.username}`,
+          locale,
+          CHANGE_PASSWORD_RATE_LIMIT_CAPACITY,
+        )
+      ) {
+        return;
+      }
+      if (dbUser.mustSetPassword || dbUser.password === null || dbUser.password.length === 0) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 409,
+            code: "PASSWORD_SETUP_REQUIRED",
+            title: "Password setup required",
+            detail: localizedMessage(locale, {
+              vi: "Tài khoản chưa có mật khẩu cục bộ. Hãy đặt mật khẩu hoặc dùng tính năng quên mật khẩu.",
+              en: "Account has no local password yet. Complete password setup or use forgot-password.",
+              ja: "アカウントにローカルパスワードが設定されていません。パスワード設定または再設定をご利用ください。",
+            }),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      const currentPassword =
+        typeof body["currentPassword"] === "string" ? body["currentPassword"] : "";
+      const newPassword = typeof body["newPassword"] === "string" ? body["newPassword"] : "";
+      const violations: ValidationViolation[] = [];
+      if (
+        currentPassword.trim().length === 0 ||
+        Buffer.byteLength(currentPassword, "utf8") > 72 ||
+        containsIsoControlChars(currentPassword)
+      ) {
+        violations.push({ field: "currentPassword", message: "must be 1-72 UTF-8 bytes" });
+      }
+      const newBytes = Buffer.byteLength(newPassword, "utf8");
+      if (
+        newPassword.trim().length === 0 ||
+        newPassword.length < 8 ||
+        newBytes > 72 ||
+        containsIsoControlChars(newPassword)
+      ) {
+        violations.push({ field: "newPassword", message: "must be 8-72 UTF-8 bytes" });
+      }
+      if (violations.length > 0) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Request validation failed",
+            detail: "Change password fields failed validation.",
+            violations,
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      if (currentPassword !== dbUser.password) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 401,
+            code: "CURRENT_PASSWORD_INVALID",
+            title: "Current password invalid",
+            detail: localizedMessage(locale, {
+              vi: "Mật khẩu hiện tại không đúng.",
+              en: "Current password is incorrect.",
+              ja: "現在のパスワードが正しくありません。",
+            }),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      if (newPassword === currentPassword) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "PASSWORD_REUSE",
+            title: "Password reuse disallowed",
+            detail: localizedMessage(locale, {
+              vi: "Mật khẩu mới phải khác mật khẩu hiện tại.",
+              en: "New password must differ from the current password.",
+              ja: "新しいパスワードは現在のパスワードと異なる必要があります。",
+            }),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      if (isWeakPassword(newPassword, dbUser.username, dbUser.studentCode)) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "PASSWORD_TOO_WEAK",
+            title: "Password too weak",
+            detail: localizedMessage(locale, {
+              vi: "Mật khẩu quá yếu hoặc trùng với tên đăng nhập/mã số sinh viên.",
+              en: "Password is too weak or contains your username or student code.",
+              ja: "パスワードが弱すぎるか、ユーザー名・学籍番号が含まれています。",
+            }),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      dbUser.password = newPassword;
+      dbUser.tokenVersion += 1;
+      revokedJtis.add(entry.jti);
+      revokeAllRefreshTokensForUser(dbUser.id, dbUser.username);
+      const nowMs = Date.now();
+      for (const rec of passwordResetTokens) {
+        if (rec.userId === dbUser.id && rec.usedAtMs === null) {
+          rec.usedAtMs = nowMs;
+        }
+      }
+      issueUserAuthResponse(req, res, 200, dbUser);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/v1/auth/me/avatar") {
+      const entry = resolveRawTokenEntry(req);
+      if (!entry) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      if (entry.authMethod === "student_session") {
+        sendForbidden(req, res, locale, "Temporary sessions cannot upload avatars.");
+        return;
+      }
+      const dbUser = appUsers.find((u) =>
+        entry.userId !== undefined ? u.id === entry.userId : u.username === entry.subject,
+      );
+      if (!dbUser || !dbUser.enabled) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      if (
+        !consumeSingleRateLimit(
+          req,
+          res,
+          `PROFILE_WRITE:usr:${dbUser.username}`,
+          locale,
+          PROFILE_WRITE_RATE_LIMIT_CAPACITY,
+        )
+      ) {
+        return;
+      }
+      if (!avatarUploadEnabled) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 503,
+            code: "MEDIA_UPLOAD_NOT_CONFIGURED",
+            title: "Avatar upload not configured",
+            detail: "Cloudinary upload credentials are not configured.",
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      const rawBuf = await readBodyBuffer(req, MAX_MULTIPART_BODY_BYTES);
+      const fileBytes = extractMultipartFile(rawBuf, req.headers["content-type"]);
+      if (!fileBytes || fileBytes.length === 0) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Avatar file required",
+            detail: "Multipart field 'file' must be a non-empty static PNG, JPEG, or WebP image.",
+            violations: [{ field: "file", message: "must be non-empty image" }],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      if (fileBytes.length > MAX_AVATAR_BYTES) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 413,
+            code: "PAYLOAD_TOO_LARGE",
+            title: "Avatar too large",
+            detail: "Avatar image exceeds maximum 2 MB size.",
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      const detectedMime = validateStaticAvatarBytes(fileBytes);
+      if (!detectedMime) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid avatar image format",
+            detail: "Avatar must be a static JPEG, PNG, or WebP image (SVG/GIF/animated WebP disallowed).",
+            violations: [{ field: "file", message: "unsupported or animated image payload" }],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      const ext = detectedMime === "image/png" ? "png" : detectedMime === "image/webp" ? "webp" : "jpg";
+      const publicId = `powerlink/mock/avatars/user_${dbUser.id}`;
+      dbUser.avatarPublicId = publicId;
+      dbUser.avatarUrl = `https://res.cloudinary.com/mock-cloud/image/upload/f_auto,q_auto/v1/${publicId}.${ext}`;
+      sendJson(req, res, 200, { user: toAuthUserView(dbUser) }, { "Cache-Control": "no-store" });
+      return;
+    }
+
+    if (method === "DELETE" && pathname === "/api/v1/auth/me/avatar") {
+      const entry = resolveRawTokenEntry(req);
+      if (!entry) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      if (entry.authMethod === "student_session") {
+        sendForbidden(req, res, locale, "Temporary sessions cannot delete avatars.");
+        return;
+      }
+      const dbUser = appUsers.find((u) =>
+        entry.userId !== undefined ? u.id === entry.userId : u.username === entry.subject,
+      );
+      if (!dbUser || !dbUser.enabled) {
+        sendUnauthorized(req, res, locale);
+        return;
+      }
+      dbUser.avatarUrl = null;
+      dbUser.avatarPublicId = null;
+      sendJson(req, res, 200, { user: toAuthUserView(dbUser) }, { "Cache-Control": "no-store" });
       return;
     }
 
@@ -4496,7 +5531,7 @@ export async function createMockServer(options?: {
         }
         return a.id - b.id;
       });
-      sendJson(req, res, 200, sorted.map(toBuildingSummary), {}, true);
+      sendJson(req, res, 200, sorted.map(toBuildingSummary), PUBLIC_CACHE_HEADERS, true);
       return;
     }
 
@@ -4629,7 +5664,7 @@ export async function createMockServer(options?: {
             previewNextShift,
             contextualGuidance: null,
           };
-          sendJson(req, res, 200, emptyBody, {}, true);
+          sendJson(req, res, 200, emptyBody, PUBLIC_CACHE_HEADERS, true);
           return;
         }
         const fallbackRooms = applyRoomFilters(resolution.nearestActive.code, null).map((record) =>
@@ -4641,7 +5676,7 @@ export async function createMockServer(options?: {
           previewNextShift,
           contextualGuidance: resolution.guidance,
         };
-        sendJson(req, res, 200, body, {}, true);
+        sendJson(req, res, 200, body, PUBLIC_CACHE_HEADERS, true);
         return;
       }
 
@@ -4652,7 +5687,7 @@ export async function createMockServer(options?: {
           previewNextShift,
           contextualGuidance: null,
         };
-        sendJson(req, res, 200, emptyBody, {}, true);
+        sendJson(req, res, 200, emptyBody, PUBLIC_CACHE_HEADERS, true);
         return;
       }
 
@@ -4669,7 +5704,97 @@ export async function createMockServer(options?: {
         previewNextShift,
         contextualGuidance: null,
       };
-      sendJson(req, res, 200, responseBody, {}, true);
+      sendJson(req, res, 200, responseBody, PUBLIC_CACHE_HEADERS, true);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/rooms/floor-map") {
+      if (
+        rejectNullByteFields(req, res, [
+          ["buildingCode", parsedUrl.searchParams.get("buildingCode")],
+          ["shiftCode", parsedUrl.searchParams.get("shiftCode")],
+        ])
+      ) {
+        return;
+      }
+      const buildingCodeRaw = parsedUrl.searchParams.get("buildingCode")?.trim() ?? "";
+      const buildingCode = buildingCodeRaw.length > 0 ? normalizeRoomCode(buildingCodeRaw) : "";
+      const floorNumberRaw = parsedUrl.searchParams.get("floorNumber")?.trim() ?? "";
+      const shiftParam = parsedUrl.searchParams.get("shiftCode")?.trim().toUpperCase();
+      const violations: ValidationViolation[] = [];
+      if (buildingCode.length === 0) {
+        violations.push({ field: "buildingCode", message: "must not be blank" });
+      }
+      const parsedFloor = Number.parseInt(floorNumberRaw, 10);
+      if (
+        floorNumberRaw.length === 0 ||
+        !Number.isInteger(parsedFloor) ||
+        parsedFloor < 1 ||
+        parsedFloor > 20 ||
+        String(parsedFloor) !== floorNumberRaw
+      ) {
+        violations.push({ field: "floorNumber", message: "must be integer 1..20" });
+      }
+      const allowedShifts = new Set(["CA_1", "CA_2", "CA_3", "CA_4", "SELF_STUDY"]);
+      if (shiftParam && !allowedShifts.has(shiftParam)) {
+        violations.push({
+          field: "shiftCode",
+          message: "must be CA_1, CA_2, CA_3, CA_4, or SELF_STUDY",
+        });
+      }
+      if (violations.length > 0) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Invalid floor-map query",
+          detail: "buildingCode and valid floorNumber are required.",
+          violations,
+        });
+        return;
+      }
+      const building = buildings.find((b) => b.code === buildingCode);
+      if (!building) {
+        sendProblem(req, res, {
+          status: 404,
+          code: "RESOURCE_NOT_FOUND",
+          title: "Building not found",
+          detail: `Building ${buildingCode} was not found.`,
+        });
+        return;
+      }
+      const headerOverride = String(req.headers["x-mock-time-ict"] ?? "").trim() || mockTimeIct;
+      const shiftState = resolveShiftAtMinutes(getIctMinutesOfDay(headerOverride));
+      const previewNextShift = !shiftParam && shiftState.currentShift.code === "BETWEEN_SHIFTS";
+      const resolvedShiftCode: ShiftCode =
+        (shiftParam as ShiftCode | undefined) ||
+        (previewNextShift
+          ? (shiftState.currentShift.nextShiftCode as SelectableShiftCode)
+          : shiftState.currentShift.code);
+      const floorRooms: RoomMapDetail[] = rooms
+        .filter((r) => r.info.buildingCode === buildingCode && r.info.floorNumber === parsedFloor)
+        .map((record) => ({
+          room: { ...record.info, isEstimated: false },
+          desks: record.desks.map((d) => ({
+            ...d,
+            outletTypes: [...d.outletTypes],
+            ports: d.ports.map((p) => ({ ...p })),
+          })),
+          nearbyAvailableRooms: [],
+        }));
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          buildingCode,
+          floorNumber: parsedFloor,
+          resolvedShiftCode,
+          previewNextShift,
+          rooms: floorRooms,
+        },
+        PUBLIC_CACHE_HEADERS,
+        true,
+      );
       return;
     }
 
@@ -4712,8 +5837,8 @@ export async function createMockServer(options?: {
         )
         .map((r) => toRoomSummary(r));
 
-      const detail: RoomMapDetail = {
-        room: { ...record.info },
+      const detail = {
+        room: { ...record.info, isEstimated: false },
         desks: record.desks.map((d) => ({
           ...d,
           outletTypes: [...d.outletTypes],
@@ -4721,7 +5846,7 @@ export async function createMockServer(options?: {
         })),
         nearbyAvailableRooms,
       };
-      sendJson(req, res, 200, detail, {}, true);
+      sendJson(req, res, 200, detail, PUBLIC_CACHE_HEADERS, true);
       return;
     }
 
@@ -5253,7 +6378,29 @@ export async function createMockServer(options?: {
 
     if (method === "GET" && pathname === "/api/v1/counters") {
       const buildingCode = parsedUrl.searchParams.get("buildingCode")?.trim() || undefined;
-      sendJson(req, res, 200, formatCounters(buildingCode), {}, true);
+      sendJson(req, res, 200, formatCounters(buildingCode), PUBLIC_CACHE_HEADERS, true);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/lending/policy") {
+      const candidateDurations = [30, 60, 90, 120, 180, 240, 300, 360, 420, 480];
+      const allowedDurationsMinutes = candidateDurations.filter(
+        (m) => m <= lendingSettings.maxLoanDurationMinutes,
+      );
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          allowedDurationsMinutes,
+          defaultDurationMinutes: 120,
+          maxLoanDurationMinutes: lendingSettings.maxLoanDurationMinutes,
+          extensionWindowMinutes: lendingSettings.extensionWindowMinutes,
+          loanReminderMinutes: lendingSettings.loanReminderMinutes,
+        },
+        PUBLIC_CACHE_HEADERS,
+        true,
+      );
       return;
     }
 
@@ -5300,6 +6447,12 @@ export async function createMockServer(options?: {
       const batteryPct = body["laptopBatteryPercent"];
 
       const violations: ValidationViolation[] = [];
+      const parsedRequestedMinutes = validateRequestedLoanMinutes(
+        body["requestedLoanMinutes"],
+        lendingSettings.maxLoanDurationMinutes,
+        violations,
+      );
+      const requestedLoanMinutes = parsedRequestedMinutes ?? 120;
       if (!Number.isInteger(counterId) || counterId <= 0) {
         violations.push({ field: "counterId", message: "must be positive integer" });
       }
@@ -5366,6 +6519,15 @@ export async function createMockServer(options?: {
               );
             }
           }
+          emitStudentLendingEvent({
+            eventType: "HOLD_EXPIRED",
+            studentCode: h.studentCode,
+            holdId: h.holdId,
+            loanId: null,
+            counterCode: h.counterCode,
+            batterySerial: null,
+            occurredAt: new Date(nowMs).toISOString(),
+          });
         }
       }
 
@@ -5414,6 +6576,7 @@ export async function createMockServer(options?: {
         counterCode: counter.code,
         status: "HELD",
         needExtensionCord,
+        requestedLoanMinutes,
         heldAt: new Date(nowMs).toISOString(),
         expiresAt: new Date(nowMs + HOLD_TTL_MS).toISOString(),
         counterId: counter.id,
@@ -5427,9 +6590,19 @@ export async function createMockServer(options?: {
         counterCode: record.counterCode,
         status: record.status,
         needExtensionCord: record.needExtensionCord,
+        requestedLoanMinutes: record.requestedLoanMinutes,
         heldAt: record.heldAt,
         expiresAt: record.expiresAt,
       };
+      emitStudentLendingEvent({
+        eventType: "HOLD_CREATED",
+        studentCode: record.studentCode,
+        holdId: record.holdId,
+        loanId: null,
+        counterCode: record.counterCode,
+        batterySerial: null,
+        occurredAt: record.heldAt,
+      });
       sendJson(req, res, 201, responsePayload);
       return;
     }
@@ -5504,9 +6677,18 @@ export async function createMockServer(options?: {
         counterCode: hold.counterCode,
         status: hold.status,
         needExtensionCord: hold.needExtensionCord,
+        requestedLoanMinutes: hold.requestedLoanMinutes,
         heldAt: hold.heldAt,
         expiresAt: hold.expiresAt,
       };
+      emitStudentLendingEvent({
+        eventType: "HOLD_CANCELLED",
+        studentCode: hold.studentCode,
+        holdId: hold.holdId,
+        loanId: null,
+        counterCode: hold.counterCode,
+        batterySerial: null,
+      });
       sendJson(req, res, 200, responsePayload);
       return;
     }
@@ -5591,16 +6773,31 @@ export async function createMockServer(options?: {
         sendForbidden(req, res, locale, "Cannot extend another student's loan.");
         return;
       }
+      const nowMs = resolveMockLoanNowMs(req);
+      const remainingMs = Date.parse(loan.dueAt) - nowMs;
       if (
         loan.status !== "ACTIVE" ||
         loan.extensionCount >= loan.maxExtensions ||
-        Date.parse(loan.dueAt) <= Date.now()
+        remainingMs <= 0
       ) {
         sendProblem(req, res, {
           status: 409,
           code: "INVALID_STATE_TRANSITION",
           title: "Loan extension denied",
           detail: "Loan is not active, expired, or reached maximum extensions.",
+        });
+        return;
+      }
+      if (remainingMs > lendingSettings.extensionWindowMinutes * 60_000) {
+        sendProblem(req, res, {
+          status: 409,
+          code: "EXTENSION_WINDOW_NOT_OPEN",
+          title: "Extension window not open",
+          detail: localizedMessage(locale, {
+            vi: `Chỉ được gia hạn trong ${lendingSettings.extensionWindowMinutes} phút cuối trước hạn trả.`,
+            en: `Loan extension opens only in the final ${lendingSettings.extensionWindowMinutes} minutes before due time.`,
+            ja: `延長は返却期限の残り${lendingSettings.extensionWindowMinutes}分以内でのみ可能です。`,
+          }),
         });
         return;
       }
@@ -5625,6 +6822,7 @@ export async function createMockServer(options?: {
         batterySerial: loan.batterySerial,
         batteryChargePercent: loan.batteryChargePercent,
         hasExtensionCord: loan.hasExtensionCord,
+        requestedLoanMinutes: loan.requestedLoanMinutes,
         status: loan.status,
         checkedOutAt: loan.checkedOutAt,
         dueAt: loan.dueAt,
@@ -5632,6 +6830,14 @@ export async function createMockServer(options?: {
         extensionCount: loan.extensionCount,
         maxExtensions: loan.maxExtensions,
       };
+      emitStudentLendingEvent({
+        eventType: "LOAN_EXTENDED",
+        studentCode: loan.studentCode,
+        holdId: null,
+        loanId: loan.loanId,
+        counterCode: loan.counterCode,
+        batterySerial: loan.batterySerial,
+      });
       sendJson(req, res, 200, responsePayload);
       return;
     }
@@ -5668,6 +6874,7 @@ export async function createMockServer(options?: {
           batterySerial: l.batterySerial,
           batteryChargePercent: l.batteryChargePercent,
           hasExtensionCord: l.hasExtensionCord,
+          requestedLoanMinutes: l.requestedLoanMinutes,
           status: l.status,
           checkedOutAt: l.checkedOutAt,
           dueAt: l.dueAt,
@@ -5676,6 +6883,81 @@ export async function createMockServer(options?: {
           maxExtensions: l.maxExtensions,
         }));
       sendJson(req, res, 200, { activeHold, activeLoan, history });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/me/lending/events") {
+      const entry = requireStudentOrAdmin(req, res, locale);
+      if (!entry) {
+        return;
+      }
+      const studentCode = resolveStudentScope(entry, req, res, locale, null);
+      if (!studentCode) {
+        return;
+      }
+
+      const corsOrigin = getCorsOrigin(req);
+      res.writeHead(200, {
+        ...OWASP_HEADERS,
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store, no-transform",
+        "X-Accel-Buffering": "no",
+        Pragma: "no-cache",
+        Connection: "keep-alive",
+        ...(corsOrigin
+          ? {
+              "Access-Control-Allow-Origin": corsOrigin,
+              "Access-Control-Allow-Credentials": "true",
+              Vary: "Origin",
+            }
+          : {}),
+      });
+
+      const list = studentSseSubscribers.get(studentCode) ?? [];
+      while (list.length >= MAX_SSE_EMITTERS_PER_STUDENT) {
+        const oldest = list[0];
+        if (!oldest) {
+          break;
+        }
+        closeSseSubscriber(oldest);
+      }
+
+      const sub: StudentSseSubscriber = {
+        id: nextSseSubscriberId++,
+        studentCode,
+        ...(entry.userId !== undefined ? { userId: entry.userId } : {}),
+        username: entry.subject,
+        res,
+        heartbeatTimer: setInterval(() => {
+          if (res.writableEnded || res.destroyed) {
+            closeSseSubscriber(sub);
+            return;
+          }
+          try {
+            res.write(":heartbeat\n\n");
+          } catch {
+            closeSseSubscriber(sub);
+          }
+        }, SSE_HEARTBEAT_INTERVAL_MS),
+      };
+      sub.heartbeatTimer.unref();
+
+      const updatedList = studentSseSubscribers.get(studentCode) ?? [];
+      updatedList.push(sub);
+      studentSseSubscribers.set(studentCode, updatedList);
+
+      const handleDisconnect = () => {
+        closeSseSubscriber(sub);
+      };
+      req.on("close", handleDisconnect);
+      res.on("close", handleDisconnect);
+      res.on("error", handleDisconnect);
+
+      try {
+        res.write('event: connected\ndata: {"status":"connected"}\n\n');
+      } catch {
+        closeSseSubscriber(sub);
+      }
       return;
     }
 
@@ -5837,6 +7119,7 @@ export async function createMockServer(options?: {
           batterySerial: l.batterySerial,
           batteryChargePercent: l.batteryChargePercent,
           hasExtensionCord: l.hasExtensionCord,
+          requestedLoanMinutes: l.requestedLoanMinutes,
           status: l.status,
           checkedOutAt: l.checkedOutAt,
           dueAt: l.dueAt,
@@ -5875,7 +7158,7 @@ export async function createMockServer(options?: {
         return;
       }
       const nowMs = Date.now();
-      const staffHolds: StaffHoldView[] = holds
+      const staffHolds: Array<StaffHoldView & { studentName: string | null }> = holds
         .filter((h) => (scope.counterId === undefined ? true : h.counterId === scope.counterId))
         .filter((h) => h.status === statusFilter)
         .filter((h) => statusFilter !== "HELD" || Date.parse(h.expiresAt) > nowMs)
@@ -5885,15 +7168,629 @@ export async function createMockServer(options?: {
           counterId: h.counterId,
           counterCode: h.counterCode,
           studentCode: h.studentCode,
+          studentName: findStudentDisplayName(h.studentCode),
           pickupCode: h.pickupCode,
           qrPayload: h.qrPayload,
           needExtensionCord: h.needExtensionCord,
           laptopBatteryPercent: h.laptopBatteryPercent ?? null,
+          requestedLoanMinutes: h.requestedLoanMinutes,
           status: h.status,
           heldAt: h.heldAt,
           expiresAt: h.expiresAt,
         }));
       sendJson(req, res, 200, staffHolds, { "Cache-Control": "no-store" });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/staff/checkout-preview") {
+      const staff = requireStaffOrAdmin(req, res, locale);
+      if (!staff) {
+        return;
+      }
+      const counterIdRaw = parsedUrl.searchParams.get("counterId");
+      const studentCodeOrQrRaw = parsedUrl.searchParams.get("studentCodeOrQr");
+      const holdIdRaw = parsedUrl.searchParams.get("holdId");
+      const needExtensionCordRaw = parsedUrl.searchParams.get("needExtensionCord");
+      const requestedLoanMinutesRaw = parsedUrl.searchParams.get("requestedLoanMinutes");
+
+      if (rejectNullByteFields(req, res, [["studentCodeOrQr", studentCodeOrQrRaw]])) {
+        return;
+      }
+
+      const violations: ValidationViolation[] = [];
+      let counterId = -1;
+      if (!counterIdRaw || counterIdRaw.trim().length === 0) {
+        violations.push({ field: "counterId", message: "counterId is required" });
+      } else {
+        const parsedCounter = Number.parseInt(counterIdRaw.trim(), 10);
+        if (
+          !Number.isInteger(parsedCounter) ||
+          parsedCounter <= 0 ||
+          String(parsedCounter) !== counterIdRaw.trim()
+        ) {
+          violations.push({ field: "counterId", message: "must be positive integer" });
+        } else {
+          counterId = parsedCounter;
+        }
+      }
+
+      const studentCodeOrQr = studentCodeOrQrRaw?.trim() ?? "";
+      if (studentCodeOrQr.length === 0) {
+        violations.push({ field: "studentCodeOrQr", message: "must not be blank" });
+      } else if (studentCodeOrQr.length > 255) {
+        violations.push({ field: "studentCodeOrQr", message: "must not exceed 255 characters" });
+      }
+
+      let holdId: number | undefined;
+      if (holdIdRaw !== null && holdIdRaw.trim().length > 0) {
+        const parsedHold = Number.parseInt(holdIdRaw.trim(), 10);
+        if (
+          !Number.isInteger(parsedHold) ||
+          parsedHold <= 0 ||
+          String(parsedHold) !== holdIdRaw.trim()
+        ) {
+          violations.push({ field: "holdId", message: "must be positive integer" });
+        } else {
+          holdId = parsedHold;
+        }
+      }
+
+      let needExtensionCord: boolean | undefined;
+      if (needExtensionCordRaw !== null && needExtensionCordRaw.trim().length > 0) {
+        const normalizedBool = needExtensionCordRaw.trim().toLowerCase();
+        if (normalizedBool === "true") {
+          needExtensionCord = true;
+        } else if (normalizedBool === "false") {
+          needExtensionCord = false;
+        } else {
+          violations.push({ field: "needExtensionCord", message: "must be true or false" });
+        }
+      }
+
+      let requestedLoanMinutes: number | undefined;
+      if (requestedLoanMinutesRaw !== null && requestedLoanMinutesRaw.trim().length > 0) {
+        const parsedMinutes = Number.parseInt(requestedLoanMinutesRaw.trim(), 10);
+        if (String(parsedMinutes) !== requestedLoanMinutesRaw.trim()) {
+          violations.push({
+            field: "requestedLoanMinutes",
+            message: `must be a multiple of 30 between 30 and ${lendingSettings.maxLoanDurationMinutes}`,
+          });
+        } else {
+          requestedLoanMinutes = validateRequestedLoanMinutes(
+            parsedMinutes,
+            lendingSettings.maxLoanDurationMinutes,
+            violations,
+          );
+        }
+      }
+
+      if (violations.length > 0) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Request validation failed",
+            detail: "Checkout preview parameters failed validation.",
+            violations,
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      const scope = resolveScopedCounterId(staff, counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+
+      const normalizedLookup = normalizeCheckoutLookup(studentCodeOrQr);
+      if (normalizedLookup.kind === "INVALID") {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid studentCodeOrQr",
+            detail: "Invalid studentCodeOrQr.",
+            violations: [
+              {
+                field: "studentCodeOrQr",
+                message: "must be valid student code or active hold QR",
+              },
+            ],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      const effectiveHoldId =
+        holdId !== undefined
+          ? holdId
+          : normalizedLookup.kind === "LEGACY_HOLD_URI"
+            ? normalizedLookup.holdId
+            : undefined;
+
+      const nowMs = Date.now();
+      let resolvedStudent = normalizedLookup.studentCode ?? studentCodeOrQr;
+      let linkedHold: InternalHoldRecord | undefined;
+
+      if (effectiveHoldId !== undefined) {
+        const hold = holds.find((h) => h.holdId === effectiveHoldId);
+        if (!hold) {
+          sendProblem(
+            req,
+            res,
+            {
+              status: 404,
+              code: "RESOURCE_NOT_FOUND",
+              title: "Hold not found",
+              detail: `Hold not found: ${effectiveHoldId}`,
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+        if (hold.counterId !== counterId) {
+          sendProblem(
+            req,
+            res,
+            {
+              status: 409,
+              code: "CONFLICT_WRONG_COUNTER",
+              title: "Hold belongs to another counter",
+              detail: "Hold belongs to another counter.",
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+        if (hold.status === "EXPIRED" || (hold.status === "HELD" && Date.parse(hold.expiresAt) <= nowMs)) {
+          sendProblem(
+            req,
+            res,
+            {
+              status: 409,
+              code: "HOLD_EXPIRED",
+              title: "Hold is no longer active",
+              detail: `Hold ${effectiveHoldId} has expired.`,
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+        if (hold.status !== "HELD" || !holdMatchesNormalizedLookup(hold, normalizedLookup)) {
+          sendProblem(
+            req,
+            res,
+            {
+              status: 409,
+              code: "INVALID_STATE_TRANSITION",
+              title: "Hold cannot be previewed",
+              detail: `Hold ${effectiveHoldId} is not valid for this lookup.`,
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+        linkedHold = hold;
+        resolvedStudent = hold.studentCode;
+      } else if (normalizedLookup.kind === "STUDENT_CODE") {
+        const studentCode = normalizedLookup.studentCode ?? studentCodeOrQr;
+        const activeHold = holds.find((h) => h.status === "HELD" && h.studentCode === studentCode);
+        if (activeHold && Date.parse(activeHold.expiresAt) > nowMs) {
+          if (activeHold.counterId !== counterId) {
+            sendProblem(
+              req,
+              res,
+              {
+                status: 409,
+                code: "CONFLICT_WRONG_COUNTER",
+                title: "Hold belongs to another counter",
+                detail: "Hold belongs to another counter.",
+              },
+              { "Cache-Control": "no-store" },
+            );
+            return;
+          }
+          linkedHold = activeHold;
+          resolvedStudent = activeHold.studentCode;
+        } else {
+          resolvedStudent = studentCode;
+        }
+      } else {
+        const matchHoldRecord = (h: InternalHoldRecord): boolean => {
+          if (normalizedLookup.kind === "HOLD_URI") {
+            return (
+              h.qrPayload.toLowerCase() === (normalizedLookup.canonicalQrPayload ?? "").toLowerCase() ||
+              h.pickupCode.toUpperCase() === normalizedLookup.pickupCode
+            );
+          }
+          return h.pickupCode.toUpperCase() === normalizedLookup.pickupCode;
+        };
+
+        const activeHold = holds.find((h) => h.status === "HELD" && matchHoldRecord(h));
+        if (activeHold) {
+          if (
+            normalizedLookup.kind === "HOLD_URI" &&
+            normalizedLookup.studentCode !== activeHold.studentCode
+          ) {
+            sendProblem(
+              req,
+              res,
+              {
+                status: 409,
+                code: "INVALID_STATE_TRANSITION",
+                title: "Hold lookup mismatch",
+                detail: `Hold ${activeHold.holdId} does not match embedded studentCode.`,
+              },
+              { "Cache-Control": "no-store" },
+            );
+            return;
+          }
+          if (activeHold.counterId !== counterId) {
+            sendProblem(
+              req,
+              res,
+              {
+                status: 409,
+                code: "CONFLICT_WRONG_COUNTER",
+                title: "Hold belongs to another counter",
+                detail: "Hold belongs to another counter.",
+              },
+              { "Cache-Control": "no-store" },
+            );
+            return;
+          }
+          if (Date.parse(activeHold.expiresAt) <= nowMs) {
+            sendProblem(
+              req,
+              res,
+              {
+                status: 409,
+                code: "HOLD_EXPIRED",
+                title: "Hold is no longer active",
+                detail: `Hold ${activeHold.holdId} has expired.`,
+              },
+              { "Cache-Control": "no-store" },
+            );
+            return;
+          }
+          linkedHold = activeHold;
+          resolvedStudent = activeHold.studentCode;
+        } else {
+          const historicalHold = holds
+            .filter(matchHoldRecord)
+            .sort((a, b) => b.holdId - a.holdId)[0];
+          if (historicalHold) {
+            if (
+              normalizedLookup.kind === "HOLD_URI" &&
+              normalizedLookup.studentCode !== historicalHold.studentCode
+            ) {
+              sendProblem(
+                req,
+                res,
+                {
+                  status: 409,
+                  code: "INVALID_STATE_TRANSITION",
+                  title: "Hold lookup mismatch",
+                  detail: `Hold ${historicalHold.holdId} does not match embedded studentCode.`,
+                },
+                { "Cache-Control": "no-store" },
+              );
+              return;
+            }
+            if (
+              historicalHold.status === "EXPIRED" ||
+              Date.parse(historicalHold.expiresAt) <= nowMs
+            ) {
+              sendProblem(
+                req,
+                res,
+                {
+                  status: 409,
+                  code: "HOLD_EXPIRED",
+                  title: "Hold is no longer active",
+                  detail: `Hold ${historicalHold.holdId} has expired.`,
+                },
+                { "Cache-Control": "no-store" },
+              );
+              return;
+            }
+            sendProblem(
+              req,
+              res,
+              {
+                status: 409,
+                code: "INVALID_STATE_TRANSITION",
+                title: "Hold cannot be previewed",
+                detail: `Hold ${historicalHold.holdId} has status ${historicalHold.status}.`,
+              },
+              { "Cache-Control": "no-store" },
+            );
+            return;
+          }
+          sendProblem(
+            req,
+            res,
+            {
+              status: 400,
+              code: "VALIDATION_ERROR",
+              title: "Invalid studentCodeOrQr",
+              detail: "Invalid studentCodeOrQr.",
+              violations: [
+                {
+                  field: "studentCodeOrQr",
+                  message: "must be valid student code or active hold QR",
+                },
+              ],
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+      }
+
+      const studentUser = appUsers.find(
+        (u) =>
+          u.role === "ROLE_STUDENT" &&
+          (u.studentCode === resolvedStudent || u.username === resolvedStudent),
+      );
+      const studentName = studentUser?.displayName ?? null;
+      const registeredStudent = Boolean(studentUser && studentUser.enabled);
+
+      if (!linkedHold && !lendingSettings.allowWalkInUnregisteredCheckout && !registeredStudent) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 403,
+            code: "FORBIDDEN_WALK_IN_DISABLED",
+            title: "Unregistered walk-in checkout disabled",
+            detail: localizedMessage(locale, {
+              vi: "Chế độ mượn trực tiếp cho sinh viên chưa đăng ký đang tắt.",
+              en: "Walk-in checkout for unregistered students is disabled.",
+              ja: "未登録学生の直接貸出は現在無効です。",
+            }),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      const counter = counters.find((c) => c.id === counterId);
+      if (!counter) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 404,
+            code: "RESOURCE_NOT_FOUND",
+            title: "Counter not found",
+            detail: `Counter not found: ${counterId}`,
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      if (
+        loans.some(
+          (l) => l.studentCode === resolvedStudent && (l.status === "ACTIVE" || l.status === "OVERDUE"),
+        )
+      ) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 409,
+            code: "ACTIVE_LIMIT_REACHED",
+            title: "Student already has an active loan",
+            detail: "Only one active 100W power bank loan is permitted per student.",
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      const effectiveNeedCord = linkedHold
+        ? linkedHold.needExtensionCord || Boolean(needExtensionCord)
+        : Boolean(needExtensionCord);
+
+      if (!linkedHold) {
+        if (counter.availableBatteries <= 0 || (effectiveNeedCord && counter.availableExtensionCords <= 0)) {
+          sendProblem(
+            req,
+            res,
+            {
+              status: 409,
+              code: "OUT_OF_STOCK",
+              title: "Counter out of stock",
+              detail: `Counter ${counter.code} has insufficient stock for checkout.`,
+              suggestedAlternatives: rankAvailableAlternatives(counter, effectiveNeedCord),
+            },
+            { "Cache-Control": "no-store" },
+          );
+          return;
+        }
+      } else if (
+        needExtensionCord === true &&
+        !linkedHold.needExtensionCord &&
+        counter.availableExtensionCords <= 0
+      ) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 409,
+            code: "OUT_OF_STOCK",
+            title: "Counter out of extension cords",
+            detail: `Counter ${counter.code} has insufficient extension cords for upgrade.`,
+            suggestedAlternatives: rankAvailableAlternatives(counter, true),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      const units = batteryUnitsByCounter.get(counter.id) ?? [];
+      const suggestedUnit = units.find((u) => u.status === "AVAILABLE");
+      if (!suggestedUnit) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 409,
+            code: "OUT_OF_STOCK",
+            title: "Counter out of stock",
+            detail: `Counter ${counter.code} has no available battery units.`,
+            suggestedAlternatives: rankAvailableAlternatives(counter, effectiveNeedCord),
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      const defaultDuration = Math.min(120, lendingSettings.maxLoanDurationMinutes);
+      const fallbackDuration = linkedHold
+        ? Math.min(linkedHold.requestedLoanMinutes || defaultDuration, lendingSettings.maxLoanDurationMinutes)
+        : defaultDuration;
+      const effectiveLoanMinutes = requestedLoanMinutes ?? fallbackDuration;
+      const expectedDueAt = new Date(nowMs + effectiveLoanMinutes * 60_000).toISOString();
+
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          studentCode: resolvedStudent,
+          studentName,
+          registeredStudent,
+          counterId: counter.id,
+          counterCode: counter.code,
+          holdId: linkedHold ? linkedHold.holdId : null,
+          pickupCode: linkedHold ? linkedHold.pickupCode : null,
+          suggestedBatteryUnitId: suggestedUnit.id,
+          suggestedBatterySerial: suggestedUnit.serialCode,
+          suggestedBatteryChargePercent: suggestedUnit.chargePercent,
+          availableBatteries: counter.availableBatteries,
+          totalBatteries: counter.totalBatteries,
+          needExtensionCord: effectiveNeedCord,
+          requestedLoanMinutes: effectiveLoanMinutes,
+          expectedDueAt,
+        },
+        { "Cache-Control": "no-store" },
+      );
+      return;
+    }
+
+    const staffCancelHoldMatch = pathname.match(/^\/api\/v1\/staff\/holds\/(\d+)\/cancel$/);
+    if (method === "POST" && staffCancelHoldMatch) {
+      const staff = requireStaffOrAdmin(req, res, locale);
+      if (!staff) {
+        return;
+      }
+      const holdId = Number.parseInt(staffCancelHoldMatch[1] ?? "0", 10);
+      if (!Number.isInteger(holdId) || holdId <= 0) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid holdId",
+            detail: "holdId must be a positive integer.",
+            violations: [{ field: "holdId", message: "must be positive integer" }],
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      const hold = holds.find((h) => h.holdId === holdId);
+      if (!hold) {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 404,
+            code: "RESOURCE_NOT_FOUND",
+            title: "Hold not found",
+            detail: `Hold not found: ${holdId}`,
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      const scope = resolveScopedCounterId(staff, hold.counterId, req, res, locale);
+      if (!scope.ok) {
+        return;
+      }
+      const nowMs = Date.now();
+      if (hold.status === "EXPIRED" || (hold.status === "HELD" && Date.parse(hold.expiresAt) <= nowMs)) {
+        hold.status = "EXPIRED";
+        sendProblem(
+          req,
+          res,
+          {
+            status: 409,
+            code: "HOLD_EXPIRED",
+            title: "Hold expired",
+            detail: `Hold ${holdId} has already expired.`,
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+      if (hold.status !== "HELD") {
+        sendProblem(
+          req,
+          res,
+          {
+            status: 409,
+            code: "INVALID_STATE_TRANSITION",
+            title: "Hold cannot be cancelled",
+            detail: `Hold ${holdId} is currently ${hold.status}.`,
+          },
+          { "Cache-Control": "no-store" },
+        );
+        return;
+      }
+
+      hold.status = "CANCELLED";
+      const counter = counters.find((c) => c.id === hold.counterId);
+      if (counter) {
+        counter.availableBatteries = Math.min(counter.totalBatteries, counter.availableBatteries + 1);
+        if (hold.needExtensionCord) {
+          counter.availableExtensionCords = Math.min(
+            counter.totalExtensionCords,
+            counter.availableExtensionCords + 1,
+          );
+        }
+      }
+      const responsePayload: HoldResponse = {
+        holdId: hold.holdId,
+        pickupCode: hold.pickupCode,
+        qrPayload: hold.qrPayload,
+        counterCode: hold.counterCode,
+        status: hold.status,
+        needExtensionCord: hold.needExtensionCord,
+        requestedLoanMinutes: hold.requestedLoanMinutes,
+        heldAt: hold.heldAt,
+        expiresAt: hold.expiresAt,
+      };
+      emitStudentLendingEvent({
+        eventType: "HOLD_CANCELLED",
+        studentCode: hold.studentCode,
+        holdId: hold.holdId,
+        loanId: null,
+        counterCode: hold.counterCode,
+        batterySerial: null,
+        occurredAt: new Date(nowMs).toISOString(),
+      });
+      sendJson(req, res, 200, responsePayload, { "Cache-Control": "no-store" });
       return;
     }
 
@@ -5909,6 +7806,9 @@ export async function createMockServer(options?: {
         {
           allowWalkInUnregisteredCheckout: lendingSettings.allowWalkInUnregisteredCheckout,
           maxRestockDelta: lendingSettings.maxRestockDelta,
+          maxLoanDurationMinutes: lendingSettings.maxLoanDurationMinutes,
+          loanReminderMinutes: lendingSettings.loanReminderMinutes,
+          extensionWindowMinutes: lendingSettings.extensionWindowMinutes,
         },
         { "Cache-Control": "no-store" },
       );
@@ -6073,6 +7973,40 @@ export async function createMockServer(options?: {
         isRecord(body) && typeof body["needExtensionCord"] === "boolean"
           ? body["needExtensionCord"]
           : false;
+      const checkoutViolations: ValidationViolation[] = [];
+      const requestedCheckoutMinutes = isRecord(body)
+        ? validateRequestedLoanMinutes(
+            body["requestedLoanMinutes"],
+            lendingSettings.maxLoanDurationMinutes,
+            checkoutViolations,
+          )
+        : undefined;
+      const rawExpectedUnitId = isRecord(body) ? body["expectedBatteryUnitId"] : undefined;
+      let expectedBatteryUnitId: number | undefined;
+      if (rawExpectedUnitId !== undefined && rawExpectedUnitId !== null) {
+        if (
+          typeof rawExpectedUnitId !== "number" ||
+          !Number.isInteger(rawExpectedUnitId) ||
+          rawExpectedUnitId <= 0
+        ) {
+          checkoutViolations.push({
+            field: "expectedBatteryUnitId",
+            message: "must be positive integer",
+          });
+        } else {
+          expectedBatteryUnitId = rawExpectedUnitId;
+        }
+      }
+      if (checkoutViolations.length > 0) {
+        sendProblem(req, res, {
+          status: 400,
+          code: "VALIDATION_ERROR",
+          title: "Request validation failed",
+          detail: "Checkout request fields failed validation.",
+          violations: checkoutViolations,
+        });
+        return;
+      }
 
       if (studentCodeOrQr.length === 0 || !Number.isInteger(counterId) || counterId <= 0) {
         sendProblem(req, res, {
@@ -6197,6 +8131,15 @@ export async function createMockServer(options?: {
                 );
               }
             }
+            emitStudentLendingEvent({
+              eventType: "HOLD_EXPIRED",
+              studentCode: h.studentCode,
+              holdId: h.holdId,
+              loanId: null,
+              counterCode: h.counterCode,
+              batterySerial: null,
+              occurredAt: new Date(nowMs).toISOString(),
+            });
           }
         }
         const activeHold = holds.find((h) => h.status === "HELD" && h.studentCode === studentCode);
@@ -6398,7 +8341,11 @@ export async function createMockServer(options?: {
       }
 
       const checkoutUnits = batteryUnitsByCounter.get(counter.id);
-      const pickedUnit = checkoutUnits?.find((u) => u.status === "AVAILABLE");
+      const pinnedUnit =
+        expectedBatteryUnitId !== undefined
+          ? checkoutUnits?.find((u) => u.id === expectedBatteryUnitId && u.status === "AVAILABLE")
+          : undefined;
+      const pickedUnit = pinnedUnit ?? checkoutUnits?.find((u) => u.status === "AVAILABLE");
       let assignedSerial = `PL-100W-${counter.code}-${nextBatterySerial++}`;
       if (pickedUnit) {
         pickedUnit.status = "LOANED";
@@ -6407,16 +8354,19 @@ export async function createMockServer(options?: {
       syncCounterAvailableFromUnits(counter);
 
       const now = Date.now();
+      const effectiveLoanMinutes =
+        requestedCheckoutMinutes ?? linkedHold?.requestedLoanMinutes ?? 120;
       const loanRecord: InternalLoanRecord = {
         loanId: nextLoanId++,
         studentCode: resolvedStudent,
         counterCode: counter.code,
         batterySerial: assignedSerial,
-        batteryChargePercent: 100,
+        batteryChargePercent: pickedUnit ? pickedUnit.chargePercent : 100,
         hasExtensionCord: hasExt,
+        requestedLoanMinutes: effectiveLoanMinutes,
         status: "ACTIVE",
         checkedOutAt: new Date(now).toISOString(),
-        dueAt: new Date(now + LOAN_TTL_MS).toISOString(),
+        dueAt: new Date(now + effectiveLoanMinutes * 60_000).toISOString(),
         returnedAt: null,
         extensionCount: 0,
         maxExtensions: MAX_LOAN_EXTENSIONS,
@@ -6424,6 +8374,15 @@ export async function createMockServer(options?: {
         holdId: linkedHold?.holdId ?? null,
       };
       loans.push(loanRecord);
+      emitStudentLendingEvent({
+        eventType: "LOAN_CHECKED_OUT",
+        studentCode: loanRecord.studentCode,
+        holdId: linkedHold?.holdId ?? null,
+        loanId: loanRecord.loanId,
+        counterCode: loanRecord.counterCode,
+        batterySerial: loanRecord.batterySerial,
+        occurredAt: loanRecord.checkedOutAt,
+      });
       sendJson(
         req,
         res,
@@ -6435,6 +8394,7 @@ export async function createMockServer(options?: {
           batterySerial: loanRecord.batterySerial,
           batteryChargePercent: loanRecord.batteryChargePercent,
           hasExtensionCord: loanRecord.hasExtensionCord,
+          requestedLoanMinutes: loanRecord.requestedLoanMinutes,
           status: loanRecord.status,
           checkedOutAt: loanRecord.checkedOutAt,
           dueAt: loanRecord.dueAt,
@@ -6576,6 +8536,15 @@ export async function createMockServer(options?: {
           counter.availableExtensionCords + 1,
         );
       }
+      emitStudentLendingEvent({
+        eventType: "LOAN_RETURNED",
+        studentCode: loan.studentCode,
+        holdId: null,
+        loanId: loan.loanId,
+        counterCode: loan.counterCode,
+        batterySerial: loan.batterySerial,
+        occurredAt: loan.returnedAt ?? new Date().toISOString(),
+      });
       sendJson(
         req,
         res,
@@ -6739,6 +8708,14 @@ export async function createMockServer(options?: {
       }
       loan.batterySerial = nextSerial;
       loan.batteryChargePercent = 100;
+      emitStudentLendingEvent({
+        eventType: "LOAN_SWAPPED",
+        studentCode: loan.studentCode,
+        holdId: null,
+        loanId: loan.loanId,
+        counterCode: loan.counterCode,
+        batterySerial: loan.batterySerial,
+      });
       sendJson(
         req,
         res,
@@ -7221,11 +9198,14 @@ export async function createMockServer(options?: {
           displayName,
           studentCode,
           email: null,
+          avatarUrl: null,
+          avatarPublicId: null,
           counterId: resolvedCounter?.id ?? null,
           counterCode: resolvedCounter?.code ?? null,
           authProvider: "LOCAL",
           mustSetPassword: false,
-          googleSub: null,
+          emailVerified: true,
+          emailVerifiedAt: new Date().toISOString(),
           tokenVersion: 1,
           enabled,
           createdAt: new Date().toISOString(),
@@ -7739,21 +9719,68 @@ export async function createMockServer(options?: {
           });
           return;
         }
-        if (!isRecord(body) || typeof body["allowWalkInUnregisteredCheckout"] !== "boolean") {
+        if (!isRecord(body)) {
           sendProblem(req, res, {
             status: 400,
             code: "VALIDATION_ERROR",
             title: "Invalid lending-settings payload",
-            detail: "allowWalkInUnregisteredCheckout boolean is required.",
-            violations: [
-              { field: "allowWalkInUnregisteredCheckout", message: "must be boolean" },
-            ],
+            detail: "Request body must be a JSON object.",
+          });
+          return;
+        }
+        const violations: ValidationViolation[] = [];
+        const walkInRaw = body["allowWalkInUnregisteredCheckout"];
+        if (walkInRaw !== undefined && typeof walkInRaw !== "boolean") {
+          violations.push({ field: "allowWalkInUnregisteredCheckout", message: "must be boolean" });
+        }
+        const maxDurRaw = body["maxLoanDurationMinutes"];
+        if (
+          maxDurRaw !== undefined &&
+          (typeof maxDurRaw !== "number" || !Number.isInteger(maxDurRaw) || maxDurRaw < 60 || maxDurRaw > 480)
+        ) {
+          violations.push({ field: "maxLoanDurationMinutes", message: "must be 60..480" });
+        }
+        const reminderRaw = body["loanReminderMinutes"];
+        if (
+          reminderRaw !== undefined &&
+          (typeof reminderRaw !== "number" || !Number.isInteger(reminderRaw) || reminderRaw < 1 || reminderRaw > 60)
+        ) {
+          violations.push({ field: "loanReminderMinutes", message: "must be 1..60" });
+        }
+        const extWinRaw = body["extensionWindowMinutes"];
+        if (
+          extWinRaw !== undefined &&
+          (typeof extWinRaw !== "number" || !Number.isInteger(extWinRaw) || extWinRaw < 1 || extWinRaw > 30)
+        ) {
+          violations.push({ field: "extensionWindowMinutes", message: "must be 1..30" });
+        }
+        if (
+          walkInRaw === undefined &&
+          maxDurRaw === undefined &&
+          reminderRaw === undefined &&
+          extWinRaw === undefined
+        ) {
+          violations.push({
+            field: "allowWalkInUnregisteredCheckout",
+            message: "at least one lending setting field is required",
+          });
+        }
+        if (violations.length > 0) {
+          sendProblem(req, res, {
+            status: 400,
+            code: "VALIDATION_ERROR",
+            title: "Invalid lending-settings payload",
+            detail: "One or more lending settings fields failed validation.",
+            violations,
           });
           return;
         }
         lendingSettings = {
           ...lendingSettings,
-          allowWalkInUnregisteredCheckout: body["allowWalkInUnregisteredCheckout"],
+          ...(typeof walkInRaw === "boolean" ? { allowWalkInUnregisteredCheckout: walkInRaw } : {}),
+          ...(typeof maxDurRaw === "number" ? { maxLoanDurationMinutes: maxDurRaw } : {}),
+          ...(typeof reminderRaw === "number" ? { loanReminderMinutes: reminderRaw } : {}),
+          ...(typeof extWinRaw === "number" ? { extensionWindowMinutes: extWinRaw } : {}),
           updatedBy: admin.subject,
           updatedAt: new Date().toISOString(),
         };
@@ -7870,6 +9897,7 @@ export async function createMockServer(options?: {
             counterCode: counter.code,
             status: "HELD",
             needExtensionCord,
+            requestedLoanMinutes: 120,
             heldAt: new Date(nowMs).toISOString(),
             expiresAt: new Date(nowMs + HOLD_TTL_MS).toISOString(),
             counterId: counter.id,
@@ -8082,13 +10110,24 @@ export async function createMockServer(options?: {
               detail: "No active power bank loan found to extend.",
             };
           }
-          if (loan.extensionCount >= loan.maxExtensions || Date.parse(loan.dueAt) <= Date.now()) {
+          const nowMs = resolveMockLoanNowMs(req);
+          const remainingMs = Date.parse(loan.dueAt) - nowMs;
+          if (loan.extensionCount >= loan.maxExtensions || remainingMs <= 0) {
             return {
               ok: false,
               status: 409,
               code: "INVALID_STATE_TRANSITION",
               title: "Loan extension denied",
               detail: "Maximum number of loan extensions reached or loan already expired.",
+            };
+          }
+          if (remainingMs > lendingSettings.extensionWindowMinutes * 60_000) {
+            return {
+              ok: false,
+              status: 409,
+              code: "EXTENSION_WINDOW_NOT_OPEN",
+              title: "Extension window not open",
+              detail: `Loan extension opens only in the final ${lendingSettings.extensionWindowMinutes} minutes before due time.`,
             };
           }
           const counter = counters.find((c) => c.id === loan.counterId);
@@ -9315,6 +11354,28 @@ export async function createMockServer(options?: {
           res.end();
           return;
         }
+        if (pathname === "/theme-init.js") {
+          const distThemeInit = path.join(distDir, "theme-init.js");
+          const publicThemeInit = path.resolve(distDir, "..", "public", "theme-init.js");
+          const themeInitPath = existsSync(distThemeInit)
+            ? distThemeInit
+            : existsSync(publicThemeInit)
+              ? publicThemeInit
+              : null;
+          if (themeInitPath) {
+            const payload = readFileSync(themeInitPath);
+            sendRaw(
+              req,
+              res,
+              200,
+              "application/javascript; charset=utf-8",
+              payload,
+              { "Cache-Control": "no-cache" },
+              true,
+            );
+            return;
+          }
+        }
         if (pathname.startsWith("/assets/") || pathname === "/favicon.svg") {
           const relAsset = pathname.replace(/^\/+/, "");
           const safeAsset = path.resolve(distDir, relAsset);
@@ -9381,10 +11442,9 @@ export async function createMockServer(options?: {
     if (method === "GET" && pathname === "/assets/app.js") {
       const js = [
         "export const hustPowerReady = true;",
-        'export const authRoutes = ["/login", "/forgot-password"];',
+        'export const authRoutes = ["/login", "/verify-email", "/forgot-password"];',
         'export const aiRoutes = ["/admin/ai"];',
         'export const aiEndpoints = ["/api/v1/ai/chat", "/api/v1/ai/actions/confirm", "/api/v1/ai/admin/config", "/api/v1/ai/admin/router-status", "/api/v1/ai/admin/usage"];',
-        'export const googleBrandAccent = "var(--pl-brand-google-blue)";',
         "const root = typeof document !== 'undefined' ? document.getElementById('root') : null;",
         "if (root && typeof window !== 'undefined') {",
         "  const langRaw = (() => { try { return window.localStorage.getItem('powerlink.language') || 'vi'; } catch { return 'vi'; } })();",
@@ -9397,11 +11457,11 @@ export async function createMockServer(options?: {
         "  const svgIcon = (d) => '<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"' + d + '\"/></svg>';",
         "  const robotSvg = (cls, size) => '<svg class=\"' + cls + '\" width=\"' + size + '\" height=\"' + size + '\" viewBox=\"0 0 64 64\" aria-hidden=\"true\"><rect x=\"14\" y=\"16\" width=\"36\" height=\"28\" rx=\"14\" fill=\"currentColor\" opacity=\"0.18\" stroke=\"currentColor\" stroke-width=\"2.5\"/><rect x=\"20\" y=\"23\" width=\"24\" height=\"12\" rx=\"6\" fill=\"currentColor\" opacity=\"0.85\"/><circle cx=\"27\" cy=\"29\" r=\"2.5\" fill=\"#ffffff\"/><circle cx=\"37\" cy=\"29\" r=\"2.5\" fill=\"#ffffff\"/><path d=\"M32 8v8M22 48c3-7 17-7 20 0\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\"/></svg>';",
         "  const p = window.location.pathname;",
-        "  const isWs = p === '/map' || p.startsWith('/map/') || p === '/lending' || p.startsWith('/staff') || p.startsWith('/admin');",
+        "  const isWs = p === '/' || p === '/map' || p.startsWith('/map/') || p === '/lending' || p.startsWith('/staff') || p.startsWith('/admin');",
         "  const buildWorkspaceFrame = () => {",
         "    const frame = document.createElement('div');",
         "    frame.className = 'pl-app-route-frame' + (isWs ? ' pl-has-ws-bars' : '');",
-        "    const hdrCtrl = '<div class=\"pl-header-actions\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn pl-ws-theme-switch\" role=\"switch\" aria-checked=\"false\" aria-label=\"Theme\">Theme</button><div class=\"pl-ws-lang-picker\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn pl-ws-lang-trigger\" aria-expanded=\"false\" aria-label=\"Language\">' + lang.toUpperCase() + '</button></div></div>';",
+        "    const hdrCtrl = '<div class=\"pl-header-actions\"><div class=\"pl-ws-lang-picker\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn pl-ws-lang-trigger\" aria-expanded=\"false\" aria-label=\"Language\">' + lang.toUpperCase() + '</button></div><div class=\"pl-ws-account-dropdown\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn pl-ws-account-trigger\" aria-haspopup=\"menu\" aria-expanded=\"false\" aria-label=\"Account\">Menu</button></div></div>';",
         "    const footerHtml = '<footer class=\"pl-footer\"><div class=\"pl-footer-inner pl-ws-footer-inner\"><span>HustPower HUST</span><a href=\"/lending\">100W</a></div></footer>';",
         "    if (p === '/403' || p === '/admin/overview') {",
         "      frame.innerHTML = '<main class=\"pl-main\"><a class=\"pl-btn pl-btn-primary\" href=\"/map\">Back</a></main>';",
@@ -9411,7 +11471,7 @@ export async function createMockServer(options?: {
         "      frame.innerHTML = '<header class=\"pl-ws-header\">' + hdrCtrl + '</header><main class=\"pl-main\"><div class=\"pl-admin-ai-grid\"><div class=\"pl-admin-ai-header\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn pl-btn-responsive\" aria-label=\"' + L.refresh + '\">' + svgIcon('M4 12a8 8 0 0 1 14-5M20 4v5h-5') + '<span class=\"pl-btn-label\">' + L.refresh + '</span></button></div><svg class=\"pl-admin-ai-chart\" viewBox=\"0 0 320 120\" width=\"320\" height=\"120\"><rect x=\"12\" y=\"24\" width=\"36\" height=\"76\"></rect></svg></div></main>' + footerHtml;",
         "    } else if (p.startsWith('/staff')) {",
         "      frame.innerHTML = '<header class=\"pl-ws-header\">' + hdrCtrl + '</header><main class=\"pl-main\"><div class=\"pl-ws-staff-btn-pair\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\">Checkout</button><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\">Return</button></div></main>' + footerHtml;",
-        "    } else if (p.startsWith('/map')) {",
+        "    } else if (p === '/' || p.startsWith('/map')) {",
         "      frame.innerHTML = '<header class=\"pl-ws-header\"><form class=\"pl-ws-student-form\"><input class=\"pl-ws-input\" aria-label=\"Student ID\" /><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\">Apply</button></form><div class=\"pl-ws-mobile-controls\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\" aria-label=\"Toggle\">v</button></div>' + hdrCtrl + '</header><main class=\"pl-main\"><form class=\"pl-ws-search-form\"><input class=\"pl-ws-input\" aria-label=\"' + L.search + '\" /><button type=\"submit\" class=\"pl-btn pl-btn-primary pl-ws-compact-btn pl-btn-responsive\" aria-label=\"' + L.search + '\">' + svgIcon('M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-3.5-3.5') + '<span class=\"pl-btn-label\">' + L.search + '</span></button><button type=\"button\" class=\"pl-btn pl-ws-compact-btn pl-ws-filter-mobile-toggle pl-btn-responsive\" aria-label=\"' + L.filters + '\">' + svgIcon('M4 6h16M7 12h10M10 18h4') + '<span class=\"pl-btn-label\">' + L.filters + '</span></button><button type=\"button\" class=\"pl-btn pl-ws-compact-btn pl-btn-responsive pl-ws-clear-btn\" style=\"display:none\" aria-label=\"' + L.clear + '\">' + svgIcon('M6 6l12 12M18 6L6 18') + '<span class=\"pl-btn-label\">' + L.clear + '</span></button></form><div class=\"pl-spatial-segmented\"><button type=\"button\" class=\"pl-spatial-seg-btn\" aria-pressed=\"true\">2D</button><button type=\"button\" class=\"pl-spatial-seg-btn\" aria-pressed=\"false\">3D</button></div></main><nav class=\"pl-ws-mobile-nav\" aria-label=\"Hust Power\"><button type=\"button\" class=\"pl-ws-mobile-nav-btn\">Map</button><button type=\"button\" class=\"pl-ws-mobile-nav-btn\">100W</button></nav>' + footerHtml;",
         "      const searchForm = frame.querySelector('.pl-ws-search-form');",
         "      const searchInput = searchForm && searchForm.querySelector('input');",
@@ -9425,11 +11485,40 @@ export async function createMockServer(options?: {
         "    } else {",
         "      frame.innerHTML = '<header class=\"pl-ws-header\"><form class=\"pl-ws-student-form\"><input class=\"pl-ws-input\" aria-label=\"Student ID\" /><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\">Apply</button></form><div class=\"pl-ws-mobile-controls\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\" aria-label=\"Toggle\">v</button></div>' + hdrCtrl + '</header><main class=\"pl-main\"><section class=\"pl-ws-extend-actions\"><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\">+30m</button><button type=\"button\" class=\"pl-btn pl-ws-compact-btn\">+60m</button></section><div class=\"pl-ws-counter-alt\"><span>TQB-T3</span></div></main><nav class=\"pl-ws-mobile-nav\" aria-label=\"Hust Power\"><button type=\"button\" class=\"pl-ws-mobile-nav-btn\">Map</button><button type=\"button\" class=\"pl-ws-mobile-nav-btn\">100W</button></nav>' + footerHtml;",
         "    }",
-        "    const themeBtn = frame.querySelector('.pl-ws-theme-switch');",
-        "    if (themeBtn) {",
-        "      themeBtn.addEventListener('click', () => {",
-        "        const next = themeBtn.getAttribute('aria-checked') !== 'true';",
-        "        themeBtn.setAttribute('aria-checked', next ? 'true' : 'false');",
+        "    const accountTrigger = frame.querySelector('.pl-ws-account-trigger');",
+        "    const accountDropdown = frame.querySelector('.pl-ws-account-dropdown');",
+        "    if (accountTrigger && accountDropdown) {",
+        "      let accountMenu = null;",
+        "      let themeDark = false;",
+        "      const closeAccountMenu = () => {",
+        "        if (accountMenu) { accountMenu.remove(); accountMenu = null; }",
+        "        accountTrigger.setAttribute('aria-expanded', 'false');",
+        "        document.removeEventListener('keydown', onAccountEsc);",
+        "        document.removeEventListener('pointerdown', onAccountOutside, true);",
+        "      };",
+        "      const onAccountEsc = (ev) => { if (ev.key === 'Escape') { closeAccountMenu(); } };",
+        "      const onAccountOutside = (ev) => { if (ev.target instanceof Node && !accountDropdown.contains(ev.target)) { closeAccountMenu(); } };",
+        "      accountTrigger.addEventListener('click', () => {",
+        "        if (accountMenu) { closeAccountMenu(); return; }",
+        "        accountMenu = document.createElement('div');",
+        "        accountMenu.className = 'pl-ws-dropdown-menu pl-ws-account-menu';",
+        "        accountMenu.setAttribute('role', 'menu');",
+        "        const switchBtn = document.createElement('button');",
+        "        switchBtn.type = 'button';",
+        "        switchBtn.className = 'pl-ws-dropdown-item pl-ws-menu-theme-switch';",
+        "        switchBtn.setAttribute('role', 'switch');",
+        "        switchBtn.setAttribute('aria-checked', themeDark ? 'true' : 'false');",
+        "        switchBtn.setAttribute('data-testid', 'header-menu-theme-switch');",
+        "        switchBtn.textContent = 'Dark mode';",
+        "        switchBtn.addEventListener('click', () => {",
+        "          themeDark = !themeDark;",
+        "          switchBtn.setAttribute('aria-checked', themeDark ? 'true' : 'false');",
+        "        });",
+        "        accountMenu.appendChild(switchBtn);",
+        "        accountDropdown.appendChild(accountMenu);",
+        "        accountTrigger.setAttribute('aria-expanded', 'true');",
+        "        document.addEventListener('keydown', onAccountEsc);",
+        "        document.addEventListener('pointerdown', onAccountOutside, true);",
         "      });",
         "    }",
         "    const langTrigger = frame.querySelector('.pl-ws-lang-trigger');",
@@ -9546,16 +11635,17 @@ export async function createMockServer(options?: {
         "  };",
         "  const fetchMe = () => {",
         "    if (typeof fetch !== 'function') return Promise.resolve(null);",
-        "    return fetch('/api/v1/auth/me', { credentials: 'include' })",
+        "    return fetch('/api/v1/auth/session', { credentials: 'include' })",
         "      .then(async (r) => {",
-        "        if (r.status === 401) {",
+        "        if (!r || r.status !== 200) return null;",
+        "        const probe = await r.json();",
+        "        if (probe && probe.authenticated && probe.user) return { user: probe.user };",
+        "        if (probe && probe.canRefresh) {",
         "          const ref = await fetch('/api/v1/auth/refresh', { method: 'POST', credentials: 'include' });",
-        "          if (ref && ref.status === 200) return fetch('/api/v1/auth/me', { credentials: 'include' });",
-        "          return null;",
+        "          if (ref && ref.status === 200) return ref.json();",
         "        }",
-        "        return r;",
+        "        return null;",
         "      })",
-        "      .then((r) => (r && r.status === 200 ? r.json() : null))",
         "      .catch(() => null);",
         "  };",
         "  if (isWs) {",
@@ -9582,20 +11672,15 @@ export async function createMockServer(options?: {
         "    try { window.sessionStorage.setItem(seenKey, '1'); } catch {}",
         "    const splash = document.createElement('div');",
         "    splash.className = 'pl-splash-overlay';",
-        "    splash.setAttribute('role', 'region');",
-        "    splash.setAttribute('aria-label', 'Hust Power');",
-        "    splash.innerHTML = '<div class=\"pl-splash-ambient-aura\" aria-hidden=\"true\"></div><div class=\"pl-splash-stage\"><div class=\"pl-splash-emblem-stage\"><svg class=\"pl-splash-logo-svg\" width=\"128\" height=\"128\" viewBox=\"0 0 128 128\" aria-hidden=\"true\"><path d=\"M24 104C36 44 92 44 104 104\" fill=\"none\" stroke=\"#a6192e\" stroke-width=\"8\" stroke-linecap=\"round\"/><path d=\"M68 28L48 68h16l-4 32 24-40H68V28z\" fill=\"#a6192e\"/></svg></div><div class=\"pl-splash-wordmark-group\"><h2 class=\"pl-splash-wordmark\">Hust Power</h2><div class=\"pl-splash-energy-sweep\" aria-hidden=\"true\"></div><p class=\"pl-splash-subtitle\">HUST Campus Power</p></div></div><button type=\"button\" class=\"pl-btn pl-splash-skip-btn\" aria-label=\"' + L.skip + '\"><span>' + L.skip + '</span></button>';",
+        "    splash.setAttribute('aria-hidden', 'true');",
+        "    splash.style.pointerEvents = 'none';",
+        "    splash.innerHTML = '<div class=\"pl-splash-ambient-aura\" aria-hidden=\"true\"></div><div class=\"pl-splash-stage\"><div class=\"pl-splash-emblem-stage\"><svg class=\"pl-splash-logo-svg\" width=\"128\" height=\"128\" viewBox=\"0 0 128 128\" aria-hidden=\"true\"><path d=\"M24 104C36 44 92 44 104 104\" fill=\"none\" stroke=\"#a6192e\" stroke-width=\"8\" stroke-linecap=\"round\"/><path d=\"M68 28L48 68h16l-4 32 24-40H68V28z\" fill=\"#a6192e\"/></svg></div><div class=\"pl-splash-wordmark-group\"><h2 class=\"pl-splash-wordmark\">Hust Power</h2><div class=\"pl-splash-energy-sweep\" aria-hidden=\"true\"></div><p class=\"pl-splash-subtitle\">HUST Campus Power</p></div></div>';",
         "    document.body.appendChild(splash);",
         "    let splashTimer = 0;",
         "    const dismissSplash = () => {",
         "      if (splashTimer) { window.clearTimeout(splashTimer); splashTimer = 0; }",
-        "      document.removeEventListener('keydown', onSplashKey);",
         "      splash.remove();",
         "    };",
-        "    const onSplashKey = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); dismissSplash(); } };",
-        "    document.addEventListener('keydown', onSplashKey);",
-        "    const skipBtn = splash.querySelector('.pl-splash-skip-btn');",
-        "    if (skipBtn) skipBtn.addEventListener('click', dismissSplash);",
         "    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;",
         "    if (reduced) {",
         "      window.requestAnimationFrame(dismissSplash);",
@@ -9621,7 +11706,7 @@ export async function createMockServer(options?: {
     if (method === "GET" && pathname === "/assets/app.css") {
       const css = [
         '@font-face { font-family: "Be Vietnam Pro"; src: url("/assets/be-vietnam-pro.woff2") format("woff2"); font-display: swap; }',
-        ":root { --pl-bg-canvas: #f6f6f3; --pl-bg-surface: #ffffff; --pl-bg-subtle: #efefe9; --pl-ink: #111827; --pl-text-primary: #111827; --pl-text-secondary: #4b5563; --pl-border-subtle: #d1d5db; --pl-border-control: #6b7280; --pl-brand-primary: #a6192e; --pl-brand-accent: #b45309; --pl-brand-subtle: #fceeef; --pl-text-inverse: #ffffff; --pl-touch-min: 44px; --pl-brand-google-blue: #4285f4; --pl-brand-google-green: #34a853; --pl-brand-google-yellow: #fbbc05; --pl-brand-google-red: #ea4335; }",
+        ":root { --pl-bg-canvas: #f6f6f3; --pl-bg-surface: #ffffff; --pl-bg-subtle: #efefe9; --pl-ink: #111827; --pl-text-primary: #111827; --pl-text-secondary: #4b5563; --pl-border-subtle: #d1d5db; --pl-border-control: #6b7280; --pl-brand-primary: #a6192e; --pl-brand-accent: #b45309; --pl-brand-subtle: #fceeef; --pl-text-inverse: #ffffff; --pl-touch-min: 44px; }",
         "*, *::before, *::after { box-sizing: border-box; }",
         "html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; background: var(--pl-bg-canvas); color: var(--pl-text-primary); font-family: \"Be Vietnam Pro\", sans-serif; }",
         ".pl-main { width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px; }",
@@ -9643,14 +11728,13 @@ export async function createMockServer(options?: {
         ".pl-ws-counter-alt { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; }",
         ".pl-ws-staff-btn-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }",
         ".pl-ws-extend-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }",
-        ".pl-splash-overlay { position: fixed; inset: 0; z-index: 95; overflow: hidden; display: grid; place-items: center; padding: 20px; background: var(--pl-bg-canvas); color: var(--pl-text-primary); }",
+        ".pl-splash-overlay { position: fixed; inset: 0; z-index: 95; overflow: hidden; display: grid; place-items: center; padding: 20px; pointer-events: none; background: var(--pl-bg-canvas); color: var(--pl-text-primary); }",
         ".pl-splash-ambient-aura { position: absolute; inset: 0; pointer-events: none; background-image: radial-gradient(ellipse 68% 54% at 50% 38%, rgba(166, 25, 46, 0.13) 0%, transparent 68%), radial-gradient(ellipse 52% 40% at 50% 60%, rgba(180, 83, 9, 0.09) 0%, transparent 72%); }",
         ".pl-splash-stage { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 20px; }",
         ".pl-splash-emblem-stage { width: 136px; height: 136px; display: grid; place-items: center; }",
         ".pl-splash-wordmark { margin: 0; font-size: clamp(2.75rem, 5.5vw, 4.5rem); font-weight: 800; line-height: 1.05; }",
         ".pl-splash-energy-sweep { width: min(320px, 76%); height: 3px; border-radius: 999px; background: linear-gradient(90deg, transparent 0%, var(--pl-brand-primary) 50%, transparent 100%); }",
         ".pl-splash-subtitle { margin: 0; font-size: 14px; color: var(--pl-text-secondary); }",
-        ".pl-splash-skip-btn { position: absolute; top: 16px; right: 16px; z-index: 2; min-width: var(--pl-touch-min); min-height: var(--pl-touch-min); }",
         ".pl-ai-floating-trigger { position: fixed; right: 16px; bottom: 16px; z-index: 40; width: 56px; height: 56px; min-width: var(--pl-touch-min); min-height: var(--pl-touch-min); padding: 0; border-radius: 9999px; }",
         ".pl-ai-robot-motion .pl-ai-robot-svg { display: block; width: 32px; height: 32px; pointer-events: none; }",
         ".pl-ai-header-avatar .pl-ai-robot-svg { display: block; width: 24px; height: 24px; pointer-events: none; }",
@@ -9677,8 +11761,8 @@ export async function createMockServer(options?: {
         ".pl-admin-ai-chart { width: 100%; max-width: 100%; height: auto; display: block; }",
         ".pl-ws-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; background: var(--pl-bg-surface); border-bottom: 1px solid var(--pl-border-subtle); }",
         ".pl-header-actions { display: inline-flex; align-items: center; gap: 8px; }",
-        ".pl-ws-lang-picker { position: relative; display: inline-flex; }",
-        ".pl-ws-lang-menu { position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 60; background: var(--pl-bg-surface); border: 1px solid var(--pl-border-control); border-radius: 6px; padding: 4px; display: flex; flex-direction: column; gap: 4px; }",
+        ".pl-ws-lang-picker, .pl-ws-account-dropdown { position: relative; display: inline-flex; }",
+        ".pl-ws-lang-menu, .pl-ws-account-menu { position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 60; background: var(--pl-bg-surface); border: 1px solid var(--pl-border-control); border-radius: 6px; padding: 4px; display: flex; flex-direction: column; gap: 4px; min-width: 140px; }",
         ".pl-app-route-frame { min-height: 100dvh; display: flex; flex-direction: column; }",
         ".pl-app-route-frame > .pl-main { flex: 1 0 auto; }",
         ".pl-footer { padding: 12px 16px; border-top: 1px solid var(--pl-border-subtle); background: var(--pl-bg-surface); }",
@@ -9706,6 +11790,30 @@ export async function createMockServer(options?: {
         "font/woff2",
         Buffer.from("wOF2mockfontpayload"),
         { "Cache-Control": "public, max-age=31536000, immutable" },
+        true,
+      );
+      return;
+    }
+
+    if (method === "GET" && pathname === "/theme-init.js") {
+      const publicThemeInit = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "..",
+        "..",
+        "frontend",
+        "public",
+        "theme-init.js",
+      );
+      const themePayload = existsSync(publicThemeInit)
+        ? readFileSync(publicThemeInit)
+        : "(function(){})();\n";
+      sendRaw(
+        req,
+        res,
+        200,
+        "application/javascript; charset=utf-8",
+        themePayload,
+        { "Cache-Control": "no-cache" },
         true,
       );
       return;
@@ -9831,8 +11939,9 @@ export async function createMockServer(options?: {
     setMockTimeIct: (hhmm: string | null) => {
       mockTimeIct = hhmm;
     },
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: () => {
+      closeAllStudentSseSubscribers();
+      return new Promise<void>((resolve, reject) => {
         server.close((err) => {
           if (err) {
             reject(err);
@@ -9840,7 +11949,8 @@ export async function createMockServer(options?: {
             resolve();
           }
         });
-      }),
+      });
+    },
   };
 }
 

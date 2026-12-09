@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import {
-  extractSessionCookie,
   generateSyntheticStudentCode,
   hasCacheDirective,
   HttpClient,
@@ -12,6 +11,7 @@ import {
   discoverHtmlAssets,
   obtainAdminToken,
   obtainStaffToken,
+  registerAndVerifyStudent,
 } from "../tier1/_helpers.js";
 
 await describe("Tier 2 Feature #10 — Nginx Cache Policy, Gzip, Method Guard & OWASP Consistency", async () => {
@@ -61,8 +61,16 @@ await describe("Tier 2 Feature #10 — Nginx Cache Policy, Gzip, Method Guard & 
     );
     assert.equal(regRes.status, 201);
     assert.equal(hasCacheDirective(regRes.headers.get("cache-control"), "no-store"), true);
-    const studentToken = regRes.json?.token ?? "";
-    const cookie = extractSessionCookie(regRes.headers) ?? "";
+
+    const nlvCode = generateSyntheticStudentCode("T2NLV");
+    const { token: studentToken, sessionCookie: cookie } = await registerAndVerifyStudent(client, {
+      studentCode: nlvCode,
+      displayName: "Nginx NoStore Verified Student",
+      email: `${nlvCode.toLowerCase()}@sis.hust.edu.vn`,
+      password: "NginxNoStore!2026",
+      target: "base",
+    });
+    assert.ok(studentToken.length > 0 && cookie.length > 0);
 
     const [staffToken, adminToken] = await Promise.all([
       obtainStaffToken(client),
