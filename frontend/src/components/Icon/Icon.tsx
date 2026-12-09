@@ -46,6 +46,10 @@ export const ICON_NAMES = [
   'pl-plus',
   'pl-camera',
   'pl-upload',
+  'pl-key',
+  'pl-trash',
+  'pl-wifi-off',
+  'pl-floorplan',
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -296,6 +300,30 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
     <>
       <path d="M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
       <path d="M12 3.5v11.5M7.5 8L12 3.5 16.5 8" />
+    </>
+  ),
+  'pl-key': (
+    <>
+      <circle cx="8" cy="14" r="4" />
+      <path d="M11 11l8.5-8.5M17 5l2.5 2.5M14.5 7.5l2 2" />
+    </>
+  ),
+  'pl-trash': (
+    <>
+      <path d="M4 6.5h16M9.5 6.5V4.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2" />
+      <path d="M6.5 6.5l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5" />
+    </>
+  ),
+  'pl-wifi-off': (
+    <>
+      <path d="M3 3l18 18" />
+      <path d="M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5.2-2.6M15.8 10.7A10 10 0 0 1 19 13M12 19.5h.01" />
+    </>
+  ),
+  'pl-floorplan': (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="1.5" />
+      <path d="M3 11h7v9M10 11h5M15 4v10h6" />
     </>
   ),
 };

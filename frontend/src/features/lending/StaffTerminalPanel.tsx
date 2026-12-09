@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import {
+  getStaffCheckoutPreview,
   getStaffCounterUnits,
   getStaffHolds,
   getStaffLendingSettings,
@@ -19,6 +20,7 @@ import {
   isAbortError,
   lookupStaffLoans,
   patchStaffCounterUnit,
+  staffCancelHold,
   staffCheckoutLoan,
   staffRestockCounter,
   staffReturnLoan,
@@ -30,14 +32,17 @@ import type {
   CounterSummary,
   LoanResponse,
   ReturnedUnitStatus,
+  StaffCheckoutPreview,
   StaffHoldView,
   StaffLendingSettingsView,
   StaffLoanLookupView,
 } from '../../api/types';
 import { Icon } from '../../components/Icon';
+import { Select, type SelectOption } from '../../components/Select';
 import { translateProblemError, useI18n, type LanguageCode } from '../../i18n';
 import { useAuth } from '../auth';
 import type { StaffSession, WorkspaceController } from '../workspace';
+import { StaffCheckoutConfirmModal } from './StaffCheckoutConfirmModal';
 import type { QrScannerMode } from './QrScannerModal';
 import {
   normalizeParsedQrValue,
@@ -56,6 +61,16 @@ export interface StaffTerminalPanelProps {
 interface StaffTerminalSessionBodyProps {
   readonly workspace: WorkspaceController;
   readonly staffSession: StaffSession;
+}
+
+interface PendingCheckoutRequest {
+  readonly source: 'hold' | 'terminal';
+  readonly studentCodeOrQr: string;
+  readonly counterId: number;
+  readonly holdId?: number;
+  readonly needExtensionCord?: boolean;
+  readonly requestedLoanMinutes?: number;
+  readonly preview: StaffCheckoutPreview;
 }
 
 function formatScanPreviewLabel(
@@ -201,6 +216,7 @@ function StaffTerminalSessionBody({
   const studentOrQrId = useId();
   const holdIdInputId = useId();
   const checkoutCordId = useId();
+  const checkoutDurationId = useId();
   const checkoutUploadInputId = useId();
   const returnLookupInputId = useId();
   const loanIdInputId = useId();
@@ -214,6 +230,14 @@ function StaffTerminalSessionBody({
   const [studentOrQr, setStudentOrQr] = useState<string>('');
   const [holdIdDraft, setHoldIdDraft] = useState<string>('');
   const [checkoutNeedCord, setCheckoutNeedCord] = useState<boolean>(false);
+  const effectivePolicy = workspace.lendingPolicy ?? {
+    allowedDurationsMinutes: [30, 60, 90, 120],
+    defaultDurationMinutes: 120,
+    maxLoanDurationMinutes: 120,
+    extensionWindowMinutes: 5,
+    loanReminderMinutes: 5,
+  };
+  const [checkoutDurationMinutes, setCheckoutDurationMinutes] = useState<string>('');
 
   const [returnLookupQuery, setReturnLookupQuery] = useState<string>('');
   const [matchedReturnLoan, setMatchedReturnLoan] = useState<
@@ -247,6 +271,11 @@ function StaffTerminalSessionBody({
   const [scannerOpen, setScannerOpen] = useState<boolean>(false);
   const [scannerMode, setScannerMode] = useState<QrScannerMode>('checkout');
   const [scannerInitialError, setScannerInitialError] = useState<string | null>(null);
+
+  const [pendingCheckout, setPendingCheckout] = useState<PendingCheckoutRequest | null>(null);
+  const [confirmModalError, setConfirmModalError] = useState<string | null>(null);
+  const [isConfirmSubmitting, setIsConfirmSubmitting] = useState<boolean>(false);
+  const confirmSubmittingRef = useRef<boolean>(false);
 
   const checkoutSubmitRef = useRef<HTMLButtonElement | null>(null);
   const checkoutUploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -650,6 +679,7 @@ function StaffTerminalSessionBody({
     setIsBusy(true);
     setSuccessMessage(null);
     setCheckoutInlineError(null);
+    setConfirmModalError(null);
     try {
       const parsedHoldId =
         holdIdDraft.trim() !== '' && Number.isFinite(Number(holdIdDraft))
@@ -657,29 +687,31 @@ function StaffTerminalSessionBody({
           : parsed.kind === 'legacy-hold' && parsed.holdId !== undefined
             ? parsed.holdId
             : undefined;
-      const loan = await staffCheckoutLoan(
+      const parsedDuration =
+        checkoutDurationMinutes !== '' ? Number(checkoutDurationMinutes) : undefined;
+      const preview = await getStaffCheckoutPreview(
         {
-          studentCodeOrQr: normalizedLookup,
           counterId: activeCounterId,
+          studentCodeOrQr: normalizedLookup,
           holdId: parsedHoldId,
           needExtensionCord: checkoutNeedCord,
+          ...(parsedDuration !== undefined && Number.isFinite(parsedDuration)
+            ? { requestedLoanMinutes: parsedDuration }
+            : {}),
         },
         apiClient,
       );
-      upsertTrackedLoan(loan);
-      setLoanIdDraft(String(loan.loanId));
-      setSuccessMessage(t.staff.actionSuccessCheckout(loan.loanId, loan.batterySerial));
-      setActionBanner(null);
-      setStudentOrQr('');
-      setHoldIdDraft('');
-      await Promise.all([
-        refreshCounters(),
-        loadStaffLoans(activeCounterId),
-        refreshCounterOperationalData(activeCounterId),
-      ]);
-      if (studentCode) {
-        void refreshStudentState(studentCode);
-      }
+      setPendingCheckout({
+        source: 'terminal',
+        studentCodeOrQr: normalizedLookup,
+        counterId: activeCounterId,
+        holdId: preview.holdId ?? parsedHoldId,
+        needExtensionCord: checkoutNeedCord,
+        ...(parsedDuration !== undefined && Number.isFinite(parsedDuration)
+          ? { requestedLoanMinutes: parsedDuration }
+          : {}),
+        preview,
+      });
     } catch (error) {
       setCheckoutInlineError(translateProblemError(t, error));
       handleApiError(error, 'staff');
@@ -697,30 +729,135 @@ function StaffTerminalSessionBody({
     setIsBusy(true);
     setSuccessMessage(null);
     setHoldsInlineError(null);
+    setConfirmModalError(null);
     try {
-      const created = await staffCheckoutLoan(
+      const lookup = hold.qrPayload || hold.studentCode;
+      const preview = await getStaffCheckoutPreview(
         {
-          studentCodeOrQr: hold.qrPayload || hold.studentCode,
           counterId: activeCounterId,
+          studentCodeOrQr: lookup,
           holdId: hold.holdId,
           needExtensionCord: hold.needExtensionCord,
+          ...(hold.requestedLoanMinutes !== undefined
+            ? { requestedLoanMinutes: hold.requestedLoanMinutes }
+            : {}),
         },
         apiClient,
       );
-      upsertTrackedLoan(created);
-      setSuccessMessage(
-        t.staff.actionSuccessCheckout(created.loanId, created.batterySerial),
+      setPendingCheckout({
+        source: 'hold',
+        studentCodeOrQr: lookup,
+        counterId: activeCounterId,
+        holdId: hold.holdId,
+        needExtensionCord: hold.needExtensionCord,
+        ...(hold.requestedLoanMinutes !== undefined
+          ? { requestedLoanMinutes: hold.requestedLoanMinutes }
+          : {}),
+        preview,
+      });
+    } catch (error) {
+      setHoldsInlineError(translateProblemError(t, error));
+      handleApiError(error, 'staff');
+      void Promise.all([
+        refreshCounters(),
+        loadStaffLoans(activeCounterId),
+        refreshCounterOperationalData(activeCounterId),
+      ]);
+    } finally {
+      isBusyRef.current = false;
+      setIsBusy(false);
+    }
+  };
+
+  const handleCloseCheckoutConfirmModal = useCallback(() => {
+    if (!confirmSubmittingRef.current) {
+      setPendingCheckout(null);
+      setConfirmModalError(null);
+    }
+  }, []);
+
+  const handleConfirmCheckout = async () => {
+    if (!pendingCheckout || confirmSubmittingRef.current || isConfirmSubmitting) {
+      return;
+    }
+    confirmSubmittingRef.current = true;
+    setIsConfirmSubmitting(true);
+    setConfirmModalError(null);
+    try {
+      const loan = await staffCheckoutLoan(
+        {
+          studentCodeOrQr: pendingCheckout.studentCodeOrQr,
+          counterId: pendingCheckout.counterId,
+          holdId: pendingCheckout.holdId,
+          needExtensionCord: pendingCheckout.needExtensionCord,
+          ...(pendingCheckout.requestedLoanMinutes !== undefined
+            ? { requestedLoanMinutes: pendingCheckout.requestedLoanMinutes }
+            : {}),
+          expectedBatteryUnitId: pendingCheckout.preview.suggestedBatteryUnitId,
+        },
+        apiClient,
       );
+      upsertTrackedLoan(loan);
+      setLoanIdDraft(String(loan.loanId));
+      setSuccessMessage(t.staff.actionSuccessCheckout(loan.loanId, loan.batterySerial));
+      setActionBanner(null);
+      if (pendingCheckout.source === 'terminal') {
+        setStudentOrQr('');
+        setHoldIdDraft('');
+      }
+      const completedCounterId = pendingCheckout.counterId;
+      setPendingCheckout(null);
+      setConfirmModalError(null);
+      await Promise.all([
+        refreshCounters(),
+        loadStaffLoans(completedCounterId),
+        refreshCounterOperationalData(completedCounterId),
+      ]);
+      if (studentCode) {
+        void refreshStudentState(studentCode);
+      }
+    } catch (error) {
+      setConfirmModalError(translateProblemError(t, error));
+      handleApiError(error, 'staff');
+      void Promise.all([
+        refreshCounters(),
+        loadStaffLoans(pendingCheckout.counterId),
+        refreshCounterOperationalData(pendingCheckout.counterId),
+      ]);
+    } finally {
+      confirmSubmittingRef.current = false;
+      setIsConfirmSubmitting(false);
+    }
+  };
+
+  const handleCancelPendingHold = async (hold: StaffHoldView) => {
+    if (isBusyRef.current || isBusy || activeCounterId === null) {
+      return;
+    }
+    isBusyRef.current = true;
+    setIsBusy(true);
+    setSuccessMessage(null);
+    setHoldsInlineError(null);
+    try {
+      await staffCancelHold(hold.holdId, apiClient);
+      setSuccessMessage(t.staff.actionSuccessCancelHold(hold.pickupCode));
       setActionBanner(null);
       await Promise.all([
         refreshCounters(),
         loadStaffLoans(activeCounterId),
         refreshCounterOperationalData(activeCounterId),
       ]);
-      void refreshStudentState(hold.studentCode);
+      if (studentCode) {
+        void refreshStudentState(studentCode);
+      }
     } catch (error) {
       setHoldsInlineError(translateProblemError(t, error));
       handleApiError(error, 'staff');
+      void Promise.all([
+        refreshCounters(),
+        loadStaffLoans(activeCounterId),
+        refreshCounterOperationalData(activeCounterId),
+      ]);
     } finally {
       isBusyRef.current = false;
       setIsBusy(false);
@@ -915,6 +1052,52 @@ function StaffTerminalSessionBody({
 
   const rateLimited = rateLimitRemainingSeconds > 0;
 
+  const counterSelectOptions = useMemo<readonly SelectOption<string>[]>(
+    () =>
+      counters.map((counter) => ({
+        value: String(counter.id),
+        label: `${counter.code} (${counter.availableBatteries}/${counter.totalBatteries})`,
+      })),
+    [counters],
+  );
+
+  const checkoutDurationOptions = useMemo<readonly SelectOption<string>[]>(
+    () => [
+      {
+        value: '',
+        label: t.staff.requestedDurationDefaultOption(
+          effectivePolicy.defaultDurationMinutes ?? 120,
+        ),
+      },
+      ...(effectivePolicy.allowedDurationsMinutes ?? [30, 60, 90, 120])
+        .filter((mins) => mins <= (effectivePolicy.maxLoanDurationMinutes ?? 120))
+        .map((mins) => ({
+          value: String(mins),
+          label: t.lending.durationOption(mins),
+        })),
+    ],
+    [
+      effectivePolicy.allowedDurationsMinutes,
+      effectivePolicy.defaultDurationMinutes,
+      effectivePolicy.maxLoanDurationMinutes,
+      t.lending,
+      t.staff,
+    ],
+  );
+
+  const returnUnitStatusOptions = useMemo<readonly SelectOption<ReturnedUnitStatus>[]>(
+    () => [
+      { value: 'CHARGING', label: t.staff.unitStatusCharging },
+      { value: 'DAMAGED', label: t.staff.unitStatusDamaged },
+      { value: 'AVAILABLE', label: t.staff.unitStatusAvailable },
+    ],
+    [
+      t.staff.unitStatusAvailable,
+      t.staff.unitStatusCharging,
+      t.staff.unitStatusDamaged,
+    ],
+  );
+
   return (
     <div className="pl-ws-staff-workspace">
       <section className="pl-panel pl-ws-staff-header-panel">
@@ -933,14 +1116,16 @@ function StaffTerminalSessionBody({
                 <label htmlFor={activeCounterSelectId} className="pl-ws-label">
                   {t.staff.counterSelectLabel}
                 </label>
-                <select
+                <Select
                   id={activeCounterSelectId}
                   data-testid="staff-active-counter-select"
-                  aria-label={t.staff.counterSelectLabel}
-                  className="pl-ws-select pl-tabular"
-                  value={activeCounterId ?? ''}
-                  onChange={(event) => {
-                    const nextId = Number(event.target.value);
+                  ariaLabel={t.staff.counterSelectLabel}
+                  className="pl-ws-select"
+                  tabular
+                  options={counterSelectOptions}
+                  value={activeCounterId !== null ? String(activeCounterId) : ''}
+                  onChange={(rawCounterId) => {
+                    const nextId = Number(rawCounterId);
                     activeCounterIdRef.current = nextId;
                     loansAbortRef.current?.abort();
                     loansRequestSeqRef.current += 1;
@@ -955,13 +1140,7 @@ function StaffTerminalSessionBody({
                     setIsLoadingLoans(true);
                     setSelectedCounterId(nextId);
                   }}
-                >
-                  {counters.map((counter) => (
-                    <option key={counter.id} value={counter.id}>
-                      {counter.code} ({counter.availableBatteries}/{counter.totalBatteries})
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             ) : (
               <span className="pl-chip pl-tabular" data-testid="staff-assigned-counter-lock">
@@ -1014,24 +1193,42 @@ function StaffTerminalSessionBody({
             {pendingHolds.map((hold) => (
               <article key={hold.holdId} className="pl-ws-staff-loan-card">
                 <div className="pl-ws-staff-loan-main">
-                  <strong className="pl-tabular">{hold.pickupCode}</strong>
+                  <strong className="pl-tabular">
+                    {hold.pickupCode}
+                    {hold.studentName ? ` · ${hold.studentName}` : ''}
+                  </strong>
                   <span className="pl-note pl-tabular">
                     {t.staff.pendingHoldMeta(
                       hold.studentCode,
                       formatHoChiMinhTime(hold.expiresAt, language),
                     )}
+                    {hold.requestedLoanMinutes !== undefined
+                      ? ` · ${t.staff.requestedDurationMeta(hold.requestedLoanMinutes)}`
+                      : ''}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="pl-btn pl-btn-primary pl-ws-compact-btn"
-                  disabled={isBusy || rateLimited}
-                  data-testid={`staff-hold-checkout-${hold.holdId}`}
-                  onClick={() => void handleCheckoutHold(hold)}
-                >
-                  <Icon name="pl-check" size={16} />
-                  <span>{t.staff.checkoutHoldAction}</span>
-                </button>
+                <div className="pl-staff-hold-actions">
+                  <button
+                    type="button"
+                    className="pl-btn pl-btn-primary pl-ws-compact-btn"
+                    disabled={isBusy || rateLimited}
+                    data-testid={`staff-hold-checkout-${hold.holdId}`}
+                    onClick={() => void handleCheckoutHold(hold)}
+                  >
+                    <Icon name="pl-check" size={16} />
+                    <span>{t.staff.checkoutHoldAction}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pl-btn pl-ws-compact-btn"
+                    disabled={isBusy || rateLimited}
+                    data-testid={`staff-hold-cancel-${hold.holdId}`}
+                    onClick={() => void handleCancelPendingHold(hold)}
+                  >
+                    <Icon name="pl-close" size={16} />
+                    <span>{t.staff.cancelHoldAction}</span>
+                  </button>
+                </div>
               </article>
             ))}
           </div>
@@ -1129,6 +1326,25 @@ function StaffTerminalSessionBody({
                   setHoldIdDraft(event.target.value);
                   setCheckoutInlineError(null);
                 }}
+              />
+            </div>
+
+            <div className="pl-ws-form-row">
+              <label htmlFor={checkoutDurationId} className="pl-ws-label">
+                {t.staff.requestedDurationLabel}
+              </label>
+              <Select
+                id={checkoutDurationId}
+                className="pl-ws-select"
+                tabular
+                ariaLabel={t.staff.requestedDurationLabel}
+                options={checkoutDurationOptions}
+                value={checkoutDurationMinutes}
+                onChange={(nextValue) => {
+                  setCheckoutDurationMinutes(nextValue);
+                  setCheckoutInlineError(null);
+                }}
+                data-testid="staff-checkout-duration"
               />
             </div>
 
@@ -1284,20 +1500,18 @@ function StaffTerminalSessionBody({
               <label htmlFor={returnUnitStatusId} className="pl-ws-label">
                 {t.staff.returnUnitStatusLabel}
               </label>
-              <select
+              <Select
                 id={returnUnitStatusId}
                 data-testid="staff-return-unit-status"
                 className="pl-ws-select"
+                ariaLabel={t.staff.returnUnitStatusLabel}
+                options={returnUnitStatusOptions}
                 value={returnedUnitStatus}
-                onChange={(event) => {
-                  setReturnedUnitStatus(event.target.value as ReturnedUnitStatus);
+                onChange={(nextValue) => {
+                  setReturnedUnitStatus(nextValue);
                   setReturnInlineError(null);
                 }}
-              >
-                <option value="CHARGING">{t.staff.unitStatusCharging}</option>
-                <option value="DAMAGED">{t.staff.unitStatusDamaged}</option>
-                <option value="AVAILABLE">{t.staff.unitStatusAvailable}</option>
-              </select>
+              />
               <span className="pl-note pl-ws-compact-note">{t.staff.swapUnitStatusLabel}</span>
             </div>
 
@@ -1543,6 +1757,15 @@ function StaffTerminalSessionBody({
           />
         </Suspense>
       )}
+
+      <StaffCheckoutConfirmModal
+        isOpen={pendingCheckout !== null}
+        preview={pendingCheckout?.preview ?? null}
+        isSubmitting={isConfirmSubmitting}
+        errorMessage={confirmModalError}
+        onConfirm={handleConfirmCheckout}
+        onClose={handleCloseCheckoutConfirmModal}
+      />
     </div>
   );
 }

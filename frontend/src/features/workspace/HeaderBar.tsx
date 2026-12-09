@@ -1,20 +1,30 @@
 import * as m from 'motion/react-m';
-import { Fragment, useEffect, useId, useRef, useState, type RefObject } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from 'react';
 import type { AuthUser, UserRole } from '../../api/types';
 import { HustPowerLogo, Icon, type IconName } from '../../components/Icon';
 import { useI18n, type ThemeMode } from '../../i18n';
-import { Link } from '../../router';
-import { getRoleHomeRoute } from '../auth';
+import { Link, useLocation } from '../../router';
+import { getRoleHomeRoute, getUserInitials } from '../auth';
 import {
   getTabStatusDescription,
   getTabStatusTone,
   type CrossModeStatusSummary,
 } from './activeIndicators';
-import { HealthBadge } from './HealthBadge';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { OnlineStatusBadge, resolveOnlineStatus } from './OnlineStatusBadge';
 import { TabStatusIndicator } from './TabStatusIndicator';
-import { ThemeToggle } from './ThemeToggle';
 import type { HealthState, WorkspaceTab } from './types';
+
+const ACCOUNT_MENU_FOCUS_SELECTOR =
+  '[role="menuitem"]:not([disabled]), [role="switch"]:not([disabled])';
 
 export interface HeaderBarProps {
   readonly activeTab: WorkspaceTab;
@@ -29,6 +39,8 @@ export interface HeaderBarProps {
   readonly isSigningOut?: boolean;
   readonly onOpenGuide: () => void;
   readonly onOpenLegend: () => void;
+  readonly onOpenProfile?: () => void;
+  readonly onOpenChangePassword?: () => void;
   readonly onOpenAiAssistant?: (opener?: HTMLButtonElement | null) => void;
   readonly aiTriggerRef?: RefObject<HTMLButtonElement | null>;
   readonly isAiAssistantOpen?: boolean;
@@ -66,19 +78,24 @@ export function HeaderBar({
   isSigningOut = false,
   onOpenGuide,
   onOpenLegend,
+  onOpenProfile,
+  onOpenChangePassword,
   onOpenAiAssistant,
   aiTriggerRef,
   isAiAssistantOpen = false,
 }: HeaderBarProps) {
   const { t } = useI18n();
+  const { pathname, search } = useLocation();
   const headerRef = useRef<HTMLElement | null>(null);
   const accountContainerRef = useRef<HTMLDivElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const localAiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const effectiveAiTriggerRef = aiTriggerRef ?? localAiTriggerRef;
   const statusBaseId = useId();
   const accountMenuId = useId();
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState<boolean>(false);
+  const focusMenuOnOpenRef = useRef<'first' | 'last' | null>(null);
 
   useEffect(() => {
     const headerEl = headerRef.current;
@@ -113,6 +130,16 @@ export function HeaderBar({
       return undefined;
     }
 
+    if (focusMenuOnOpenRef.current) {
+      const items = accountMenuRef.current?.querySelectorAll<HTMLElement>(ACCOUNT_MENU_FOCUS_SELECTOR);
+      if (items && items.length > 0) {
+        const target =
+          focusMenuOnOpenRef.current === 'last' ? items[items.length - 1] : items[0];
+        target?.focus();
+      }
+      focusMenuOnOpenRef.current = null;
+    }
+
     const handlePointerDown = (event: PointerEvent): void => {
       const target = event.target;
       if (
@@ -139,6 +166,40 @@ export function HeaderBar({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isAccountMenuOpen]);
+
+  const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      accountMenuRef.current?.querySelectorAll<HTMLElement>(ACCOUNT_MENU_FOCUS_SELECTOR) ?? [],
+    );
+    if (items.length === 0) {
+      return;
+    }
+    const activeIndex = items.findIndex((item) => item === document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const nextIndex = activeIndex >= 0 ? (activeIndex + 1) % items.length : 0;
+      items[nextIndex]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prevIndex = activeIndex >= 0 ? (activeIndex - 1 + items.length) % items.length : items.length - 1;
+      items[prevIndex]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (event.key === 'Tab') {
+      setIsAccountMenuOpen(false);
+    }
+  };
+
+  const onlineStatus = resolveOnlineStatus(health);
+  const showHeaderConnectionAlert =
+    onlineStatus === 'offline' ||
+    onlineStatus === 'server-unavailable' ||
+    (onlineStatus === 'reconnecting' && health.kind !== 'checking');
+  const loginReturnTarget = `/login?next=${encodeURIComponent(`${pathname}${search}`)}`;
 
   const visibleTabIds = getTabsForRole(currentUser?.role);
   const visibleTabs = ALL_TAB_DEFS.filter((def) => visibleTabIds.includes(def.id));
@@ -216,7 +277,9 @@ export function HeaderBar({
         </nav>
 
         <div className="pl-ws-header-utilities">
-          {health.kind === 'down' && <HealthBadge health={health} onRetry={onRetryHealth} />}
+          {showHeaderConnectionAlert && (
+            <OnlineStatusBadge health={health} onRetry={onRetryHealth} compactInHeader />
+          )}
 
           {onOpenAiAssistant && (
             <button
@@ -236,7 +299,6 @@ export function HeaderBar({
           )}
 
           <LanguageSwitcher />
-          <ThemeToggle theme={theme} onToggle={onToggleTheme} />
 
           <div ref={accountContainerRef} className="pl-ws-dropdown pl-ws-account-dropdown">
             <button
@@ -249,16 +311,44 @@ export function HeaderBar({
               aria-label={
                 currentUser
                   ? `${t.nav.accountMenuLabel}: ${currentUser.displayName}`
-                  : t.nav.accountMenuLabel
+                  : `${t.nav.guestUtilities} — ${t.nav.accountMenuLabel}`
               }
-              title={t.nav.accountMenuLabel}
-              onClick={() => setIsAccountMenuOpen((prev) => !prev)}
+              title={currentUser ? t.nav.accountMenuLabel : t.nav.guestUtilities}
+              onClick={() => {
+                focusMenuOnOpenRef.current = isAccountMenuOpen ? null : 'first';
+                setIsAccountMenuOpen((prev) => !prev);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  focusMenuOnOpenRef.current = 'first';
+                  setIsAccountMenuOpen(true);
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  focusMenuOnOpenRef.current = 'last';
+                  setIsAccountMenuOpen(true);
+                }
+              }}
             >
               <span className="pl-ws-avatar-pill" aria-hidden="true">
-                <Icon name={currentUser ? 'pl-user' : 'pl-menu'} size={16} />
+                {currentUser?.avatarUrl ? (
+                  <img
+                    src={currentUser.avatarUrl}
+                    alt={t.profile.avatarAlt(currentUser.displayName)}
+                    className="pl-ws-avatar-img"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                ) : currentUser ? (
+                  <span className="pl-ws-avatar-initials">
+                    {getUserInitials(currentUser.displayName, currentUser.username)}
+                  </span>
+                ) : (
+                  <Icon name="pl-menu" size={16} />
+                )}
               </span>
               <span className="pl-ws-account-name">
-                {currentUser ? currentUser.displayName : t.nav.openMenu}
+                {currentUser ? currentUser.displayName : t.nav.guestUtilities}
               </span>
               <Icon
                 name="pl-chevron-down"
@@ -268,8 +358,16 @@ export function HeaderBar({
             </button>
 
             {isAccountMenuOpen && (
-              <div className="pl-ws-dropdown-menu pl-ws-account-menu">
-                <div className="pl-ws-account-profile">
+              <div
+                ref={accountMenuRef}
+                id={accountMenuId}
+                role="menu"
+                tabIndex={-1}
+                aria-label={t.nav.accountMenuLabel}
+                onKeyDown={handleMenuKeyDown}
+                className="pl-ws-dropdown-menu pl-ws-account-menu"
+              >
+                <div className="pl-ws-account-section pl-ws-account-profile">
                   {currentUser ? (
                     <>
                       <div className="pl-ws-account-profile-head">
@@ -286,28 +384,58 @@ export function HeaderBar({
                       )}
                     </>
                   ) : (
-                    <Link
-                      to="/login"
-                      className="pl-btn pl-btn-primary pl-ws-compact-btn"
-                      onClick={() => setIsAccountMenuOpen(false)}
-                    >
-                      <Icon name="pl-user" size={16} />
-                      <span>{t.ai.signInCta}</span>
-                    </Link>
+                    <>
+                      <div className="pl-ws-account-profile-head">
+                        <span className="pl-ws-label">{t.nav.guestAccountLabel}</span>
+                      </div>
+                      <p className="pl-ws-meta-line">{t.nav.guestAccountHint}</p>
+                    </>
                   )}
+                  <div className="pl-ws-account-health-row">
+                    <span className="pl-ws-label">{t.nav.onlineStatusLabel}</span>
+                    <OnlineStatusBadge health={health} onRetry={onRetryHealth} />
+                  </div>
                 </div>
 
-                <div className="pl-ws-account-health-row">
-                  <span className="pl-ws-label">{t.nav.systemStatusLabel}</span>
-                  <HealthBadge health={health} onRetry={onRetryHealth} />
-                </div>
+                {currentUser && (onOpenProfile || onOpenChangePassword) && (
+                  <div className="pl-ws-account-section pl-ws-account-menu-list" role="none">
+                    {onOpenProfile && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pl-ws-dropdown-item"
+                        onClick={() => {
+                          setIsAccountMenuOpen(false);
+                          onOpenProfile();
+                        }}
+                      >
+                        <Icon name="pl-user" size={16} />
+                        <span className="pl-ws-dropdown-item-label">{t.nav.menuProfile}</span>
+                      </button>
+                    )}
 
-                <div
-                  id={accountMenuId}
-                  role="menu"
-                  aria-label={t.nav.accountMenuLabel}
-                  className="pl-ws-account-menu-list"
-                >
+                    {onOpenChangePassword && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pl-ws-dropdown-item"
+                        onClick={() => {
+                          setIsAccountMenuOpen(false);
+                          onOpenChangePassword();
+                        }}
+                      >
+                        <Icon name="pl-key" size={16} />
+                        <span className="pl-ws-dropdown-item-label">
+                          {currentUser.mustSetPassword
+                            ? t.nav.menuSetupPassword
+                            : t.nav.menuChangePassword}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="pl-ws-account-section pl-ws-account-menu-list" role="none">
                   <button
                     type="button"
                     role="menuitem"
@@ -333,8 +461,30 @@ export function HeaderBar({
                     <Icon name="pl-layers" size={16} />
                     <span className="pl-ws-dropdown-item-label">{t.nav.openLegend}</span>
                   </button>
+                </div>
 
-                  {currentUser && onSignOut && (
+                <div className="pl-ws-account-section pl-ws-account-menu-list" role="none">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={theme === 'dark'}
+                    className={`pl-ws-dropdown-item pl-ws-menu-theme-switch ${
+                      theme === 'dark' ? 'is-dark' : 'is-light'
+                    }`}
+                    data-testid="header-menu-theme-switch"
+                    title={t.themeToggleAria(theme)}
+                    onClick={onToggleTheme}
+                  >
+                    <Icon name={theme === 'dark' ? 'pl-moon' : 'pl-sun'} size={16} />
+                    <span className="pl-ws-dropdown-item-label">{t.nav.themeSwitchLabel}</span>
+                    <span className="pl-ws-menu-switch-pill" aria-hidden="true">
+                      <span className="pl-ws-menu-switch-thumb" />
+                    </span>
+                  </button>
+                </div>
+
+                <div className="pl-ws-account-section pl-ws-account-menu-list" role="none">
+                  {currentUser && onSignOut ? (
                     <button
                       type="button"
                       role="menuitem"
@@ -349,6 +499,16 @@ export function HeaderBar({
                       <Icon name="pl-leave" size={16} />
                       <span className="pl-ws-dropdown-item-label">{t.nav.signOut}</span>
                     </button>
+                  ) : (
+                    <Link
+                      to={loginReturnTarget}
+                      role="menuitem"
+                      className="pl-ws-dropdown-item is-primary"
+                      onClick={() => setIsAccountMenuOpen(false)}
+                    >
+                      <Icon name="pl-user" size={16} />
+                      <span className="pl-ws-dropdown-item-label">{t.nav.menuSignIn}</span>
+                    </Link>
                   )}
                 </div>
               </div>

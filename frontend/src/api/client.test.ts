@@ -9,6 +9,7 @@ import {
   getLendingStatus,
   getRooms,
   getStaffLoans,
+  isEmailLocalPartMatchingStudentCode,
   normalizeBuilding,
   patchAdminBuilding,
   resetPassword,
@@ -958,5 +959,82 @@ describe('API client & defensive guards D1-D10', () => {
     expect(meRes.user.username).toBe('admin_hust');
     expect(refreshAuth).toHaveBeenCalledTimes(1);
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('defaults GET requests to cache: no-cache while letting mutations and explicit overrides pass through', async () => {
+    const seenCaches: Array<{ method: string; cache: RequestCache | undefined }> = [];
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenCaches.push({
+        method: init?.method ?? 'GET',
+        cache: init?.cache,
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const client = createApiClient({
+      fetchImpl: fetchMock,
+    });
+
+    await client.request('/v1/counters');
+    await client.request('/v1/counters', { cache: 'reload' });
+    await client.request('/v1/holds', {
+      method: 'POST',
+      body: { counterCode: 'C1-101', durationMinutes: 60 },
+    });
+
+    expect(seenCaches).toEqual([
+      { method: 'GET', cache: 'no-cache' },
+      { method: 'GET', cache: 'reload' },
+      { method: 'POST', cache: undefined },
+    ]);
+  });
+
+  it('R2 & R3: isEmailLocalPartMatchingStudentCode validates 6 digits while blocking +tag spoofs, and non-refreshable auth routes skip 401 refresh', async () => {
+    expect(isEmailLocalPartMatchingStudentCode('anh.nm235768@sis.hust.edu.vn', '20235768')).toBe(true);
+    expect(isEmailLocalPartMatchingStudentCode('an.nv2357681@sis.hust.edu.vn', '20235768')).toBe(true);
+    expect(isEmailLocalPartMatchingStudentCode('20235768@sis.hust.edu.vn', '20235768')).toBe(true);
+    expect(isEmailLocalPartMatchingStudentCode('  ANH.NM235768@SIS.HUST.EDU.VN ', ' 20235768 ')).toBe(true);
+
+    expect(isEmailLocalPartMatchingStudentCode('attacker+235768@sis.hust.edu.vn', '20235768')).toBe(false);
+    expect(isEmailLocalPartMatchingStudentCode('wrongname@sis.hust.edu.vn', '20235768')).toBe(false);
+    expect(isEmailLocalPartMatchingStudentCode('anh.nm991234@sis.hust.edu.vn', '19991234')).toBe(false);
+    expect(isEmailLocalPartMatchingStudentCode('not-an-email', '20235768')).toBe(false);
+
+    const refreshAuth = vi.fn(async () => 'should-not-refresh');
+    const onUnauthorized = vi.fn();
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      new Response(JSON.stringify({ status: 401, code: 'INVALID_CREDENTIALS' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/problem+json' },
+      }),
+    );
+
+    const client = createApiClient({ fetchImpl: fetchMock, refreshAuth, onUnauthorized });
+
+    await expect(
+      client.request('/v1/auth/login', {
+        method: 'POST',
+        body: { username: '20235768', password: 'wrong' },
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_CREDENTIALS',
+    });
+    await expect(
+      client.request('/v1/auth/reset-password', {
+        method: 'POST',
+        body: { identifier: '20235768', code: 'BADCODE', newPassword: 'Password123' },
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_CREDENTIALS',
+    });
+
+    expect(refreshAuth).not.toHaveBeenCalled();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

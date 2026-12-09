@@ -156,7 +156,7 @@ public class PasswordResetService {
                 return null;
             }
             AppUserEntity user = appUserRepository.findByIdForUpdate(resolvedUserId.get()).orElse(null);
-            if (user == null || !user.isEnabled()) {
+            if (user == null || !user.isEnabled() || !user.isEmailVerified()) {
                 return null;
             }
             if (PasswordResetMailService.MODE_SMTP.equals(effectiveMode)
@@ -258,7 +258,7 @@ public class PasswordResetService {
                 return ResetStepResult.failure();
             }
             AppUserEntity user = appUserRepository.findByIdForUpdate(resolvedUserId.get()).orElse(null);
-            if (user == null || !user.isEnabled()) {
+            if (user == null || !user.isEnabled() || !user.isEmailVerified()) {
                 return ResetStepResult.failure();
             }
 
@@ -297,9 +297,6 @@ public class PasswordResetService {
             String encodedHash = passwordEncoder.encode(newPassword);
             user.setPasswordHash(encodedHash);
             user.setMustSetPassword(false);
-            if (AppUserEntity.PROVIDER_GOOGLE.equals(user.getAuthProvider())) {
-                user.setAuthProvider(AppUserEntity.PROVIDER_LOCAL_AND_GOOGLE);
-            }
             user.setTokenVersion(user.getTokenVersion() + 1L);
             user.setUpdatedAt(now);
             appUserRepository.saveAndFlush(user);

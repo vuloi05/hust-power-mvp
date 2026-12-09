@@ -157,8 +157,8 @@ public class AdminService {
         this.refreshTokenRepository = refreshTokenRepository;
         this.cacheManager = cacheManager;
         this.clock = clock;
-        this.lendingProperties = lendingProperties != null ? lendingProperties : new PowerlinkLendingProperties();
-        this.outletProperties = outletProperties != null ? outletProperties : new PowerlinkOutletProperties();
+        this.lendingProperties = lendingProperties;
+        this.outletProperties = outletProperties;
     }
 
     @Transactional(readOnly = true)
@@ -268,6 +268,8 @@ public class AdminService {
                 now,
                 now
         );
+        entity.setEmailVerified(true);
+        entity.setEmailVerifiedAt(now);
 
         AppUserEntity saved;
         try {
@@ -712,12 +714,7 @@ public class AdminService {
     @Transactional(readOnly = true)
     public LendingSettingsView getLendingSettings() {
         AdminRepository.LendingSettingsRow row = adminRepository.findLendingSettings();
-        return new LendingSettingsView(
-                row.allowWalkInUnregisteredCheckout(),
-                lendingProperties.maxRestockDelta(),
-                row.updatedBy(),
-                row.updatedAt()
-        );
+        return toLendingSettingsView(row);
     }
 
     @Transactional
@@ -726,17 +723,51 @@ public class AdminService {
             String adminUsername
     ) {
         String actor = requireAdminActor(adminUsername);
+        if (request.allowWalkInUnregisteredCheckout() == null
+                && request.maxLoanDurationMinutes() == null
+                && request.loanReminderMinutes() == null
+                && request.extensionWindowMinutes() == null) {
+            throw new BadRequestException(
+                    "At least one lending setting must be provided.",
+                    List.of(new FieldViolation("request", "must provide at least one field to update"))
+            );
+        }
+        if (request.maxLoanDurationMinutes() != null
+                && request.maxLoanDurationMinutes() % PowerlinkLendingProperties.LOAN_DURATION_STEP_MINUTES != 0) {
+            throw new BadRequestException(
+                    "maxLoanDurationMinutes must be a multiple of 30.",
+                    List.of(new FieldViolation("maxLoanDurationMinutes", "must be a multiple of 30"))
+            );
+        }
         Instant now = Instant.now(clock);
         AdminRepository.LendingSettingsRow row = adminRepository.updateLendingSettings(
-                Boolean.TRUE.equals(request.allowWalkInUnregisteredCheckout()),
+                request.allowWalkInUnregisteredCheckout(),
+                request.maxLoanDurationMinutes(),
+                request.loanReminderMinutes(),
+                request.extensionWindowMinutes(),
                 actor,
                 now
         );
-        log.info("AUDIT admin={} action=PATCH_LENDING_SETTINGS allowWalkInUnregisteredCheckout={}",
-                actor, row.allowWalkInUnregisteredCheckout());
+        log.info("AUDIT admin={} action=PATCH_LENDING_SETTINGS allowWalkInUnregisteredCheckout={} "
+                        + "maxLoanDurationMinutes={} loanReminderMinutes={} extensionWindowMinutes={}",
+                actor,
+                row.allowWalkInUnregisteredCheckout(),
+                row.maxLoanDurationMinutes(),
+                row.loanReminderMinutes(),
+                row.extensionWindowMinutes());
+        return toLendingSettingsView(row);
+    }
+
+    private LendingSettingsView toLendingSettingsView(AdminRepository.LendingSettingsRow row) {
+        int effectiveMaxDuration = PowerlinkLendingProperties.snapLoanDurationMinutes(
+                Math.min(row.maxLoanDurationMinutes(), lendingProperties.maxLoanDurationMinutes())
+        );
         return new LendingSettingsView(
                 row.allowWalkInUnregisteredCheckout(),
                 lendingProperties.maxRestockDelta(),
+                effectiveMaxDuration,
+                row.loanReminderMinutes(),
+                row.extensionWindowMinutes(),
                 row.updatedBy(),
                 row.updatedAt()
         );

@@ -9,7 +9,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Clock;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +28,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,6 +38,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 import vn.edu.hust.powerlink.security.AppUserRepository;
+import vn.edu.hust.powerlink.security.BearerAuthFilter;
 import vn.edu.hust.powerlink.security.RateLimitFilter;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
@@ -131,6 +135,7 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
                 .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
                         .contains("default-src 'self'")
+                        .contains("img-src 'self' data: blob: https://res.cloudinary.com")
                         .contains("worker-src 'self'")
                         .contains("base-uri 'self'")
                         .contains("form-action 'self'"))
@@ -313,6 +318,7 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
                 .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
                         .contains("default-src 'self'")
+                        .contains("img-src 'self' data: blob: https://res.cloudinary.com")
                         .contains("worker-src 'self'")
                         .contains("base-uri 'self'")
                         .contains("form-action 'self'"))
@@ -441,6 +447,7 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
                 .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
                         .contains("default-src 'self'")
+                        .contains("img-src 'self' data: blob: https://res.cloudinary.com")
                         .contains("worker-src 'self'")
                         .contains("base-uri 'self'")
                         .contains("form-action 'self'"))
@@ -461,6 +468,7 @@ class AuthAndSecurityIT {
                 .expectHeader().valueEquals("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
                 .expectHeader().value("Content-Security-Policy", v -> assertThat(v)
                         .contains("default-src 'self'")
+                        .contains("img-src 'self' data: blob: https://res.cloudinary.com")
                         .contains("worker-src 'self'")
                         .contains("base-uri 'self'")
                         .contains("form-action 'self'"))
@@ -502,20 +510,14 @@ class AuthAndSecurityIT {
 
     @Test
     void rejectsDeletedAppUsersJwtImmediatelyAndEnforcesHoldIdorProtection() {
-        byte[] registerBody = restTestClient.post().uri("/api/v1/auth/register")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of(
-                        "studentCode", "20298801",
-                        "displayName", "Deleted User Probe",
-                        "email", "delprobe20298801@sis.hust.edu.vn",
-                        "password", "StrongProbe@2026"
-                ))
-                .exchange()
-                .expectStatus().isCreated()
-                .expectBody()
-                .returnResult()
-                .getResponseBody();
-        String registeredToken = jsonMapper.readTree(registerBody).get("token").asString();
+        String registeredToken = TestStudentAuthHelper.registerVerifyAndLoginStudent(
+                restTestClient,
+                jsonMapper,
+                "20298801",
+                "delprobe20298801@sis.hust.edu.vn",
+                "Deleted User Probe",
+                "StrongProbe@2026"
+        ).accessToken();
 
         restTestClient.get().uri("/api/v1/auth/me")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + registeredToken)
@@ -623,6 +625,105 @@ class AuthAndSecurityIT {
                 .expectStatus().isUnauthorized()
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF");
+    }
+
+    @Test
+    void sessionProbeReturns200ForGuestsAndReadOnlyRefreshCheckWhileKeepingMeAndRefreshStrict() {
+        restTestClient.get().uri("/api/v1/auth/session")
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.authenticated").isEqualTo(false)
+                .jsonPath("$.canRefresh").isEqualTo(false)
+                .jsonPath("$.user").isEmpty();
+
+        EntityExchangeResult<byte[]> loginRes = restTestClient.post().uri("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of(
+                        "username", "20225678",
+                        "password", securityProperties.studentBootstrapPassword()
+                ))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult();
+        String sessionCookie = extractCookiePair(loginRes.getResponseHeaders(), BearerAuthFilter.SESSION_COOKIE_NAME);
+        String refreshCookie = extractCookiePair(loginRes.getResponseHeaders(), BearerAuthFilter.REFRESH_COOKIE_NAME);
+
+        // Valid session cookie -> authenticated=true, canRefresh=true, user populated.
+        restTestClient.get().uri("/api/v1/auth/session")
+                .header(HttpHeaders.COOKIE, sessionCookie)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.authenticated").isEqualTo(true)
+                .jsonPath("$.canRefresh").isEqualTo(true)
+                .jsonPath("$.user.studentCode").isEqualTo("20225678");
+
+        // Stale/invalid session cookie + valid refresh cookie -> 200 { authenticated: false, canRefresh: true }.
+        String staleAndRefreshCookies = BearerAuthFilter.SESSION_COOKIE_NAME
+                + "=stale.invalid.jwt; " + refreshCookie;
+        restTestClient.get().uri("/api/v1/auth/session")
+                .header(HttpHeaders.COOKIE, staleAndRefreshCookies)
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectBody()
+                .jsonPath("$.authenticated").isEqualTo(false)
+                .jsonPath("$.canRefresh").isEqualTo(true)
+                .jsonPath("$.user").isEmpty();
+
+        // Session probe did NOT rotate/revoke refresh token -> POST /api/v1/auth/refresh still succeeds once.
+        EntityExchangeResult<byte[]> refreshRes = restTestClient.post().uri("/api/v1/auth/refresh")
+                .header(HttpHeaders.COOKIE, refreshCookie)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.user.studentCode").isEqualTo("20225678")
+                .returnResult();
+        String rotatedRefreshCookie =
+                extractCookiePair(refreshRes.getResponseHeaders(), BearerAuthFilter.REFRESH_COOKIE_NAME);
+
+        // Already-rotated refresh cookie -> 200 { authenticated: false, canRefresh: false }.
+        restTestClient.get().uri("/api/v1/auth/session")
+                .header(HttpHeaders.COOKIE, refreshCookie)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.authenticated").isEqualTo(false)
+                .jsonPath("$.canRefresh").isEqualTo(false)
+                .jsonPath("$.user").isEmpty();
+
+        // Logout revokes the rotated refresh token cleanly.
+        restTestClient.post().uri("/api/v1/auth/logout")
+                .header(HttpHeaders.COOKIE, rotatedRefreshCookie)
+                .exchange()
+                .expectStatus().isNoContent();
+
+        // Security preservation: /auth/me and /auth/refresh strictly return 401 when unauthenticated/invalid.
+        restTestClient.get().uri("/api/v1/auth/me")
+                .exchange()
+                .expectStatus().isUnauthorized();
+        restTestClient.post().uri("/api/v1/auth/refresh")
+                .exchange()
+                .expectStatus().isUnauthorized();
+        restTestClient.post().uri("/api/v1/auth/refresh")
+                .header(HttpHeaders.COOKIE, rotatedRefreshCookie)
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    private static String extractCookiePair(HttpHeaders headers, String cookieName) {
+        List<String> cookies = Objects.requireNonNull(headers.get(HttpHeaders.SET_COOKIE));
+        for (String header : cookies) {
+            if (header.startsWith(cookieName + "=")) {
+                int semi = header.indexOf(';');
+                return semi >= 0 ? header.substring(0, semi) : header;
+            }
+        }
+        throw new AssertionError("Missing Set-Cookie " + cookieName);
     }
 
     @Test

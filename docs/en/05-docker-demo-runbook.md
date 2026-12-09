@@ -78,7 +78,7 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 
 > **Secret Hygiene**: `.env` is strictly git-ignored; never open, print, echo, or commit `.env`, `*.pem`, or `*.key`. Copy `.env.example` to `.env` (`cp .env.example .env`) and populate CSPRNG secrets locally before starting Docker.
 
-### Complete `.env.example` Reference (`57` Base Variables + Dynamic AI Key Discovery)
+### Complete `.env.example` Reference (`65` Base Variables + Dynamic AI Key Discovery)
 
 | Variable | Local Default (`.env.example`) | Production VPS Recommendation (`compose.prod.yaml`) | Purpose |
 | --- | --- | --- | --- |
@@ -95,16 +95,14 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 | `HUST_POWER_CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,https://hustpower.id.vn` | `https://<your-domain>` | Comma-separated CORS origins |
 | `HUST_POWER_FORWARDED_STRATEGY` | `web-server` | `web-server` | Spring forwarded header handling |
 | `HUST_POWER_INTERNAL_PROXIES` | RFC 1918 + `127.0.0.1` regex | Docker bridge / trusted proxy regex | Tomcat `RemoteIpValve` proxies |
-| `HUST_POWER_AUTH_SECRET` | *(empty -> backend uses ephemeral `SecureRandom`, `/admin/ai` & AI chat unavailable)* | Required `>= 32` chars CSPRNG (required for `/admin/ai` & AI chat) | Shared HS256 JWT & OAuth state HMAC key (`backend` + `ai-service`) |
+| `HUST_POWER_AUTH_SECRET` | *(empty -> backend uses ephemeral `SecureRandom`, `/admin/ai` & AI chat unavailable)* | Required `>= 32` chars CSPRNG (required for `/admin/ai` & AI chat) | Shared HS256 JWT HMAC key (`backend` + `ai-service`) |
 | `HUST_POWER_JWT_ISSUER` | `hust-power` | `hust-power` | RFC 7519 `iss` claim |
 | `HUST_POWER_JWT_ACCESS_TTL_MINUTES` | `15` | `15` | Access JWT & `HUST_POWER_SESSION` TTL |
 | `HUST_POWER_JWT_REFRESH_TTL_DAYS` | `7` | `7` | Refresh JWT & `HUST_POWER_REFRESH` TTL |
 | `HUST_POWER_COOKIE_SECURE` | `auto` | `true` (forced in `compose.prod.yaml`) | Cookie `Secure` attribute |
 | `HUST_POWER_COOKIE_SAME_SITE` | `Lax` | `Lax` | Cookie `SameSite` policy |
-| `HUST_POWER_GOOGLE_MODE` | `disabled` (opt-in `sandbox` or `oauth2` locally) | `oauth2` (or `disabled`; `sandbox` blocked in `prod`) | Google Sign-In mode |
-| `HUST_POWER_GOOGLE_CLIENT_ID` | *(empty)* | Google Cloud OAuth2 Client ID | Google OAuth2 client ID |
-| `HUST_POWER_GOOGLE_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth2 Client Secret | Google OAuth2 client secret |
-| `HUST_POWER_GOOGLE_REDIRECT_URI` | `http://localhost:3000/api/v1/auth/google/callback` | `https://<your-domain>/api/v1/auth/google/callback` | OAuth2 callback URL |
+| `HUST_POWER_ALLOWED_EMAIL_DOMAINS` | `sis.hust.edu.vn` | `sis.hust.edu.vn` (or `sis.hust.edu.vn,hust.edu.vn`) | Comma-separated allowed HUST email domains |
+| `HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS` | `24` | `24` | Email verification token/link TTL in hours |
 | `HUST_POWER_STUDENT_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | Ignored when `demoSeedAuthEnabled=false` | Hydrates pending seeded student accounts once when `demoSeedAuthEnabled=true` |
 | `HUST_POWER_STAFF_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | Strong password if staff seed enabled | Hydrates pending seeded counter staff accounts once |
 | `HUST_POWER_ADMIN_PASSWORD` | *(empty -> locked `!BOOTSTRAP_PENDING!`)* | **Required** strong password in `prod` if pending | Hydrates `admin_hust` once when pending |
@@ -112,6 +110,11 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 | `HUST_POWER_SCHEDULER_ENABLED` | `true` | `true` | Enables hold/shift/overdue sweepers |
 | `HUST_POWER_RATE_LIMIT_ENABLED` | `true` | `true` | Enables Bucket4j `429` rate limits |
 | `HUST_POWER_MAX_RESTOCK_DELTA` | `50` | `50` (bounded `1..500`) | Max batteries/cords added per staff restock |
+| `HUST_POWER_MAX_LOAN_DURATION_MINUTES` | `120` | `120` (bounded `60..480`) | Default max student loan duration before `/admin` override |
+| `HUST_POWER_LOAN_EXTENSION_WINDOW_MINUTES` | `5` | `5` | Pre-expiry window (minutes remaining) allowing `+30m`/`+60m` extension |
+| `HUST_POWER_LOAN_REMINDER_MINUTES` | `5` | `5` | Minutes before `dueAt` when urgent reminder surfaces |
+| `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | *(empty in `.env.example`)* | Cloudinary account credentials (`backend` only) | Enables cloud WebP/JPEG avatar upload in `/profile` (falls back when unset) |
+| `HUST_POWER_CLOUDINARY_FOLDER` | *(empty -> `powerlink/<envTag>/avatars`)* | Optional override (e.g. `powerlink/prod/avatars`) | Target folder inside Cloudinary for uploaded student/staff avatars |
 | `HUST_POWER_MAIL_MODE` | `disabled` | `smtp` (via `HUST_POWER_PROD_MAIL_MODE`; `sandbox` blocked in `prod`) | Password reset mail delivery mode (`disabled \| sandbox \| smtp`) |
 | `HUST_POWER_SMTP_HOST` | *(empty)* | SMTP relay host | Outbound SMTP host for JDK 25 `JdkSmtpMailSender` |
 | `HUST_POWER_SMTP_PORT` | `587` | `587` (`STARTTLS`) or `465` (implicit TLS) | Outbound SMTP port (`1..65535`) |
@@ -123,19 +126,17 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 | `HUST_POWER_DOMAIN` | `hustpower.id.vn` | `hustpower.id.vn` | Canonical VPS domain for `compose.prod.yaml` & `vps-tls.conf` |
 | `HUST_POWER_PROD_PUBLIC_URL` | `https://hustpower.id.vn` | `https://hustpower.id.vn` | Production public URL override in `compose.prod.yaml` |
 | `HUST_POWER_PROD_CORS_ALLOWED_ORIGINS` | `https://hustpower.id.vn,https://www.hustpower.id.vn` | `https://hustpower.id.vn,https://www.hustpower.id.vn` | Production CORS origin list override |
-| `HUST_POWER_PROD_GOOGLE_REDIRECT_URI` | `https://hustpower.id.vn/api/v1/auth/google/callback` | `https://hustpower.id.vn/api/v1/auth/google/callback` | Production Google OAuth2 callback override |
 | `AI_SERVICE_PORT` / `AI_SERVICE_DEV_PORT` | `8000` / `8001` | Internal only (`ports: !reset []`) | Host ports for `ai-service` and `ai-service-dev` |
 | `GROQ_MODEL` / `GROQ_MODEL_FALLBACK` | `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` | Same or tuned in `/admin/ai` | Primary & fallback Groq models |
 | `ORCAROUTER_MODEL` / `OPENROUTER_MODEL` (+ `_FALLBACK`) | `deepseek/deepseek-v4-flash-free` (`tencent/hy4-preview-free`) / `nvidia/nemotron-3-ultra-550b-a55b:free` | Same or tuned in `/admin/ai` | Primary & fallback OrcaRouter / OpenRouter models |
 | `ORCAROUTER_API_URL` / `OPENROUTER_API_URL` | `https://api.orcarouter.ai/v1/chat/completions` / `https://openrouter.ai/api/v1/chat/completions` | Same | OrcaRouter & OpenRouter chat completions endpoints |
 | `GROQ_REASONING_EFFORT_DEFAULT` | `medium` | `low \| medium \| high` | Default Groq reasoning effort |
-| `GROQ_API_KEY`, `GROQ_API_KEYS`, `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `ORCAROUTER_API_KEY`, `ORCAROUTER_API_KEYS` | *(empty in `.env.example`)* | Real secret keys in `.env` (single key or comma-separated list in `*_API_KEYS`) | Explicit multi-provider AI key pool forwarded cleanly to `ai-service` (without exposing `SMTP_*`/`GOOGLE_*`/`*_PASSWORD` via `env_file`) |
+| `GROQ_API_KEY`, `GROQ_API_KEYS`, `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `ORCAROUTER_API_KEY`, `ORCAROUTER_API_KEYS` | *(empty in `.env.example`)* | Real secret keys in `.env` (single key or comma-separated list in `*_API_KEYS`) | Explicit multi-provider AI key pool forwarded cleanly to `ai-service` (without exposing `SMTP_*`/`*_PASSWORD` via `env_file`) |
 
-### Additional VPS Production & Runtime Variables (`9` Overrides)
+### Additional VPS Production & Runtime Variables (`8` Overrides)
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `HUST_POWER_PROD_GOOGLE_MODE` | `oauth2` | Sets `HUST_POWER_GOOGLE_MODE` inside `compose.prod.yaml` (`oauth2` or `disabled`) |
 | `HUST_POWER_PROD_MAIL_MODE` | `smtp` | Sets `HUST_POWER_MAIL_MODE` inside `compose.prod.yaml` (`smtp` or `disabled`; `sandbox` blocked in `prod`) |
 | `HUST_POWER_SMTP_CONNECT_TIMEOUT_MS` | `5000` | Socket connect timeout in ms (capped at `30000`) |
 | `HUST_POWER_SMTP_READ_TIMEOUT_MS` | `10000` | Socket read timeout in ms (capped at `60000`) |
@@ -147,15 +148,15 @@ Internal and host ports match standard development defaults (`5432`, `3000`, `80
 
 ---
 
-## 3. Hardening & JVM Container Ergonomics (`[EXISTS]`)
+## 3. Hardening, PostgreSQL 18 Tuning & JVM Container Ergonomics (`[EXISTS]`)
 
-- **`[EXISTS]` Non-Root Runtime & SCRAM-SHA-256**: `db` runs `--auth-host=scram-sha-256 --auth-local=scram-sha-256`; `backend` executes as `appuser:appgroup`; `frontend` executes as `nginx`; `security_opt: no-new-privileges:true` and JSON log rotation (`10m x 5`) apply across services (`[TARGET]` Round 11 adds `cap_drop: [ALL]` and `read_only: true` + bounded `tmpfs` mounts across `backend`, `ai-service`, `frontend`, and `tls-proxy` with `NET_BIND_SERVICE` / Nginx entrypoint caps preserved).
-- **`[EXISTS]` JVM Ergonomics**: `compose.yaml` and `backend/Dockerfile` configure `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"` without artificial CPU or memory throttling, alongside `spring.threads.virtual.enabled=true` and `hikari.minimum-idle: 16` (via `HIKARI_MINIMUM_IDLE=16` in `compose.yaml`; `application.yml` fallback is `4`).
+- **`[EXISTS]` Non-Root Runtime & SCRAM-SHA-256**: `db` runs `--auth-host=scram-sha-256 --auth-local=scram-sha-256` alongside container-tuned PostgreSQL 18 parameters (`shared_buffers=256MB`, `effective_cache_size=768MB`, `work_mem=16MB`, `maintenance_work_mem=128MB`, `max_connections=100`, `idle_in_transaction_session_timeout=15000`, `random_page_cost=1.1` for SSD container volumes); `backend` executes as `appuser:appgroup`; `frontend` executes as `nginx`; `security_opt: no-new-privileges:true`, `cap_drop: [ALL]`, `read_only: true` + bounded `tmpfs` mounts, and JSON log rotation (`10m x 5`) apply across services.
+- **`[EXISTS]` JVM Ergonomics & Build-Time AppCDS**: `compose.yaml` sets `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"` without artificial CPU or memory throttling, alongside `spring.threads.virtual.enabled=true` and `hikari.minimum-idle: 16` (`application.yml` fallback `4`). `backend/Dockerfile` extracts the Spring Boot fat JAR via `-Djarmode=tools extract` and generates a build-time read-only AppCDS shared archive (`-XX:ArchiveClassesAtExit=/app/app.jsa`, `chmod a+r`) booted via `-XX:SharedArchiveFile=/app/app.jsa` in `ENTRYPOINT`, staying 100% compatible with `read_only: true` and non-root `uid=100`.
 - **`[EXISTS]` Nginx & Docker Build Context Hardening (`frontend/Dockerfile`, `.dockerignore`, `frontend/nginx.conf`, `frontend/nginx.security-headers.conf`, `infra/nginx/vps-tls.conf`)**:
   - `frontend` builds from the repository root context (`context: .`, `dockerfile: frontend/Dockerfile`, scoped by root `.dockerignore` to `package.json`, `package-lock.json`, `packages/`, and `frontend/` while excluding `Server/`, `.env*`, `backend/`, `ai-service/`, `e2e/`, and `node_modules/`), building `@hust-power/qr-encoder` and `@hust-power/qr-decoder` prior to `tsc --noEmit`, `eslint --max-warnings=0`, and `vite build`. Under `--profile dev`, `frontend-dev` mounts root `package.json`, `package-lock.json`, `./packages`, and `./frontend` with isolated anonymous `node_modules` volumes and compiles workspace packages before launching Vite HMR.
-  - `server_tokens off;`, `/tmp/*_temp` non-root buffer paths, and `gzip on` for JS, CSS, JSON, `application/problem+json`, and SVG.
+  - `server_tokens off;`, `/tmp/*_temp` non-root buffer paths, `http2 on;` on TLS listeners, `upstream backend_pool` (`keepalive 32`) + HTTP/1.1 `Connection ""` keepalive pooling (while preserving Docker `resolver 127.0.0.11 valid=10s ipv6=off;` + `$ai_service_upstream` dynamic lookup for `/api/v1/ai/`), and `gzip on` for JS, CSS, JSON, `application/problem+json`, and SVG.
   - `Cache-Control: public, max-age=31536000, immutable` on `/assets/*` and `Cache-Control: no-cache` on `/index.html` and SPA routes.
-  - `client_max_body_size 1m`, `(%5c|\\\\|%00)` request URI guard (`400`), reverse-proxy headers (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` deduplication, and OWASP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, `Content-Security-Policy` `'self'`).
+  - `client_max_body_size 4m` (supporting `<= 2MB` multipart avatar uploads), `(%5c|\\\\|%00)` request URI guard (`400`), reverse-proxy headers (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` deduplication, and OWASP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, `Content-Security-Policy` `'self'` with `img-src 'self' data: blob: https://res.cloudinary.com`).
 
 ---
 
@@ -167,7 +168,7 @@ docker compose config
 docker compose up -d --build --wait
 ```
 
-`docker compose up -d --build --wait` automatically executes Flyway two-folder odd/even migrations (`schema/V1`..`schema/V9` + `seed/V2`..`seed/V10`, plus `prod/V8` when `prod` profile is active: `20` tables, `28+` explicit indexes including `idx_desk_reports_open_expires`, `5` time-order `CHECK` constraints, `ai_config.guest_chat_enabled = FALSE`; `seed/V2__seed_initial_data.sql` + `seed/V6` + `seed/V10`: `14` HUST buildings with `4` active, **`17` rooms**, `5` shifts, **`287` desks**, **`288` outlet ports**, `1` active desk session, `5` 100W lending counters with `TQB-T4 = 0/10`, **`46` batteries**, **`5` counter staff accounts + `counter_staff`**, **`6` student accounts**, `admin_hust` with `!BOOTSTRAP_PENDING!`, `3` holds, `4` loans, and `4` `desk_reports` with `60`-minute `expires_at` backfilled by `V10`).
+`docker compose up -d --build --wait` automatically executes Flyway two-folder odd/even migrations (`schema/V1`..`schema/V19` + `seed/V2`..`seed/V18`, plus `prod/V8` when `prod` profile is active: `21` tables including `email_verification_tokens`, `28+` explicit indexes including `idx_desk_reports_open_expires` and `idx_email_verification_tokens_user_active`, `5` time-order `CHECK` constraints, `chk_app_users_auth_provider` validated by `V19` (`LOCAL` only) plus `email_verified`, `ai_config.guest_chat_enabled = FALSE`; `seed/V2__seed_initial_data.sql` + `seed/V6` + `seed/V10` + `seed/V14` + `seed/V18`: `14` HUST buildings with `4` active, **`17` rooms**, `5` shifts, **`287` desks**, **`288` outlet ports**, `1` active desk session, `5` 100W lending counters with `TQB-T4 = 0/10`, **`46` batteries**, **`5` counter staff accounts + `counter_staff`**, **`6` student accounts**, `admin_hust` with `!BOOTSTRAP_PENDING!`, `3` holds, `4` loans, `4` `desk_reports` with `60`-minute `expires_at` backfilled by `V10`, `V11` `120`-minute `lending_settings` duration/window defaults, and `V14`/`V18` `email_verified = TRUE` backfill + cleanup to `LOCAL`).
 
 ### Post-Boot Smoke Checks
 
@@ -207,19 +208,19 @@ Expected confirmations:
 
 | Role | Username | Password Source (`.env`) | Scope & Landing Route |
 | --- | --- | --- | --- |
-| **Students** (`STUDENT`) | `20235768`, `20225678`, `20219999`, `20235769`, `20215432`, `20245123` | `HUST_POWER_STUDENT_PASSWORD` (requires `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true`) | `/map`, `/lending` (or register new via `/login` Quick Register / Google Sign-In) |
+| **Students** (`STUDENT`) | `20235768`, `20225678`, `20219999`, `20235769`, `20215432`, `20245123` | `HUST_POWER_STUDENT_PASSWORD` (requires `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true`) | `/map`, `/lending` (or register new via `/login` Quick Register + `@sis.hust.edu.vn` email verification) |
 | **Counter Staff** (`STAFF`) | `staff_d9` (`D9-T1`), `staff_tc` (`TC-T1`), `staff_d4` (`D4-T1`), `staff_tqb3` (`TQB-T3`), `staff_tqb4` (`TQB-T4`), `counter_staff` (`D9-T1`) | `HUST_POWER_STAFF_PASSWORD` | `/staff`, `/staff/terminal` |
 | **System Admin** (`ADMIN`) | `admin_hust` | `HUST_POWER_ADMIN_PASSWORD` (required in `prod`) | `/admin/overview`, `/admin/buildings`, `/admin/users`, `/admin/reports`, `/admin/ai` + full cross-role access |
 
-Open `http://localhost:3000` or `http://127.0.0.1:3000` (redirects to `/login`, where **no AI Assistant widget is shown** — `AiRobotTrigger` and `AiAssistantDrawer` appear strictly after signing in on authenticated workspace routes `/map`, `/lending`, `/staff`, or `/admin`) in a browser and demonstrate the end-to-end Hust Power workflow:
+Open `http://localhost:3000` or `http://127.0.0.1:3000` (defaults cleanly to `/map` as public read-only view, while `AiRobotTrigger` and `AiAssistantDrawer` appear strictly after signing in on authenticated workspace routes `/map`, `/lending`, `/staff`, or `/admin`) in a browser and demonstrate the end-to-end Hust Power workflow:
 
-### Part A — Minimalist Auth (`/login`), Forgot Password (`/forgot-password`), Google + Password Setup & Dual 2D/3D HUST Campus
+### Part A — Minimalist Auth (`/login`), Email Verification (`/verify-email`), Forgot Password (`/forgot-password`) & 4-Level Dual 2D/3D Campus
 
-1. **Clean Login, Official 4-Color Google Brand Mark, Quick Register & Forgot Password (`/login`, `/forgot-password`)**: Show the clean centered production card (`HustPowerLogo`, student-only placeholders, official 4-color `GoogleBrandMark`), switch between `[Sign In | Quick Register]` tabs, test **Forgot password?** -> `/forgot-password` (request reset code for a registered student -> obtain `sandboxPreviewCode` in local `sandbox` mode -> set new password -> verify old session revocation and sign in with the new password), or click **Continue with Google** (`GoogleSandboxModal` locally -> select first-time user `minh.google.new@sis.hust.edu.vn` to verify the non-dismissible **First-Time Password Setup Popup** `PasswordSetupModal` before entering `/map`).
+1. **Clean Single-Provider Login, Verified HUST Register & Forgot Password (`/login`, `/verify-email`, `/forgot-password`)**: Show the clean centered production card (`HustPowerLogo`, student-only placeholders, `"Forgot password?"` aligned cleanly inside `.pl-auth-label-row`), switch between `[Sign In | Quick Register]` tabs (validating `^20[1-3][0-9]{5}$`, `@sis.hust.edu.vn`, and matching student code inside the email local part before `+tag`), submit registration to reach the uniform `201` `pendingVerification` state and confirm via `/verify-email`, and test **Forgot password?** -> `/forgot-password` (request reset code for a verified student -> obtain `sandboxPreviewCode` in local mode -> set new password -> verify old session revocation and sign in with the new password).
 2. **Minimalist Header & Dual `'3d'` / `'2d'` Spatial Stage**: Showcase the compact **Language Dropdown** (`VI`/`EN`/`JA`), compact **Theme Icon Switch** (`role="switch"`), and consolidated **Account/Utility Menu** (`HealthBadge` only appears on the bar when `down`). Explore `Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, 4 active buildings (`D9`, `TC`, `D4`, `TQB` across **17 rooms**), and 10 contextual landmarks (`C1`–`B1`), toggling live between **3D Campus** and **2D Blueprint**.
 3. **Contextual Landmark Guard**: Click `C7` or `C1` to display its architectural context card and use the **1-tap jump** button to navigate directly to `D9` (confirming `searchQuery` resets cleanly).
 4. **Trilingual, Theme & 4-Channel Color-Blind Legend**: Toggle live between `vi` -> `en` -> `ja` via Language Dropdown, switch Light <-> Dark via Theme Icon Switch, and open the **4-Channel Color-Blind Legend** + **3-Step Onboarding** from the Account/Utility Menu.
-5. **Building Cutaway, Interactive Counters & Room 2D/3D Blueprint**: Drill down into `/map/D9/D9-401` or `/map/TQB/TQB-501` (or click a lending counter badge/mesh in Level-2 `BuildingBlueprint2D` / `BuildingCutaway3D` to jump directly to `/lending` with that counter selected), filter by `onlyAvailable` and `minFreePorts >= 2`, tap **Check-In**, open the collapsible report toggle inside `DeskInspectorDrawer`, and tap **"Rời chỗ" (Leave Desk)**.
+5. **4-Level Drill-Down (`Campus -> Building -> Floor -> Room`), Interactive Counters & Room 2D/3D Blueprint**: Drill down along `/map` -> `/map/D9` (Level 2 floor selector) -> `/map/D9/floor/4` (Level 3 `FloorBlueprint2D` / `FloorPlanWorld3D` with corridor-oriented doors and counters) -> `/map/D9/D9-401` or `/map/TQB/TQB-501` (or click a lending counter badge/mesh in Level 2/Level 3 to jump directly to `/lending` with that counter selected), filter by `onlyAvailable` and `minFreePorts >= 2`, tap **Check-In**, open the collapsible report toggle inside `DeskInspectorDrawer`, and tap **"Rời chỗ" (Leave Desk)**.
 
 ### Part B — Student 100W Quick Hold & Nearest Counter Fallback (`/lending`)
 
@@ -229,7 +230,7 @@ Open `http://localhost:3000` or `http://127.0.0.1:3000` (redirects to `/login`, 
 ### Part C — Counter Staff Terminal (`/staff/terminal`) & 2-Hour Loan Lifecycle
 
 1. Sign in as any counter staff (`staff_d9`..`staff_tqb4`) -> lands on `/staff` with a single counter selector.
-2. Open **Scan QR** (`QrScannerModal`, supporting live camera `getUserMedia`, image upload `"Upload QR image"`, and HID keyboard-wedge) or enter a student's `powerlink://hold/<pickupCode>/<studentCode>` / 8-digit MSSV (including walk-in checkout such as `20235776`) to execute **Checkout** in `< 10 seconds`, switch back to the student session to verify the live **2-hour (`120m`) countdown** and **10-minute pre-expiry reminder**, tap **`+30m` Extend**, then scan QR/MSSV in the Return/Swap section (cross-counter lookup supported) to execute **Swap** and **Return** cleanly.
+2. Open **Scan QR** (`QrScannerModal`, supporting live camera `getUserMedia`, image upload `"Upload QR image"`, and HID keyboard-wedge) or enter a student's `powerlink://hold/<pickupCode>/<studentCode>` / 8-digit MSSV (including walk-in checkout such as `20235776`) to execute **Checkout** in `< 10 seconds`, switch back to the student session to verify the live **`dueAt` countdown** (`30m`–`120m` default, configurable up to `480m`) and **5-minute pre-expiry reminder**, tap **`+30m` Extend** strictly within the final `5 minutes` (`extensionWindowMinutes`), then scan QR/MSSV in the Return/Swap section (cross-counter lookup supported) to execute **Swap** and **Return** cleanly.
 
 ### Part D — System Admin Console (`/admin/*`) & RBAC Route Guards
 
@@ -259,15 +260,15 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 1. Copy `.env.example` to `.env` on the VPS (`cp .env.example .env`) and set `chmod 600 .env`.
 2. Generate strong CSPRNG values (`openssl rand -hex 32`) for `POSTGRES_PASSWORD` and `HUST_POWER_AUTH_SECRET` (`>= 32` characters required in `prod`; `TokenService` fails fast otherwise).
 3. Set strong non-default credentials for `HUST_POWER_ADMIN_PASSWORD` (required in `prod` by `StaffBootstrapInitializer` when `admin_hust` is `!BOOTSTRAP_PENDING!`) and `HUST_POWER_STAFF_PASSWORD`, and configure `HUST_POWER_DOMAIN=hustpower.id.vn` / `HUST_POWER_PROD_*`.
-4. Configure public HTTPS & Google OAuth2 in `.env`:
+4. Configure public HTTPS & domain origin in `.env`:
    - `SPRING_PROFILES_ACTIVE=prod`
    - `HUST_POWER_PUBLIC_URL=https://<your-domain>`
    - `HUST_POWER_CORS_ALLOWED_ORIGINS=https://<your-domain>`
    - `HUST_POWER_COOKIE_SECURE=true`
-   - `HUST_POWER_PROD_GOOGLE_MODE=oauth2` (note `sandbox` is strictly rejected in `prod`)
-   - `HUST_POWER_GOOGLE_CLIENT_ID`, `HUST_POWER_GOOGLE_CLIENT_SECRET`, `HUST_POWER_GOOGLE_REDIRECT_URI=https://<your-domain>/api/v1/auth/google/callback`
+   - `HUST_POWER_ALLOWED_EMAIL_DOMAINS=sis.hust.edu.vn` (default), `HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS=24`
    - `HUST_POWER_DEMO_SEED_AUTH_ENABLED=false` (automatically enforced by `compose.prod.yaml` & `application-prod.yml`).
    - Configure password-reset SMTP mail (`HUST_POWER_PROD_MAIL_MODE=smtp` or `disabled`; `sandbox` is strictly rejected in `prod`): `HUST_POWER_SMTP_HOST`, `HUST_POWER_SMTP_PORT` (`587` with `HUST_POWER_SMTP_STARTTLS=true`, or `465` with `HUST_POWER_SMTP_TLS=true`), `HUST_POWER_SMTP_USERNAME`, `HUST_POWER_SMTP_PASSWORD`, `HUST_POWER_SMTP_FROM`.
+   - *(Optional for avatar upload inside `ProfileModal`)* Set Cloudinary credentials (`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, and optional `HUST_POWER_CLOUDINARY_FOLDER`) in `.env` (`backend` only; never expose to `frontend` / `VITE_*`) and optionally override `HUST_POWER_MAX_LOAN_DURATION_MINUTES=120`, `HUST_POWER_LOAN_EXTENSION_WINDOW_MINUTES=5`, `HUST_POWER_LOAN_REMINDER_MINUTES=5`.
 
 ### 6.2 TLS Certificates, `compose.prod.yaml` & `infra/nginx/vps-tls.conf`
 
@@ -370,7 +371,7 @@ flowchart LR
 1. **Idempotent VPS Bootstrap (`scripts/deploy/vps-setup.sh`)**: Provisions Ubuntu 24.04 (`x86_64`) with `unattended-upgrades`, UFW (`default deny incoming`, allow `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `4G` `/swapfile` (`vm.swappiness=10`), official Docker Engine + Compose v2 (`json-file` `10m x 5` log rotation), non-root `deploy` user in the `docker` group, read-only HTTPS checkout at `/opt/hust-power` restricted to `main` only (`remote.origin.fetch` configured for `main`), `/etc/hust-power/certs/`, `/var/www/certbot`, `chmod 600 /opt/hust-power/.env`, and daily systemd `hust-power-backup.timer`.
 2. **Let's Encrypt TLS & Renewal Hook**: Verifies DNS `A` records (`hustpower.id.vn`, `www.hustpower.id.vn`) match the host IPv4, issues certs via `certbot certonly` (`--webroot -w /var/www/certbot` or `--standalone`), copies dereferenced `fullchain.pem` (`0644`) and `privkey.pem` (`deploy:deploy` `0640`) into `/etc/hust-power/certs/`, and installs `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` + `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) under `certbot.timer`.
 3. **Atomic Deploy, `origin/main` Ancestry Guard, Smoke Checks, Prune & Automatic Rollback (`scripts/deploy/deploy.sh`)**: Uses `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` and `cd "${DEPLOY_DIR}"` (safe when streamed via `ssh ... bash -s`) under an exclusive `flock` (`/var/lock/hust-power-deploy.lock`). Validates `.env` secrets and TLS files, fetches `main` from `origin`, **refuses any commit SHA not reachable from `origin/main` via `git merge-base --is-ancestor <sha> origin/main`**, records `PREV_SHA`, tags per-service `:rollback` images, runs `./scripts/backup-db.sh` if `db` is running, checks out `TARGET_SHA`, builds and starts `compose.yaml` + `compose.prod.yaml --wait`, verifies all 5 services healthy + HTTPS smoke checks (`301` HTTP->HTTPS, OWASP headers, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; supports `--simulate-failure`), prunes dangling/superseded images while preserving `:rollback` on GREEN, or automatically rolls back to `PREV_SHA` + `:rollback` tags (`up -d --no-build --wait`), re-verifies health, and exits non-zero on RED.
-4. **Flyway Forward-Only Rollback Policy**: Flyway migrations (`V1`, `V2`, `V3`, `V5`, `V6`, `V7`, `prod/V8`) are strictly forward-only and never down-migrated. Standard app rollbacks keep the forward-compatible database intact; only if a future deployment applies a breaking schema change must an operator restore the pre-deploy snapshot before starting the previous code:
+4. **Flyway Forward-Only Rollback Policy**: Flyway migrations (`V1`..`V19` and `prod/V8`) are strictly forward-only and never down-migrated. Standard app rollbacks keep the forward-compatible database intact; only if a future deployment applies a breaking schema change must an operator restore the pre-deploy snapshot before starting the previous code:
 
    ```bash
    ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes

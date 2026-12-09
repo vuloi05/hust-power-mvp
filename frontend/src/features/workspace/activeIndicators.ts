@@ -1,7 +1,7 @@
 import type { DeskSessionResponse, HoldResponse, LoanResponse } from '../../api/types';
 import {
+  FIVE_MINUTES_MS,
   ONE_MINUTE_MS,
-  TEN_MINUTES_MS,
   getRemainingMs,
   isLoanExpiringSoon,
   isLoanOverdue,
@@ -49,7 +49,7 @@ export function deriveCrossModeStatusSummary(
     if (isLoanOverdue(activeLoan, nowMsValue)) {
       lendingUrgency = 'overdue';
       lendingTone = 'urgent';
-    } else if (isLoanExpiringSoon(activeLoan, nowMsValue, TEN_MINUTES_MS)) {
+    } else if (isLoanExpiringSoon(activeLoan, nowMsValue, FIVE_MINUTES_MS)) {
       lendingUrgency = 'expiring-soon';
       lendingTone = 'urgent';
     } else if (activeLoan.status === 'ACTIVE') {

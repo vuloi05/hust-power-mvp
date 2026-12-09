@@ -89,8 +89,10 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
   await it("serves SPA index fallback on all M2/R3 client-side routes without breaking /api/*", async () => {
     const spaRoutes = [
       "/login",
+      "/verify-email",
       "/forgot-password",
       "/map",
+      "/map/D9/floor/3",
       "/map/D9/D9-306",
       "/lending",
       "/staff",
@@ -151,10 +153,8 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       "HUST_POWER_JWT_REFRESH_TTL_DAYS=7",
       "HUST_POWER_COOKIE_SECURE=auto",
       "HUST_POWER_COOKIE_SAME_SITE=Lax",
-      "HUST_POWER_GOOGLE_MODE=disabled",
-      "HUST_POWER_GOOGLE_CLIENT_ID=",
-      "HUST_POWER_GOOGLE_CLIENT_SECRET=",
-      "HUST_POWER_GOOGLE_REDIRECT_URI=http://localhost:3000/api/v1/auth/google/callback",
+      "HUST_POWER_ALLOWED_EMAIL_DOMAINS=sis.hust.edu.vn",
+      "HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS=24",
       "HUST_POWER_STUDENT_PASSWORD=",
       "HUST_POWER_STAFF_PASSWORD=",
       "HUST_POWER_ADMIN_PASSWORD=",
@@ -173,8 +173,6 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       "HUST_POWER_DOMAIN=hustpower.id.vn",
       "HUST_POWER_PROD_PUBLIC_URL=https://hustpower.id.vn",
       "HUST_POWER_PROD_CORS_ALLOWED_ORIGINS=https://hustpower.id.vn,https://www.hustpower.id.vn",
-      "HUST_POWER_PROD_GOOGLE_REDIRECT_URI=https://hustpower.id.vn/api/v1/auth/google/callback",
-      "HUST_POWER_PROD_GOOGLE_MODE=oauth2",
       "HUST_POWER_PROD_MAIL_MODE=smtp",
       "AI_SERVICE_PORT=8000",
       "AI_SERVICE_DEV_PORT=8001",
@@ -193,6 +191,9 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       "OPENROUTER_API_KEYS=",
       "ORCAROUTER_API_KEY=",
       "ORCAROUTER_API_KEYS=",
+      "CLOUDINARY_CLOUD_NAME=",
+      "CLOUDINARY_API_KEY=",
+      "CLOUDINARY_API_SECRET=",
     ].join("\n");
     assertEnvExampleParity(compliantTemplate, "R5 .env.example parity contract");
 

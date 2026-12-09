@@ -28,6 +28,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import vn.edu.hust.powerlink.admin.AdminLendingSettingsPatchRequest;
 import vn.edu.hust.powerlink.common.exception.BadRequestException;
 import vn.edu.hust.powerlink.common.exception.ConflictException;
 import vn.edu.hust.powerlink.common.exception.ForbiddenCounterScopeException;
@@ -199,6 +200,82 @@ class LendingServiceUnitTest {
                 request,
                 auth
         )).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void extendLoanEnforcesExactFiveMinuteWindowAndPolicySupportsDurationBounds() {
+        LendingRepository repository = mock(LendingRepository.class);
+        CounterService counterService = mock(CounterService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        Authentication auth = mock(Authentication.class);
+
+        when(resolver.assertStudentScope(request, auth, "20225678")).thenReturn("20225678");
+        when(repository.findLendingPolicySettings()).thenReturn(
+                new LendingRepository.LendingSettingsSnapshot(false, 180, 5, 5)
+        );
+        when(repository.lockCounterForUpdate(1L)).thenReturn(Optional.of(
+                new LendingRepository.CounterLockState(1L, "D9-T1", "D9", 1, 0.0, 0.0, 4, 10, 4, 8)
+        ));
+
+        LendingService service = new LendingService(
+                repository,
+                counterService,
+                resolver,
+                FIXED_CLOCK,
+                new PowerlinkLendingProperties(50, 240, 5, 5)
+        );
+
+        LendingPolicyResponse policy = service.getLendingPolicy();
+        assertThat(policy.allowedDurationsMinutes()).containsExactly(30, 60, 90, 120, 180);
+        assertThat(policy.defaultDurationMinutes()).isEqualTo(120);
+        assertThat(policy.maxLoanDurationMinutes()).isEqualTo(180);
+        assertThat(policy.extensionWindowMinutes()).isEqualTo(5);
+        assertThat(policy.loanReminderMinutes()).isEqualTo(5);
+
+        // Exactly 5:01 remaining -> 409 EXTENSION_WINDOW_NOT_OPEN.
+        when(repository.lockLoanByIdForUpdate(81L)).thenReturn(Optional.of(
+                new LendingRepository.LoanLockRow(
+                        81L, 1L, 3L, null, "20225678", false, LoanStatus.ACTIVE,
+                        FIXED_NOW.minusSeconds(600), FIXED_NOW.plusSeconds(301), null, 0, 2, null, 120
+                )
+        ));
+        assertThatThrownBy(() -> service.extendLoan(81L, new ExtendLoanRequest("20225678", 30), request, auth))
+                .isInstanceOf(ConflictException.class)
+                .hasFieldOrPropertyWithValue("code", "EXTENSION_WINDOW_NOT_OPEN");
+
+        // Exactly 5:00 remaining -> succeeds.
+        Instant exactBoundaryDueAt = FIXED_NOW.plusSeconds(300);
+        when(repository.lockLoanByIdForUpdate(82L)).thenReturn(Optional.of(
+                new LendingRepository.LoanLockRow(
+                        82L, 1L, 3L, null, "20225678", false, LoanStatus.ACTIVE,
+                        FIXED_NOW.minusSeconds(600), exactBoundaryDueAt, null, 0, 2, null, 120
+                )
+        ));
+        LoanResponse extended = new LoanResponse(
+                82L, "20225678", "D9-T1", "PL-D9-T1-01", 100, false,
+                LoanStatus.ACTIVE, FIXED_NOW.minusSeconds(600), exactBoundaryDueAt.plusSeconds(1800),
+                null, 1, 2, null, 120
+        );
+        when(repository.findLoanResponseById(82L)).thenReturn(Optional.of(extended));
+        LoanResponse result = service.extendLoan(82L, new ExtendLoanRequest("20225678", 30), request, auth);
+        assertThat(result.extensionCount()).isEqualTo(1);
+        verify(repository).updateLoanExtended(82L, exactBoundaryDueAt.plusSeconds(1800));
+
+        // Reject invalid requestedLoanMinutes (45 and 240 when DB max is 180).
+        when(repository.findCounterById(1L)).thenReturn(Optional.of(
+                counterRow(1L, "D9-T1", "D9", 1, 0.0, 0.0, 5, 10, 4, 8)
+        ));
+        assertThatThrownBy(() -> service.createHold(
+                new CreateHoldRequest(1L, "20225678", false, 30, 45), request, auth
+        ))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
+        assertThatThrownBy(() -> service.createHold(
+                new CreateHoldRequest(1L, "20225678", false, 30, 240), request, auth
+        ))
+                .isInstanceOf(BadRequestException.class)
+                .hasFieldOrPropertyWithValue("code", "VALIDATION_ERROR");
     }
 
     @Test
@@ -515,6 +592,77 @@ class LendingServiceUnitTest {
                 .containsExactly(tcLoan);
         assertThat(service.lookupCrossCounterLoans("   ", "  powerlink://hold/pl-0042/20215432/  ", staffD9))
                 .containsExactly(tcLoan);
+    }
+
+    @Test
+    void enforcesMultipleOfThirtyInvariantForPropertiesClampAndAdminPatch() {
+        PowerlinkLendingProperties nonMultipleProps = new PowerlinkLendingProperties(50, 100, 5, 5);
+        assertThat(nonMultipleProps.maxLoanDurationMinutes()).isEqualTo(90);
+
+        PowerlinkLendingProperties outOfRangeProps = new PowerlinkLendingProperties(50, 45, 5, 5);
+        assertThat(outOfRangeProps.maxLoanDurationMinutes())
+                .isEqualTo(PowerlinkLendingProperties.DEFAULT_MAX_LOAN_DURATION_MINUTES);
+
+        assertThat(LendingService.effectiveMaxLoanDurationMinutes(100, 240)).isEqualTo(90);
+        assertThat(LendingService.effectiveMaxLoanDurationMinutes(240, 45)).isEqualTo(30);
+        assertThat(LendingService.effectiveMaxLoanDurationMinutes(15, 240)).isEqualTo(30);
+        assertThat(LendingService.clampHoldDuration(120, 100)).isEqualTo(90);
+        assertThat(LendingService.clampHoldDuration(75, 240)).isEqualTo(60);
+        assertThat(LendingService.clampHoldDuration(0, 100)).isEqualTo(90);
+        assertThat(LendingService.clampHoldDuration(120, 45)).isEqualTo(30);
+
+        CounterService counterService = mock(CounterService.class);
+        StudentIdentityResolver resolver = mock(StudentIdentityResolver.class);
+
+        PowerlinkLendingProperties defaultProps = new PowerlinkLendingProperties();
+        assertThat(defaultProps.maxLoanDurationMinutes()).isEqualTo(120);
+
+        LendingRepository defaultRepo = mock(LendingRepository.class);
+        when(defaultRepo.findLendingPolicySettings()).thenReturn(
+                new LendingRepository.LendingSettingsSnapshot(false, 120, 5, 5)
+        );
+        LendingService defaultService = new LendingService(
+                defaultRepo,
+                counterService,
+                resolver,
+                FIXED_CLOCK,
+                defaultProps
+        );
+        LendingPolicyResponse defaultPolicy = defaultService.getLendingPolicy();
+        assertThat(defaultPolicy.allowedDurationsMinutes()).containsExactly(30, 60, 90, 120);
+        assertThat(defaultPolicy.defaultDurationMinutes()).isEqualTo(120);
+        assertThat(defaultPolicy.maxLoanDurationMinutes()).isEqualTo(120);
+
+        LendingRepository repository = mock(LendingRepository.class);
+        when(repository.findLendingPolicySettings()).thenReturn(
+                new LendingRepository.LendingSettingsSnapshot(false, 100, 5, 5)
+        );
+        LendingService service = new LendingService(
+                repository,
+                counterService,
+                resolver,
+                FIXED_CLOCK,
+                new PowerlinkLendingProperties()
+        );
+        LendingPolicyResponse policy = service.getLendingPolicy();
+        assertThat(policy.maxLoanDurationMinutes()).isEqualTo(90);
+        assertThat(policy.defaultDurationMinutes()).isEqualTo(90);
+        assertThat(policy.allowedDurationsMinutes()).containsExactly(30, 60, 90);
+
+        Set<ConstraintViolation<AdminLendingSettingsPatchRequest>> invalidStep =
+                validateAdminPatch(new AdminLendingSettingsPatchRequest(null, 100, null, null));
+        assertThat(invalidStep).hasSize(1);
+        assertThat(invalidStep.iterator().next().getPropertyPath().toString())
+                .isEqualTo("maxLoanDurationMinutes");
+        assertThat(validateAdminPatch(new AdminLendingSettingsPatchRequest(null, 150, null, null))).isEmpty();
+    }
+
+    private static Set<ConstraintViolation<AdminLendingSettingsPatchRequest>> validateAdminPatch(
+            AdminLendingSettingsPatchRequest request
+    ) {
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            return factory.getValidator().validate(request);
+        }
     }
 
     private static Authentication staffAuth(String counterCode) {

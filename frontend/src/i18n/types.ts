@@ -130,14 +130,27 @@ export interface TranslationDictionary {
     readonly tabAdmin: string;
     readonly signOut: string;
     readonly openMenu: string;
+    readonly guestUtilities: string;
+    readonly themeSwitchLabel: string;
     readonly accountMenuLabel: string;
     readonly accountMenuProfileHeading: string;
-    readonly systemStatusLabel: string;
+    readonly onlineStatusLabel: string;
+    readonly onlineStatusOnline: string;
+    readonly onlineStatusReconnecting: string;
+    readonly onlineStatusOffline: string;
+    readonly onlineStatusServerUnavailable: string;
+    readonly onlineStatusChecking: string;
+    readonly onlineStatusBannerOffline: string;
+    readonly onlineStatusBannerReconnecting: string;
+    readonly onlineStatusBannerUnavailable: string;
     readonly openGuide: string;
     readonly openLegend: string;
-    readonly serverStatusUp: string;
-    readonly serverStatusDown: string;
-    readonly serverStatusChecking: string;
+    readonly menuProfile: string;
+    readonly menuChangePassword: string;
+    readonly menuSetupPassword: string;
+    readonly menuSignIn: string;
+    readonly guestAccountLabel: string;
+    readonly guestAccountHint: string;
     readonly tabOutletActiveStatus: string;
     readonly tabLendingActiveStatus: string;
     readonly tabLendingUrgentStatus: string;
@@ -194,6 +207,7 @@ export interface TranslationDictionary {
       readonly backToBuilding: string;
       readonly floorSelectLabel: string;
       readonly floorOption: (floor: number) => string;
+      readonly floorChipLabel: (floor: number) => string;
       readonly expandStage: string;
       readonly collapseStage: string;
       readonly expandStage2d: string;
@@ -237,6 +251,20 @@ export interface TranslationDictionary {
         counterCode: string,
         availableBatteries: number,
         totalBatteries: number,
+      ) => string;
+      readonly floorPlanHeading: (buildingCode: string, floorNumber: number) => string;
+      readonly floorRoomsSummary: (roomCount: number, freePorts: number, totalPorts: number) => string;
+      readonly floorPlanEmpty: string;
+      readonly floorPlanLoading: string;
+      readonly floorPlanError: string;
+      readonly floorPlanRoomsListAria: string;
+      readonly floorPlanOpenRoomHint: string;
+      readonly floorRoomAria: (
+        code: string,
+        profile: string,
+        free: number,
+        total: number,
+        noise: string,
       ) => string;
     };
   };
@@ -309,6 +337,12 @@ export interface TranslationDictionary {
     readonly switchDeskCheckInFailedAfterLeave: (oldDesk: string) => string;
     readonly selectRoomPrompt: string;
     readonly selectDeskPrompt: string;
+    readonly roomSearchSuggestionsAria: string;
+    readonly roomSearchCodeOnlyHint: string;
+    readonly guestCheckInPrompt: string;
+    readonly guestReportPrompt: string;
+    readonly estimatedBadge: string;
+    readonly estimatedNote: string;
   };
   readonly lending: {
     readonly title: string;
@@ -347,7 +381,11 @@ export interface TranslationDictionary {
     readonly batteryChargeLabel: (percent: number) => string;
     readonly extensionCordIncluded: string;
     readonly loanCountdownLabel: (hhmmss: string) => string;
-    readonly expiringSoonBanner: (minutesLeft: number) => string;
+    readonly expiringSoonBanner: (
+      minutesLeft: number,
+      canExtendNow?: boolean,
+      extensionWindowMinutes?: number,
+    ) => string;
     readonly expiringSoonBadge: string;
     readonly pinnedLoanTitle: (counterCode: string, batterySerial: string) => string;
     readonly pinnedHoldTitle: (counterCode: string, pickupCode: string) => string;
@@ -358,6 +396,38 @@ export interface TranslationDictionary {
     readonly extensionsQuota: (used: number, max: number) => string;
     readonly loanHistoryTitle: string;
     readonly loanHistoryEmpty: string;
+    readonly counterClickToHoldHint: string;
+    readonly counterLockedOutOfStockHint: string;
+    readonly counterNearestStaticInfo: (counterCode: string, availBatteries: number) => string;
+    readonly modalTitle: (counterCode: string) => string;
+    readonly modalGuestTitle: string;
+    readonly modalGuestBody: (counterCode: string) => string;
+    readonly modalGuestCta: string;
+    readonly modalActiveLimitTitle: string;
+    readonly modalActiveHoldSummary: (counterCode: string, pickupCode: string) => string;
+    readonly modalActiveLoanSummary: (counterCode: string, batterySerial: string) => string;
+    readonly durationLabel: string;
+    readonly durationOption: (minutes: number) => string;
+    readonly durationCapHint: (maxMinutes: number) => string;
+    readonly requestedDurationBadge: (minutes: number) => string;
+    readonly extendWindowLockedHint: (windowMinutes: number) => string;
+    readonly viewQrButton: string;
+    readonly saveQrButton: string;
+    readonly savingQrButton: string;
+    readonly qrModalTitle: string;
+    readonly qrCounterLabel: string;
+    readonly qrBrightnessHint: string;
+    readonly qrExpiryCanvasNotice: (formattedTime: string) => string;
+    readonly qrExpiryCanvasReminder: string;
+    readonly qrExportSuccess: (filename: string) => string;
+    readonly qrExportError: string;
+    readonly qrCloseDialogAria: string;
+    readonly sseToastCheckedOut: (batterySerial: string, counterCode: string) => string;
+    readonly sseToastHoldExpired: (counterCode: string) => string;
+    readonly sseToastHoldCancelled: (counterCode: string) => string;
+    readonly sseToastLoanReturned: (counterCode: string) => string;
+    readonly sseToastLoanSwapped: (batterySerial: string, counterCode: string) => string;
+    readonly sseToastLoanExtended: (counterCode: string) => string;
   };
   readonly staff: {
     readonly title: string;
@@ -435,6 +505,29 @@ export interface TranslationDictionary {
     readonly matchedLoanBannerTitle: string;
     readonly noActiveLoanForStudent: (target: string) => string;
     readonly restockZeroDeltaNotice: string;
+    readonly requestedDurationLabel: string;
+    readonly requestedDurationDefaultOption: (minutes: number) => string;
+    readonly requestedDurationMeta: (minutes: number) => string;
+    readonly cancelHoldAction: string;
+    readonly actionSuccessCancelHold: (pickupCode: string) => string;
+    readonly checkoutConfirmTitle: string;
+    readonly checkoutConfirmSubtitle: string;
+    readonly checkoutConfirmStudentLabel: string;
+    readonly checkoutConfirmStudentCodeLabel: string;
+    readonly checkoutConfirmHoldLabel: string;
+    readonly checkoutConfirmWalkInBadge: string;
+    readonly checkoutConfirmUnregisteredFallback: string;
+    readonly checkoutConfirmCounterLabel: string;
+    readonly checkoutConfirmBatteryLabel: string;
+    readonly checkoutConfirmBatteryStockMeta: (avail: number, total: number, chargePercent: number) => string;
+    readonly checkoutConfirmDurationLabel: string;
+    readonly checkoutConfirmExpectedDueLabel: string;
+    readonly checkoutConfirmCordLabel: string;
+    readonly checkoutConfirmCordIncluded: string;
+    readonly checkoutConfirmCordNotIncluded: string;
+    readonly checkoutConfirmSubmit: string;
+    readonly checkoutConfirmSubmitting: string;
+    readonly checkoutConfirmCancel: string;
   };
   readonly student: {
     readonly identityBarLabel: string;
@@ -464,6 +557,7 @@ export interface TranslationDictionary {
     readonly studentCodePlaceholder: string;
     readonly studentCodeHint: string;
     readonly emailLabel: string;
+    readonly emailRequiredLabel: string;
     readonly emailPlaceholder: string;
     readonly passwordLabel: string;
     readonly confirmPasswordLabel: string;
@@ -473,19 +567,6 @@ export interface TranslationDictionary {
     readonly signingInButton: string;
     readonly registerButton: string;
     readonly registeringButton: string;
-    readonly orDivider: string;
-    readonly continueWithGoogle: string;
-    readonly googleSigningIn: string;
-    readonly googleAuthError: string;
-    readonly googleSandboxTitle: string;
-    readonly googleSandboxSubtitle: string;
-    readonly googleSandboxPresetsLabel: string;
-    readonly googleSandboxNewUserTag: string;
-    readonly googleSandboxExistingUserTag: string;
-    readonly googleSandboxCustomTitle: string;
-    readonly googleSandboxEmailLabel: string;
-    readonly googleSandboxNameLabel: string;
-    readonly googleSandboxContinueButton: string;
     readonly setupPasswordTitle: string;
     readonly setupPasswordSubtitle: string;
     readonly setupPasswordAccountLabel: string;
@@ -496,10 +577,29 @@ export interface TranslationDictionary {
     readonly validationDisplayNameRequired: string;
     readonly validationIdentifierRequired: string;
     readonly validationStudentCodeInvalid: string;
+    readonly validationStudentCodeHust: string;
     readonly validationEmailInvalid: string;
+    readonly validationEmailDomainInvalid: string;
     readonly validationPasswordLength: string;
     readonly validationPasswordMismatch: string;
     readonly loadingSession: string;
+    readonly verifyEmailPendingTitle: string;
+    readonly verifyEmailUniformPendingMessage: string;
+    readonly verifyEmailPendingBody: (emailMasked: string, expiresInHours: number) => string;
+    readonly verifyEmailResendButton: string;
+    readonly verifyEmailResendingButton: string;
+    readonly verifyEmailResentNotice: string;
+    readonly verifyEmailSandboxTitle: string;
+    readonly verifyEmailSandboxLink: string;
+    readonly verifyEmailPageTitle: string;
+    readonly verifyEmailPageSubtitle: string;
+    readonly verifyEmailConfirmButton: string;
+    readonly verifyEmailVerifying: string;
+    readonly verifyEmailSuccessTitle: string;
+    readonly verifyEmailSuccessBody: string;
+    readonly verifyEmailInvalidToken: string;
+    readonly verifyEmailUseDifferentAccount: string;
+    readonly emailNotVerifiedBanner: string;
     readonly forgotPasswordLink: string;
     readonly forgotTitle: string;
     readonly forgotSubtitle: string;
@@ -798,7 +898,67 @@ export interface TranslationDictionary {
   readonly splash: {
     readonly regionAria: string;
     readonly subtitle: string;
-    readonly skipButton: string;
+  };
+  readonly profile: {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly avatarSectionTitle: string;
+    readonly avatarAlt: (displayName: string) => string;
+    readonly uploadAvatarButton: string;
+    readonly uploadingAvatarButton: string;
+    readonly removeAvatarButton: string;
+    readonly removingAvatarButton: string;
+    readonly avatarUnavailableNotice: string;
+    readonly avatarHint: string;
+    readonly cropTitle: string;
+    readonly cropZoomLabel: string;
+    readonly cropConfirmButton: string;
+    readonly cropCancelButton: string;
+    readonly cropInvalidType: string;
+    readonly cropFileTooLarge: string;
+    readonly cropProcessingError: string;
+    readonly displayNameLabel: string;
+    readonly displayNamePlaceholder: string;
+    readonly displayNameErrorLength: string;
+    readonly emailLabel: string;
+    readonly usernameLabel: string;
+    readonly studentCodeLabel: string;
+    readonly roleLabel: string;
+    readonly counterLabel: string;
+    readonly authProviderLabel: string;
+    readonly readOnlyFieldHint: string;
+    readonly saveButton: string;
+    readonly savingButton: string;
+    readonly saveSuccess: string;
+    readonly avatarUploadSuccess: string;
+    readonly avatarDeleteSuccess: string;
+    readonly notAssignedValue: string;
+  };
+  readonly changePassword: {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly currentPasswordLabel: string;
+    readonly newPasswordLabel: string;
+    readonly confirmPasswordLabel: string;
+    readonly showPassword: string;
+    readonly hidePassword: string;
+    readonly strengthLabel: string;
+    readonly strengthWeak: string;
+    readonly strengthFair: string;
+    readonly strengthStrong: string;
+    readonly policyHintsTitle: string;
+    readonly policyHintMinLength: string;
+    readonly policyHintNotSame: string;
+    readonly policyHintAvoidCommon: string;
+    readonly validationCurrentRequired: string;
+    readonly validationNewLength: string;
+    readonly validationSameAsCurrent: string;
+    readonly validationMismatch: string;
+    readonly submitButton: string;
+    readonly submittingButton: string;
+    readonly successMessage: string;
+    readonly passwordSetupNotice: string;
+    readonly passwordSetupCta: string;
   };
   readonly problemCodes: Record<ProblemCode, string> & {
     readonly rateLimitRetryAfter: (seconds: number) => string;

@@ -34,6 +34,7 @@ import {
   obtainReadOnlyStudentToken,
   obtainSharedStudent,
   obtainStaffToken,
+  registerAndVerifyStudent,
   updateSharedAdminToken,
 } from "../tier1/_helpers.js";
 
@@ -792,23 +793,17 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
     assertProblemDetailSchema(r4, 401, "UNAUTHORIZED_STAFF", "GAP-23 refresh-as-access");
   });
 
-  await it("GAP-24: blocks refresh token replay attacks and revokes Google pre-setup tokens upon setup-password", async (t) => {
-    const providers = await client.getAuthProviders();
-    assert.equal(providers.status, 200);
-    if (!providers.json?.googleEnabled || providers.json.googleMode !== "sandbox") {
-      t.skip(`Google provider is in ${providers.json?.googleMode ?? "unknown"} mode; GAP-24 skipped`);
-      return;
-    }
-
-    const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const gLogin = await client.googleAuth({
-      sandboxEmail: `gap24.${suffix}@sis.hust.edu.vn`,
-      sandboxName: "GAP 24 Google",
-      sandboxSub: `gap24-sub-${suffix}`,
+  await it("GAP-24: blocks refresh token replay attacks and revokes LOCAL tokens upon password reset", async () => {
+    const stuCode = generateSyntheticStudentCode("G24L");
+    const email = `gap24.${stuCode.slice(2)}@sis.hust.edu.vn`;
+    const verified = await registerAndVerifyStudent(client, {
+      studentCode: stuCode,
+      displayName: "GAP 24 Local",
+      email,
+      password: "Gap24InitPass!2026",
     });
-    assert.equal(gLogin.status, 200);
-    const oldAccess = gLogin.json?.token ?? "";
-    const refresh1 = extractRefreshCookie(gLogin.headers) ?? "";
+    const oldAccess = verified.token;
+    const refresh1 = verified.refreshCookie;
     assert.ok(refresh1.startsWith("HUST_POWER_REFRESH="));
 
     const rotated = await client.refreshSession(undefined, { cookie: refresh1 });
@@ -816,26 +811,29 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
     const replay = await client.refreshSession(undefined, { cookie: refresh1 });
     assertProblemDetailSchema(replay, 401, "INVALID_CREDENTIALS", "GAP-24 refresh replay");
 
-    const rotatedAccess = rotated.json?.token ?? "";
     const rotatedRefresh = extractRefreshCookie(rotated.headers) ?? "";
+    const forgotRes = await client.forgotPassword({ identifier: email });
+    assert.equal(forgotRes.status, 200);
+    if (forgotRes.json?.deliveryMode === "sandbox" && forgotRes.json.sandboxPreviewCode) {
+      const resetRes = await client.resetPassword({
+        identifier: stuCode,
+        code: forgotRes.json.sandboxPreviewCode,
+        newPassword: "Gap24NewPass!2026",
+      });
+      assert.equal(resetRes.status, 200);
 
-    const setup = await client.setupPassword(
-      { newPassword: "Gap24NewPass!2026" },
-      { bearerToken: rotatedAccess },
-    );
-    assert.equal(setup.status, 200);
-
-    const [staleAccessRes, staleRefreshRes] = await Promise.all([
-      client.getMe({ bearerToken: oldAccess }),
-      client.refreshSession(undefined, { cookie: rotatedRefresh }),
-    ]);
-    assertProblemDetailSchema(staleAccessRes, 401, "UNAUTHORIZED_STAFF", "GAP-24 pre-setup access");
-    assertProblemDetailSchema(
-      staleRefreshRes,
-      401,
-      "INVALID_CREDENTIALS",
-      "GAP-24 pre-setup refresh",
-    );
+      const [staleAccessRes, staleRefreshRes] = await Promise.all([
+        client.getMe({ bearerToken: oldAccess }),
+        client.refreshSession(undefined, { cookie: rotatedRefresh }),
+      ]);
+      assertProblemDetailSchema(staleAccessRes, 401, "UNAUTHORIZED_STAFF", "GAP-24 pre-reset access");
+      assertProblemDetailSchema(
+        staleRefreshRes,
+        401,
+        "INVALID_CREDENTIALS",
+        "GAP-24 pre-reset refresh",
+      );
+    }
   });
 
   await it("GAP-25: blocks role/counter privilege injection via /api/v1/auth/register", async () => {
@@ -853,42 +851,43 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
     });
     assert.ok(
       injectedRes.status === 201 || injectedRes.status === 400,
-      `Expected 201 (ignored fields -> STUDENT) or 400, got ${injectedRes.status}`,
+      `Expected 201 (ignored fields -> STUDENT pending verification) or 400, got ${injectedRes.status}`,
     );
     if (injectedRes.status === 201) {
-      const regJson = injectedRes.json as { token: string; user: { role: string; counterCode: string | null } };
-      assert.equal(regJson.user.role, "STUDENT");
-      assert.equal(regJson.user.counterCode, null);
-      assertValidJwt(regJson.token, "access", "ROLE_STUDENT");
+      const regJson = injectedRes.json as {
+        pendingVerification: boolean;
+        studentCode: string;
+        sandboxPreviewToken?: string | null;
+      };
+      assert.equal(regJson.pendingVerification, true);
+      assert.equal(regJson.studentCode, studentCode);
 
-      const [staffAttempt, adminAttempt] = await Promise.all([
-        client.getStaffLoans(regJson.token),
-        client.adminGetOverview(regJson.token),
-      ]);
-      assertProblemDetailSchema(staffAttempt, 403, "FORBIDDEN_STUDENT_SCOPE", "GAP-25 staff probe");
-      assertProblemDetailSchema(adminAttempt, 403, "FORBIDDEN_STUDENT_SCOPE", "GAP-25 admin probe");
+      if (regJson.sandboxPreviewToken) {
+        const verifyRes = await client.verifyEmail({ token: regJson.sandboxPreviewToken });
+        assert.equal(verifyRes.status, 200);
+        const loginRes = await client.login({ username: studentCode, password: "Gap25Pass!2026" });
+        assert.equal(loginRes.status, 200);
+        assert.equal(loginRes.json?.user.role, "STUDENT");
+        assert.equal(loginRes.json?.user.counterCode, null);
+        const stuToken = loginRes.json?.token ?? "";
+        assertValidJwt(stuToken, "access", "ROLE_STUDENT");
+
+        const [staffAttempt, adminAttempt] = await Promise.all([
+          client.getStaffLoans(stuToken),
+          client.adminGetOverview(stuToken),
+        ]);
+        assertProblemDetailSchema(staffAttempt, 403, "FORBIDDEN_STUDENT_SCOPE", "GAP-25 staff probe");
+        assertProblemDetailSchema(adminAttempt, 403, "FORBIDDEN_STUDENT_SCOPE", "GAP-25 admin probe");
+      }
     }
   });
 
   await it("GAP-T5-02 & GAP-T5-05: rejects NUL bytes and 1-char admin displayName with 400 and blocks /assets backslash probes", async () => {
-    const [adminToken, providersRes] = await Promise.all([
-      obtainAdminToken(client),
-      client.getAuthProviders(),
-    ]);
-    const isSandboxGoogle = providersRes.json?.googleMode === "sandbox";
-    const [loginNul, staffNul, googleNul, roomSearchApi, roomSearchBase, adminShortName, adminNul, buildingNul] =
+    const adminToken = await obtainAdminToken(client);
+    const [loginNul, staffNul, roomSearchApi, roomSearchBase, adminShortName, adminNul, buildingNul] =
       await Promise.all([
         client.login({ username: "2023\u00005768", password: config.studentPassword || "NulProbePass!123" }),
         client.staffLogin({ username: "staff\u0000d9", password: config.staffPassword || "NulProbePass!123" }),
-        isSandboxGoogle
-          ? client.googleAuth({
-              sandboxEmail: "t5.nul.probe@sis.hust.edu.vn",
-              sandboxName: "Bad\u0000Name",
-              sandboxSub: "sbx-t5-nul",
-            })
-          : client.googleAuth({
-              idToken: "bad\u0000idtoken",
-            }),
         client.request("GET", "/api/v1/rooms?query=D9%00", { target: "api" }),
         client.request("GET", "/api/v1/rooms?query=D9%00", { target: "base" }),
         client.adminCreateUser(adminToken, {
@@ -910,20 +909,6 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
 
     assertProblemDetailSchema(loginNul, 400, "VALIDATION_ERROR", "GAP-T5-02 login NUL");
     assertProblemDetailSchema(staffNul, 400, "VALIDATION_ERROR", "GAP-T5-02 staff-login NUL");
-    assertProblemDetailSchema(googleNul, 400, "VALIDATION_ERROR", "GAP-T5-02 google NUL");
-    if (!isSandboxGoogle) {
-      const blockedSandboxNul = await client.googleAuth({
-        sandboxEmail: "t5.nul.probe@sis.hust.edu.vn",
-        sandboxName: "Bad\u0000Name",
-        sandboxSub: "sbx-t5-nul",
-      });
-      assertProblemDetailSchema(
-        blockedSandboxNul,
-        403,
-        "FORBIDDEN_STUDENT_SCOPE",
-        "GAP-T5-02 sandbox blocked outside sandbox mode",
-      );
-    }
     assertProblemDetailSchema(roomSearchApi, 400, "VALIDATION_ERROR", "GAP-T5-02 rooms NUL (api)");
     assert.equal(roomSearchBase.status, 400);
     assert.equal(roomSearchBase.problem?.code, "VALIDATION_ERROR");
@@ -954,82 +939,62 @@ await describe("Tier 5 Adversarial Hardening — Security, Pre-Filter Errors, Ca
     }
   });
 
-  await it("GAP-T5-06: serializes concurrent setup-password race so exactly 1 succeeds and winning password + refresh work", async () => {
-    const providersRes = await client.getAuthProviders();
-    if (providersRes.json?.googleMode !== "sandbox") {
-      const blocked = await client.googleAuth({
-        sandboxEmail: "t506.oauth2@sis.hust.edu.vn",
-        sandboxName: "GAP T5-06 OAuth2 Probe",
-        sandboxSub: "t506-oauth2-sub",
-      });
-      assertProblemDetailSchema(
-        blocked,
-        403,
-        "FORBIDDEN_STUDENT_SCOPE",
-        "GAP-T5-06 sandbox blocked outside sandbox mode",
-      );
-      return;
-    }
+  await it("GAP-T5-06: serializes concurrent /auth/verify-email race so exactly 1 succeeds and login + refresh work", async () => {
     const adminToken = await getFreshAdminToken();
-    const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const gLogin = await client.googleAuth({
-      sandboxEmail: `t506.${suffix}@sis.hust.edu.vn`,
-      sandboxName: "GAP T5-06 Race",
-      sandboxSub: `t506-sub-${suffix}`,
+    const stuCode = generateSyntheticStudentCode("T506");
+    const email = `t506.${stuCode.slice(2)}@sis.hust.edu.vn`;
+    const password = "GapT506Pass!2026";
+    const regRes = await client.register({
+      studentCode: stuCode,
+      displayName: "GAP T5-06 Race",
+      email,
+      password,
     });
-    assert.equal(gLogin.status, 200);
-    const userId = gLogin.json?.user.id ?? 0;
-    const username = gLogin.json?.user.username ?? "";
-    const initialToken = gLogin.json?.token ?? "";
-    assert.ok(userId > 0 && username.length > 0 && initialToken.length > 0);
-    assert.equal(gLogin.json?.user.mustSetPassword, true);
+    assert.equal(regRes.status, 201);
+    const previewToken = regRes.json?.sandboxPreviewToken ?? "";
+    assert.ok(previewToken.length > 0, "Expected sandboxPreviewToken for verify-email race");
 
+    let createdUserId = 0;
     try {
-      const candidatePasswords = Array.from({ length: 10 }, (_, idx) => `T506Race${idx}!2026`);
       const results = await Promise.all(
-        candidatePasswords.map(async (newPassword) => ({
-          newPassword,
-          res: await client.setupPassword({ newPassword }, { bearerToken: initialToken }),
-        })),
+        Array.from({ length: 10 }, async () => client.verifyEmail({ token: previewToken })),
       );
 
-      for (const item of results) {
-        assert.ok(item.res.status < 500, `Unexpected 5xx on setup-password race: ${item.res.status}`);
+      for (const res of results) {
+        assert.ok(res.status < 500, `Unexpected 5xx on /auth/verify-email race: ${res.status}`);
       }
 
-      const winners = results.filter((item) => item.res.status === 200);
-      const losers = results.filter((item) => item.res.status !== 200);
+      const winners = results.filter((res) => res.status === 200);
+      const losers = results.filter((res) => res.status !== 200);
       assert.equal(winners.length, 1, `Expected exactly 1 winner, got ${winners.length}`);
-      assert.equal(losers.length, candidatePasswords.length - 1);
+      assert.equal(losers.length, results.length - 1);
+      assert.equal(winners[0]?.json?.verified, true);
 
       for (const loser of losers) {
-        if (loser.res.status === 403) {
-          assertProblemDetailSchema(loser.res, 403, "FORBIDDEN_STUDENT_SCOPE", "GAP-T5-06 race loser 403");
-        } else {
-          assertProblemDetailSchema(loser.res, 401, "UNAUTHORIZED_STAFF", "GAP-T5-06 race loser 401");
-        }
+        assertProblemDetailSchema(
+          loser,
+          400,
+          "EMAIL_VERIFICATION_INVALID",
+          "GAP-T5-06 verify-email race loser 400",
+        );
       }
 
-      const winner = winners[0];
-      assert.ok(winner);
-      assert.equal(winner.res.json?.user.mustSetPassword, false);
-      const winningRefresh = extractRefreshCookie(winner.res.headers) ?? "";
+      const loginRes = await client.login({ username: stuCode, password });
+      assert.equal(loginRes.status, 200);
+      assert.ok(loginRes.json);
+      createdUserId = loginRes.json.user.id ?? 0;
+      assert.equal(loginRes.json.user.mustSetPassword, false);
+      assert.equal(loginRes.json.user.studentCode, stuCode);
+      const winningRefresh = extractRefreshCookie(loginRes.headers) ?? "";
       assert.ok(winningRefresh.startsWith("HUST_POWER_REFRESH="));
-
-      const winningLogin = await client.login({ username, password: winner.newPassword });
-      assert.equal(winningLogin.status, 200);
-      assert.equal(winningLogin.json?.user.username, username);
-
-      const loserSample = losers[0];
-      assert.ok(loserSample);
-      const losingLogin = await client.login({ username, password: loserSample.newPassword });
-      assertProblemDetailSchema(losingLogin, 401, "INVALID_CREDENTIALS", "GAP-T5-06 losing password login");
 
       const refreshCheck = await client.refreshSession(undefined, { cookie: winningRefresh });
       assert.equal(refreshCheck.status, 200);
       assert.ok((refreshCheck.json?.token ?? "").length > 0);
     } finally {
-      await client.adminPatchUser(adminToken, userId, { enabled: false });
+      if (createdUserId > 0) {
+        await client.adminPatchUser(adminToken, createdUserId, { enabled: false });
+      }
     }
   });
 

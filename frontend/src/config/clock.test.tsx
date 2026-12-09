@@ -2,12 +2,13 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ClockProvider,
-  TEN_MINUTES_MS,
+  FIVE_MINUTES_MS,
   formatCountdownHhMmSs,
   formatCountdownMmSs,
   getRemainingMs,
   isLoanExpiringSoon,
   isLoanOverdue,
+  isWithinExtensionWindow,
   useClock,
   useVisibilityResync,
 } from './clock';
@@ -37,16 +38,20 @@ describe('clock utilities and ClockProvider', () => {
     expect(screen.getByTestId('now-value').textContent).toBe(String(fixedNow));
   });
 
-  it('evaluates D7 isLoanExpiringSoon strictly within (0, 10 minutes] for ACTIVE loans', () => {
+  it('evaluates isLoanExpiringSoon and isWithinExtensionWindow strictly within (0, 5 minutes] for ACTIVE loans', () => {
     const dueAt = '2026-12-01T10:00:00Z';
     const dueMs = Date.parse(dueAt);
 
-    expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt }, dueMs - TEN_MINUTES_MS - 1)).toBe(false);
-    expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt }, dueMs - TEN_MINUTES_MS)).toBe(true);
-    expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt }, dueMs - 5 * 60 * 1000)).toBe(true);
+    expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt }, dueMs - FIVE_MINUTES_MS - 1)).toBe(false);
+    expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt }, dueMs - FIVE_MINUTES_MS)).toBe(true);
+    expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt }, dueMs - 2 * 60 * 1000)).toBe(true);
     expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt }, dueMs)).toBe(false);
     expect(isLoanExpiringSoon({ status: 'RETURNED', dueAt }, dueMs - 60_000)).toBe(false);
     expect(isLoanExpiringSoon({ status: 'ACTIVE', dueAt: 'not-a-date' }, dueMs)).toBe(false);
+
+    expect(isWithinExtensionWindow({ status: 'ACTIVE', dueAt }, dueMs - FIVE_MINUTES_MS - 1000)).toBe(false);
+    expect(isWithinExtensionWindow({ status: 'ACTIVE', dueAt }, dueMs - FIVE_MINUTES_MS)).toBe(true);
+    expect(isWithinExtensionWindow({ status: 'ACTIVE', dueAt }, dueMs)).toBe(false);
   });
 
   it('computes overdue status, remaining ms, and mm:ss / hh:mm:ss formatting', () => {

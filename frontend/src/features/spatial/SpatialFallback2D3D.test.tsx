@@ -618,4 +618,173 @@ describe('SpatialFallback2D3D', () => {
     expect(screen.getAllByText('Vị trí của bạn')).toHaveLength(1);
     expect(container.textContent).not.toContain('cổng trống ·');
   });
+
+  it('U1: renders Level 3 FloorBlueprint2D in 2d and isometric with accessible room buttons, counter pills, and error retry', () => {
+    const onSelectRoom = vi.fn();
+    const onSelectCounter = vi.fn();
+    const onRetryFloorMap = vi.fn();
+    const floorMapRooms = [
+      {
+        room: makeRoomDetail({
+          code: 'D9-306',
+          nameVi: 'Giảng đường D9-306',
+          nameEn: 'Hall D9-306',
+          nameJa: 'D9-306大講義室',
+          floorNumber: 3,
+          roomProfile: 'LECTURE_TIERED',
+          capacitySeats: 144,
+          noiseLevel: 'MODERATE',
+          hasNearWindow: true,
+        }),
+        desks: [
+          {
+            ...SAMPLE_DESKS[0]!,
+            id: 301,
+            deskCode: 'A1',
+            status: 'AVAILABLE' as const,
+            totalPorts: 12,
+            freePorts: 10,
+          },
+        ],
+        nearbyAvailableRooms: [],
+      },
+      {
+        room: makeRoomDetail({
+          code: 'D9-307',
+          nameVi: 'Phòng tự học D9-307',
+          nameEn: 'Study Room D9-307',
+          nameJa: 'D9-307自習室',
+          floorNumber: 3,
+          roomProfile: 'LIBRARY_STUDY',
+          capacitySeats: 60,
+          noiseLevel: 'QUIET',
+          hasNearWindow: false,
+        }),
+        desks: [
+          {
+            ...SAMPLE_DESKS[2]!,
+            id: 302,
+            deskCode: 'B1',
+            status: 'IN_USE' as const,
+            totalPorts: 6,
+            freePorts: 0,
+          },
+        ],
+        nearbyAvailableRooms: [],
+      },
+    ];
+    const floorRooms: readonly RoomFloorItem[] = [
+      ...SAMPLE_ROOMS,
+      {
+        code: 'D9-307',
+        nameVi: 'Phòng tự học D9-307',
+        nameEn: 'Study Room D9-307',
+        nameJa: 'D9-307自習室',
+        buildingCode: 'D9',
+        floorNumber: 3,
+        roomProfile: 'LIBRARY_STUDY',
+        capacitySeats: 60,
+        freePorts: 0,
+        totalPorts: 6,
+        noiseLevel: 'QUIET',
+        hasNearWindow: false,
+      },
+    ];
+
+    const { container, rerender } = renderFallback(
+      {
+        mode: '2d',
+        level: 'floor',
+        selectedBuildingCode: 'D9',
+        selectedFloorNumber: 3,
+        floorMapRooms,
+        buildingRooms: floorRooms,
+        buildingCounters: SAMPLE_COUNTERS,
+        onSelectRoom,
+        onSelectCounter,
+      },
+      'vi',
+    );
+
+    expect(screen.getByTestId('floorplan-2d-view')).toBeTruthy();
+    const room306 = screen.getByTestId('floor-room-D9-306');
+    expect(room306.tagName).toBe('BUTTON');
+    expect(room306.getAttribute('aria-label')).toBe(
+      'D9-306 — Giảng đường bậc thang, 10/12 ổ trống, Vừa phải',
+    );
+    const room307 = screen.getByTestId('floor-room-D9-307');
+    expect(room307.getAttribute('aria-label')).toContain('D9-307');
+    expect(room307.getAttribute('aria-label')).toContain('0/6');
+    fireEvent.click(room306);
+    expect(onSelectRoom).toHaveBeenCalledWith('D9-306');
+
+    // Isometric fallback also embeds FloorBlueprint2D on Level 3 floor
+    rerender(
+      <MotionShell>
+        <I18nProvider key="en-floor-iso" initialLanguage="en">
+          <SpatialFallback2D3D
+            mode="isometric"
+            level="floor"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="D9"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={1}
+            onSelectFloor={vi.fn()}
+            buildingRooms={floorRooms}
+            buildingCounters={SAMPLE_COUNTERS}
+            floorMapRooms={floorMapRooms}
+            selectedRoom={makeRoomDetail()}
+            desks={SAMPLE_DESKS}
+            selectedDeskId={null}
+            activeUserDeskId={null}
+            onSelectRoom={onSelectRoom}
+            onSelectDesk={vi.fn()}
+            onSelectCounter={onSelectCounter}
+            ariaLabel="Floor Blueprint"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+    expect(container.querySelector('[data-spatial-level="floor"]')).not.toBeNull();
+    expect(screen.getByTestId('floor-room-D9-306').getAttribute('aria-label')).toBe(
+      'D9-306 — Tiered Lecture Hall, 10/12 free ports, Moderate',
+    );
+    const counterBtn = screen.getByRole('button', { name: /D9-T1/i });
+    fireEvent.click(counterBtn);
+    expect(onSelectCounter).toHaveBeenCalledWith(1);
+
+    // Error state exposes retry CTA
+    rerender(
+      <MotionShell>
+        <I18nProvider key="ja-floor-err" initialLanguage="ja">
+          <SpatialFallback2D3D
+            mode="2d"
+            level="floor"
+            zoomScale={1}
+            buildings={HUST_DEFAULT_BUILDINGS}
+            selectedBuildingCode="D9"
+            onSelectBuilding={vi.fn()}
+            selectedFloorNumber={3}
+            onSelectFloor={vi.fn()}
+            buildingRooms={[]}
+            buildingCounters={[]}
+            floorMapRooms={[]}
+            floorMapError="Load error"
+            onRetryFloorMap={onRetryFloorMap}
+            selectedRoom={null}
+            desks={[]}
+            selectedDeskId={null}
+            activeUserDeskId={null}
+            onSelectRoom={onSelectRoom}
+            onSelectDesk={vi.fn()}
+            ariaLabel="Floor Error"
+          />
+        </I18nProvider>
+      </MotionShell>,
+    );
+    expect(screen.getByRole('alert')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button'));
+    expect(onRetryFloorMap).toHaveBeenCalledTimes(1);
+  });
 });

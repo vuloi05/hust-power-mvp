@@ -146,6 +146,7 @@ export interface RoomSummary {
   readonly totalDesks?: number;
   readonly availableDesks?: number;
   readonly outletTypes?: readonly OutletType[];
+  readonly isEstimated?: boolean;
 }
 
 export interface ContextualRoomGuidance {
@@ -204,6 +205,7 @@ export interface RoomDetail {
   readonly layoutHeight: number;
   readonly noiseLevel: NoiseLevel;
   readonly hasNearWindow: boolean;
+  readonly isEstimated?: boolean;
 }
 
 export interface OutletPort {
@@ -229,6 +231,14 @@ export interface DeskNode {
   readonly activeHolderMasked: string | null;
   readonly lastVerifiedAt: string | null;
   readonly ports: readonly OutletPort[];
+}
+
+export interface FloorMapResponse {
+  readonly buildingCode: string;
+  readonly floorNumber: number;
+  readonly resolvedShiftCode?: ShiftCode;
+  readonly previewNextShift?: boolean;
+  readonly rooms: readonly RoomMapDetail[];
 }
 
 export interface RoomMapDetail {
@@ -281,6 +291,7 @@ export interface HoldResponse {
   readonly counterCode: string;
   readonly status: HoldStatus;
   readonly needExtensionCord: boolean;
+  readonly requestedLoanMinutes?: number;
   readonly heldAt: string;
   readonly expiresAt: string;
 }
@@ -292,6 +303,7 @@ export interface LoanResponse {
   readonly batterySerial: string;
   readonly batteryChargePercent: number;
   readonly hasExtensionCord: boolean;
+  readonly requestedLoanMinutes?: number;
   readonly status: LoanStatus;
   readonly checkedOutAt: string;
   readonly dueAt: string;
@@ -301,6 +313,14 @@ export interface LoanResponse {
   readonly conditionNote?: string | null;
 }
 
+export interface LendingPolicyResponse {
+  readonly allowedDurationsMinutes: readonly number[];
+  readonly defaultDurationMinutes: number;
+  readonly maxLoanDurationMinutes: number;
+  readonly extensionWindowMinutes: number;
+  readonly loanReminderMinutes: number;
+}
+
 export interface LendingStatusResponse {
   readonly activeHold: HoldResponse | null;
   readonly activeLoan: LoanResponse | null;
@@ -308,8 +328,7 @@ export interface LendingStatusResponse {
 }
 
 export type UserRole = 'STUDENT' | 'STAFF' | 'ADMIN';
-export type AuthProviderType = 'LOCAL' | 'GOOGLE' | 'LOCAL_AND_GOOGLE';
-export type GoogleAuthMode = 'oauth2' | 'sandbox' | 'disabled';
+export type AuthProviderType = 'LOCAL';
 export type MailDeliveryMode = 'sandbox' | 'smtp' | 'disabled';
 
 export interface AuthUser {
@@ -319,6 +338,7 @@ export interface AuthUser {
   readonly displayName: string;
   readonly studentCode: string | null;
   readonly email?: string | null;
+  readonly avatarUrl?: string | null;
   readonly counterId?: number | null;
   readonly counterCode: string | null;
   readonly authProvider?: AuthProviderType | string;
@@ -326,10 +346,10 @@ export interface AuthUser {
 }
 
 export interface AuthProvidersResponse {
-  readonly googleEnabled: boolean;
-  readonly googleMode: GoogleAuthMode;
   readonly registrationEnabled: boolean;
   readonly demoQuickLoginEnabled: boolean;
+  readonly avatarUploadEnabled?: boolean;
+  readonly allowedEmailDomains: readonly string[];
 }
 
 export interface LoginRequest {
@@ -341,18 +361,51 @@ export interface RegisterRequest {
   readonly username?: string;
   readonly studentCode?: string;
   readonly displayName: string;
-  readonly email?: string;
+  readonly email: string;
   readonly password: string;
 }
 
-export interface GoogleAuthRequest {
-  readonly idToken?: string;
-  readonly sandboxEmail?: string;
-  readonly sandboxName?: string;
-  readonly sandboxSub?: string;
+export interface RegisterResponse {
+  readonly pendingVerification: boolean;
+  readonly studentCode: string;
+  readonly emailMasked: string;
+  readonly deliveryMode: MailDeliveryMode | string;
+  readonly sandboxPreviewToken: string | null;
+  readonly expiresInHours: number;
+  readonly message: string;
+}
+
+export interface VerifyEmailRequest {
+  readonly token: string;
+}
+
+export interface VerifyEmailResponse {
+  readonly verified: boolean;
+  readonly message: string;
+}
+
+export interface ResendVerificationRequest {
+  readonly identifier: string;
+}
+
+export interface ResendVerificationResponse {
+  readonly accepted: boolean;
+  readonly expiresInHours: number;
+  readonly deliveryMode: MailDeliveryMode | string;
+  readonly sandboxPreviewToken: string | null;
+  readonly message: string;
 }
 
 export interface SetupPasswordRequest {
+  readonly newPassword: string;
+}
+
+export interface UpdateProfileRequest {
+  readonly displayName: string;
+}
+
+export interface ChangePasswordRequest {
+  readonly currentPassword: string;
   readonly newPassword: string;
 }
 
@@ -391,18 +444,65 @@ export interface MeResponse {
   readonly user: AuthUser;
 }
 
+export interface SessionProbeResponse {
+  readonly authenticated: boolean;
+  readonly canRefresh: boolean;
+  readonly user: AuthUser | null;
+}
+
 export interface StaffHoldView {
   readonly holdId: number;
   readonly counterId: number;
   readonly counterCode: string;
   readonly studentCode: string;
+  readonly studentName?: string | null;
   readonly pickupCode: string;
   readonly qrPayload: string;
   readonly needExtensionCord: boolean;
   readonly laptopBatteryPercent: number | null;
+  readonly requestedLoanMinutes?: number;
   readonly status: HoldStatus;
   readonly heldAt: string;
   readonly expiresAt: string;
+}
+
+export interface StaffCheckoutPreview {
+  readonly studentCode: string;
+  readonly studentName: string | null;
+  readonly registeredStudent: boolean;
+  readonly counterId: number;
+  readonly counterCode: string;
+  readonly holdId: number | null;
+  readonly pickupCode: string | null;
+  readonly suggestedBatteryUnitId: number;
+  readonly suggestedBatterySerial: string;
+  readonly suggestedBatteryChargePercent: number;
+  readonly availableBatteries: number;
+  readonly totalBatteries: number;
+  readonly needExtensionCord: boolean;
+  readonly requestedLoanMinutes: number;
+  readonly expectedDueAt: string;
+}
+
+export type LendingEventType =
+  | 'HOLD_CREATED'
+  | 'HOLD_CANCELLED'
+  | 'HOLD_EXPIRED'
+  | 'LOAN_CHECKED_OUT'
+  | 'LOAN_EXTENDED'
+  | 'LOAN_RETURNED'
+  | 'LOAN_SWAPPED'
+  | 'LOAN_OVERDUE';
+
+export interface LendingSseEvent {
+  readonly id?: string;
+  readonly eventType: LendingEventType;
+  readonly studentCode: string;
+  readonly holdId: number | null;
+  readonly loanId: number | null;
+  readonly counterCode: string | null;
+  readonly batterySerial: string | null;
+  readonly occurredAt: string;
 }
 
 export interface StaffLoanLookupView {
@@ -411,6 +511,7 @@ export interface StaffLoanLookupView {
   readonly counterId: number;
   readonly counterCode: string;
   readonly batterySerial: string;
+  readonly requestedLoanMinutes?: number;
   readonly status: LoanStatus;
   readonly checkedOutAt: string;
   readonly dueAt: string;
@@ -427,11 +528,17 @@ export interface BatteryUnitDto {
 export interface StaffLendingSettingsView {
   readonly allowWalkInUnregisteredCheckout: boolean;
   readonly maxRestockDelta: number;
+  readonly maxLoanDurationMinutes?: number;
+  readonly loanReminderMinutes?: number;
+  readonly extensionWindowMinutes?: number;
 }
 
 export interface AdminLendingSettingsView {
   readonly allowWalkInUnregisteredCheckout: boolean;
   readonly maxRestockDelta: number;
+  readonly maxLoanDurationMinutes?: number;
+  readonly loanReminderMinutes?: number;
+  readonly extensionWindowMinutes?: number;
   readonly updatedBy: string | null;
   readonly updatedAt: string | null;
 }
@@ -492,6 +599,7 @@ export interface AdminUserView {
   readonly role: UserRole;
   readonly displayName: string;
   readonly studentCode: string | null;
+  readonly avatarUrl?: string | null;
   readonly counterId: number | null;
   readonly counterCode: string | null;
   readonly enabled: boolean;

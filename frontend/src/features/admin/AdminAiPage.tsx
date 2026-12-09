@@ -16,6 +16,7 @@ import type {
   AiUsageRange,
 } from '../../api/types';
 import { Icon } from '../../components/Icon';
+import { Select, type SelectOption } from '../../components/Select';
 import { formatLocaleTimestamp, useI18n } from '../../i18n';
 import './adminAi.css';
 
@@ -49,6 +50,18 @@ const CHART_PAD_LEFT = 54;
 const CHART_PAD_RIGHT = 24;
 const CHART_PAD_TOP = 18;
 const CHART_PAD_BOTTOM = 34;
+
+const PRIMARY_PROVIDER_OPTIONS: readonly SelectOption<string>[] = [
+  { value: 'groq', label: 'groq' },
+  { value: 'orcarouter', label: 'orcarouter' },
+  { value: 'openrouter', label: 'openrouter' },
+];
+
+const REASONING_EFFORT_OPTIONS: readonly SelectOption<string>[] = [
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+];
 
 function configToDraft(cfg: AiAdminConfig): ConfigDraft {
   return {
@@ -543,40 +556,36 @@ export function AdminAiPage({ apiClient, onUnauthorized }: AdminAiPageProps) {
                 <label htmlFor={primaryProviderId} className="pl-ws-label">
                   {t.admin.ai.primaryProviderLabel}
                 </label>
-                <select
+                <Select
                   id={primaryProviderId}
                   className="pl-ws-select"
+                  ariaLabel={t.admin.ai.primaryProviderLabel}
+                  options={PRIMARY_PROVIDER_OPTIONS}
                   value={draft.primaryProvider}
-                  onChange={(e) =>
+                  onChange={(nextValue) =>
                     setDraft((prev) =>
-                      prev ? { ...prev, primaryProvider: e.target.value } : null,
+                      prev ? { ...prev, primaryProvider: nextValue } : null,
                     )
                   }
-                >
-                  <option value="groq">groq</option>
-                  <option value="orcarouter">orcarouter</option>
-                  <option value="openrouter">openrouter</option>
-                </select>
+                />
               </div>
 
               <div className="pl-ws-form-row">
                 <label htmlFor={reasoningEffortId} className="pl-ws-label">
                   {t.admin.ai.reasoningEffortLabel}
                 </label>
-                <select
+                <Select
                   id={reasoningEffortId}
                   className="pl-ws-select"
+                  ariaLabel={t.admin.ai.reasoningEffortLabel}
+                  options={REASONING_EFFORT_OPTIONS}
                   value={draft.reasoningEffort}
-                  onChange={(e) =>
+                  onChange={(nextValue) =>
                     setDraft((prev) =>
-                      prev ? { ...prev, reasoningEffort: e.target.value } : null,
+                      prev ? { ...prev, reasoningEffort: nextValue } : null,
                     )
                   }
-                >
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                </select>
+                />
               </div>
 
               <div className="pl-ws-form-row">

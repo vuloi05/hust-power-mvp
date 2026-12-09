@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../../api';
 import type {
@@ -237,8 +237,11 @@ describe('AdminAiPage (/admin/ai)', () => {
     expect(putPayloads).toHaveLength(0);
 
     // Valid temperature and OrcaRouter primary provider submit PUT
-    const providerSelect = screen.getByLabelText('Primary Provider') as HTMLSelectElement;
-    fireEvent.change(providerSelect, { target: { value: 'orcarouter' } });
+    const providerSelect = screen.getByRole('combobox', { name: 'Primary Provider' });
+    fireEvent.click(providerSelect);
+    const providerListbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+    expect(providerListbox).not.toBeNull();
+    fireEvent.click(within(providerListbox).getByRole('option', { name: 'orcarouter' }));
     fireEvent.change(tempInput, { target: { value: '0.45' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save AI Config' }));
     await waitFor(() => {

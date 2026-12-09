@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  FLOOR_SIGN_HEIGHT,
+  FLOOR_SIGN_WIDTH,
   createCampusSignTexture,
+  createFloorSignTexture,
   createNightWindowEmissiveTexture,
   createSpatialTextureBundle,
   createStreetBannerTexture,
+  mountCanvasTextureWithFontRefresh,
 } from './spatialTextures';
 
 afterEach(() => {
@@ -66,6 +70,9 @@ describe('spatialTextures', () => {
 
     expect(
       createCampusSignTexture('D9', '44p', 'rgb(255,255,255)', 'rgb(17,24,39)', 'rgb(166,25,46)'),
+    ).toBeNull();
+    expect(
+      createFloorSignTexture('T1', 'rgb(255,255,255)', 'rgb(17,24,39)', 'rgb(71,85,105)'),
     ).toBeNull();
     expect(
       createStreetBannerTexture(
@@ -259,5 +266,185 @@ describe('spatialTextures', () => {
     expect(streetBanner?.magFilter).toBe(THREE.LinearFilter);
     expect(streetBanner?.anisotropy).toBe(8);
     streetBanner?.dispose();
+  });
+
+  it('R23 P3 fail-first: includes Noto Sans JP Variable and Noto Sans JP in Canvas 2D sign and banner font stacks', () => {
+    const fonts: string[] = [];
+    const mockCtx = {
+      ...createFullMock2DContext(),
+      set font(val: string) {
+        fonts.push(val);
+      },
+      get font() {
+        return fonts[fonts.length - 1] ?? '';
+      },
+    } as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCtx);
+
+    const signWithSub = createCampusSignTexture(
+      'D9',
+      '44p',
+      'rgb(255,255,255)',
+      'rgb(17,24,39)',
+      'rgb(166,25,46)',
+    );
+    const signNoSub = createCampusSignTexture(
+      '1F',
+      null,
+      'rgb(255,255,255)',
+      'rgb(17,24,39)',
+      'rgb(166,25,46)',
+    );
+    const streetBanner = createStreetBannerTexture(
+      'ダイコーヴィエト通り',
+      'rgb(255,255,255)',
+      'rgb(17,24,39)',
+      'rgb(183,178,168)',
+    );
+
+    expect(fonts.length).toBeGreaterThanOrEqual(4);
+    for (const fontStr of fonts) {
+      expect(fontStr).toContain('"Noto Sans JP Variable"');
+      expect(fontStr).toContain('"Noto Sans JP"');
+    }
+
+    signWithSub?.dispose();
+    signNoSub?.dispose();
+    streetBanner?.dispose();
+  });
+
+  it('R23 Gate 2 minor: redraws and disposes previous texture on document.fonts loadingdone even after fonts.ready, and removes listener on cleanup', async () => {
+    const mockCtx = createFullMock2DContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCtx);
+    const disposeSpy = vi.spyOn(THREE.CanvasTexture.prototype, 'dispose');
+
+    const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const addEventListener = vi.fn(
+      (type: string, listener: EventListenerOrEventListenerObject) => {
+        if (!listeners.has(type)) {
+          listeners.set(type, new Set());
+        }
+        listeners.get(type)!.add(listener);
+      },
+    );
+    const removeEventListener = vi.fn(
+      (type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.get(type)?.delete(listener);
+      },
+    );
+
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: {
+        ready: Promise.resolve(),
+        addEventListener,
+        removeEventListener,
+      },
+    });
+
+    const material = new THREE.MeshBasicMaterial();
+    const invalidateSpy = vi.fn();
+    let createCount = 0;
+
+    try {
+      const cleanup = mountCanvasTextureWithFontRefresh(
+        material,
+        () => {
+          createCount += 1;
+          return createStreetBannerTexture(
+            'ダイコーヴィエト通り',
+            'rgb(255,255,255)',
+            'rgb(17,24,39)',
+            'rgb(183,178,168)',
+          );
+        },
+        invalidateSpy,
+      );
+
+      expect(cleanup).toBeDefined();
+      expect(addEventListener).toHaveBeenCalledWith('loadingdone', expect.any(Function));
+
+      // Flush initial ready promise
+      await Promise.resolve();
+      expect(createCount).toBe(2);
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+      expect(invalidateSpy).toHaveBeenCalledTimes(2);
+      const texBeforeLateFont = material.map;
+
+      // Simulate late FontFace loadingdone firing after fonts.ready already resolved
+      for (const listener of listeners.get('loadingdone') ?? []) {
+        if (typeof listener === 'function') {
+          listener(new Event('loadingdone'));
+        }
+      }
+
+      expect(createCount).toBe(3);
+      expect(disposeSpy).toHaveBeenCalledTimes(2);
+      expect(invalidateSpy).toHaveBeenCalledTimes(3);
+      expect(material.map).not.toBeNull();
+      expect(material.map).not.toBe(texBeforeLateFont);
+
+      // Cleanup removes listener and disposes active texture; subsequent loadingdone does nothing
+      cleanup?.();
+      expect(removeEventListener).toHaveBeenCalledWith('loadingdone', expect.any(Function));
+      expect(listeners.get('loadingdone')?.size ?? 0).toBe(0);
+      expect(disposeSpy).toHaveBeenCalledTimes(3);
+      expect(material.map).toBeNull();
+    } finally {
+      material.dispose();
+      if (originalFonts) {
+        Object.defineProperty(document, 'fonts', originalFonts);
+      } else {
+        delete (document as unknown as { fonts?: unknown }).fonts;
+      }
+    }
+  });
+
+  it('R24 S5: creates 512x256 non-mipmapped floor sign textures with 132px bold font and crisp pill stroke', () => {
+    const fonts: string[] = [];
+    const fillTextCalls: Array<{ text: string; x: number; y: number; maxWidth?: number }> = [];
+    const mockCtx = {
+      ...createFullMock2DContext(),
+      set font(val: string) {
+        fonts.push(val);
+      },
+      get font() {
+        return fonts[fonts.length - 1] ?? '';
+      },
+      fillText: vi.fn((text: string, x: number, y: number, maxWidth?: number) => {
+        fillTextCalls.push({ text, x, y, maxWidth });
+      }),
+    } as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCtx);
+
+    expect(FLOOR_SIGN_WIDTH).toBe(512);
+    expect(FLOOR_SIGN_HEIGHT).toBe(256);
+
+    for (const label of ['T1', 'F1', '1F'] as const) {
+      const tex = createFloorSignTexture(
+        label,
+        'rgb(255,255,255)',
+        'rgb(17,24,39)',
+        'rgb(71,85,105)',
+      );
+      expect(tex).toBeInstanceOf(THREE.CanvasTexture);
+      const img = tex?.image as { width: number; height: number } | undefined;
+      expect(img?.width).toBe(512);
+      expect(img?.height).toBe(256);
+      expect(tex?.generateMipmaps).toBe(false);
+      expect(tex?.minFilter).toBe(THREE.LinearFilter);
+      expect(tex?.magFilter).toBe(THREE.LinearFilter);
+      expect(tex?.anisotropy).toBe(8);
+      expect(tex?.colorSpace).toBe(THREE.SRGBColorSpace);
+      tex?.dispose();
+    }
+
+    expect(fonts.every((f) => /800 132px/.test(f))).toBe(true);
+    expect(fillTextCalls).toEqual([
+      { text: 'T1', x: 256, y: 128, maxWidth: 440 },
+      { text: 'F1', x: 256, y: 128, maxWidth: 440 },
+      { text: '1F', x: 256, y: 128, maxWidth: 440 },
+    ]);
   });
 });

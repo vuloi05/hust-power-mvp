@@ -9,30 +9,37 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  changePassword as changePasswordEndpoint,
   createApiClient,
+  deleteAvatar as deleteAvatarEndpoint,
   forgotPassword as forgotPasswordEndpoint,
   getAuthProviders,
+  getAuthSession,
   isAbortError,
   login,
   logout,
   refreshAuthSession,
   registerAccount as registerAccountEndpoint,
+  resendVerification as resendVerificationEndpoint,
   resetPassword as resetPasswordEndpoint,
   setupPassword as setupPasswordEndpoint,
-  signInWithGoogle as signInWithGoogleEndpoint,
+  updateProfile as updateProfileEndpoint,
+  uploadAvatar as uploadAvatarEndpoint,
+  verifyEmail as verifyEmailEndpoint,
   type ApiClient,
 } from '../../api';
-import { ApiError } from '../../api/problemDetail';
 import type {
   AuthProvidersResponse,
   AuthUser,
   ForgotPasswordRequest,
   ForgotPasswordResponse,
-  GoogleAuthRequest,
   RegisterRequest,
+  RegisterResponse,
+  ResendVerificationResponse,
   ResetPasswordRequest,
   ResetPasswordResponse,
   UserRole,
+  VerifyEmailResponse,
 } from '../../api/types';
 import { useI18n } from '../../i18n';
 import { useNavigate } from '../../router/RouterContext';
@@ -46,9 +53,14 @@ export interface AuthContextValue {
   readonly token: string | null;
   readonly isSigningOut: boolean;
   readonly signIn: (username: string, password: string) => Promise<AuthUser>;
-  readonly registerAccount: (payload: RegisterRequest) => Promise<AuthUser>;
-  readonly signInWithGoogle: (payload: GoogleAuthRequest) => Promise<AuthUser>;
+  readonly registerAccount: (payload: RegisterRequest) => Promise<RegisterResponse>;
+  readonly verifyEmail: (token: string) => Promise<VerifyEmailResponse>;
+  readonly resendVerification: (identifier: string) => Promise<ResendVerificationResponse>;
   readonly setupPassword: (newPassword: string) => Promise<AuthUser>;
+  readonly updateProfile: (displayName: string) => Promise<AuthUser>;
+  readonly changePassword: (currentPassword: string, newPassword: string) => Promise<AuthUser>;
+  readonly uploadAvatar: (file: Blob, filename?: string) => Promise<AuthUser>;
+  readonly deleteAvatar: () => Promise<AuthUser>;
   readonly requestPasswordReset: (payload: ForgotPasswordRequest) => Promise<ForgotPasswordResponse>;
   readonly resetPassword: (payload: ResetPasswordRequest) => Promise<ResetPasswordResponse>;
   readonly refreshSession: () => Promise<string | null>;
@@ -118,10 +130,25 @@ const AuthContext = createContext<AuthContextValue>({
   registerAccount: async () => {
     throw new Error('AuthProvider not mounted');
   },
-  signInWithGoogle: async () => {
+  verifyEmail: async () => {
+    throw new Error('AuthProvider not mounted');
+  },
+  resendVerification: async () => {
     throw new Error('AuthProvider not mounted');
   },
   setupPassword: async () => {
+    throw new Error('AuthProvider not mounted');
+  },
+  updateProfile: async () => {
+    throw new Error('AuthProvider not mounted');
+  },
+  changePassword: async () => {
+    throw new Error('AuthProvider not mounted');
+  },
+  uploadAvatar: async () => {
+    throw new Error('AuthProvider not mounted');
+  },
+  deleteAvatar: async () => {
     throw new Error('AuthProvider not mounted');
   },
   requestPasswordReset: async () => {
@@ -132,10 +159,10 @@ const AuthContext = createContext<AuthContextValue>({
   },
   refreshSession: async () => null,
   fetchAuthProviders: async () => ({
-    googleEnabled: false,
-    googleMode: 'disabled',
     registrationEnabled: true,
     demoQuickLoginEnabled: false,
+    avatarUploadEnabled: false,
+    allowedEmailDomains: ['sis.hust.edu.vn'],
   }),
   signOut: async () => {},
   notifyUnauthorized: () => {},
@@ -224,24 +251,27 @@ export function AuthProvider({ children, client }: AuthProviderProps) {
 
     async function hydrateSession() {
       try {
-        const res = await authClient.request<{ readonly user: AuthUser }>('/v1/auth/me', {
-          signal: controller.signal,
-          skipAuthRefresh: true,
-        });
+        const res = await getAuthSession(authClient, controller.signal);
         if (controller.signal.aborted) {
           return;
         }
-        setUser(res.user);
-        setStatus('authenticated');
-      } catch (error) {
-        if (controller.signal.aborted || isAbortError(error)) {
+        if (res.authenticated && res.user) {
+          setUser(res.user);
+          setStatus('authenticated');
           return;
         }
-        if (error instanceof ApiError && error.status === 401) {
+        if (res.canRefresh) {
           const refreshedToken = await refreshSession();
           if (controller.signal.aborted || refreshedToken) {
             return;
           }
+        }
+        setUser(null);
+        setToken(null);
+        setStatus('unauthenticated');
+      } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) {
+          return;
         }
         setUser(null);
         setToken(null);
@@ -264,19 +294,21 @@ export function AuthProvider({ children, client }: AuthProviderProps) {
   );
 
   const registerAccount = useCallback(
-    async (payload: RegisterRequest): Promise<AuthUser> => {
-      const response = await registerAccountEndpoint(payload, authClient);
-      return applyAuthenticatedResponse(response.token, response.user);
-    },
-    [applyAuthenticatedResponse, authClient],
+    (payload: RegisterRequest): Promise<RegisterResponse> =>
+      registerAccountEndpoint(payload, authClient),
+    [authClient],
   );
 
-  const signInWithGoogle = useCallback(
-    async (payload: GoogleAuthRequest): Promise<AuthUser> => {
-      const response = await signInWithGoogleEndpoint(payload, authClient);
-      return applyAuthenticatedResponse(response.token, response.user);
-    },
-    [applyAuthenticatedResponse, authClient],
+  const verifyEmail = useCallback(
+    (tokenValue: string): Promise<VerifyEmailResponse> =>
+      verifyEmailEndpoint({ token: tokenValue }, authClient),
+    [authClient],
+  );
+
+  const resendVerification = useCallback(
+    (identifier: string): Promise<ResendVerificationResponse> =>
+      resendVerificationEndpoint({ identifier }, authClient),
+    [authClient],
   );
 
   const setupPassword = useCallback(
@@ -286,6 +318,44 @@ export function AuthProvider({ children, client }: AuthProviderProps) {
     },
     [applyAuthenticatedResponse, authClient],
   );
+
+  const updateProfile = useCallback(
+    async (displayName: string): Promise<AuthUser> => {
+      const response = await updateProfileEndpoint({ displayName }, authClient);
+      setUser(response.user);
+      setStatus('authenticated');
+      return response.user;
+    },
+    [authClient],
+  );
+
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<AuthUser> => {
+      const response = await changePasswordEndpoint(
+        { currentPassword, newPassword },
+        authClient,
+      );
+      return applyAuthenticatedResponse(response.token, response.user);
+    },
+    [applyAuthenticatedResponse, authClient],
+  );
+
+  const uploadAvatar = useCallback(
+    async (file: Blob, filename = 'avatar.jpg'): Promise<AuthUser> => {
+      const response = await uploadAvatarEndpoint(file, filename, authClient);
+      setUser(response.user);
+      setStatus('authenticated');
+      return response.user;
+    },
+    [authClient],
+  );
+
+  const deleteAvatar = useCallback(async (): Promise<AuthUser> => {
+    const response = await deleteAvatarEndpoint(authClient);
+    setUser(response.user);
+    setStatus('authenticated');
+    return response.user;
+  }, [authClient]);
 
   const requestPasswordReset = useCallback(
     (payload: ForgotPasswordRequest): Promise<ForgotPasswordResponse> =>
@@ -335,8 +405,13 @@ export function AuthProvider({ children, client }: AuthProviderProps) {
       isSigningOut,
       signIn,
       registerAccount,
-      signInWithGoogle,
+      verifyEmail,
+      resendVerification,
       setupPassword,
+      updateProfile,
+      changePassword,
+      uploadAvatar,
+      deleteAvatar,
       requestPasswordReset,
       resetPassword,
       refreshSession,
@@ -345,20 +420,25 @@ export function AuthProvider({ children, client }: AuthProviderProps) {
       notifyUnauthorized,
     }),
     [
+      changePassword,
+      deleteAvatar,
       fetchAuthProviders,
       isSigningOut,
       notifyUnauthorized,
       refreshSession,
       registerAccount,
       requestPasswordReset,
+      resendVerification,
       resetPassword,
       setupPassword,
       signIn,
-      signInWithGoogle,
       signOut,
       status,
       token,
+      updateProfile,
+      uploadAvatar,
       user,
+      verifyEmail,
     ],
   );
 

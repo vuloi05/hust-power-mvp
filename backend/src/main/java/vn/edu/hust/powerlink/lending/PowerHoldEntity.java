@@ -36,6 +36,9 @@ public class PowerHoldEntity {
     @Column(name = "laptop_battery_percent")
     private Integer laptopBatteryPercent;
 
+    @Column(name = "requested_loan_minutes", nullable = false)
+    private int requestedLoanMinutes;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private HoldStatus status;
@@ -75,6 +78,10 @@ public class PowerHoldEntity {
 
     public Integer getLaptopBatteryPercent() {
         return laptopBatteryPercent;
+    }
+
+    public int getRequestedLoanMinutes() {
+        return requestedLoanMinutes;
     }
 
     public HoldStatus getStatus() {

@@ -1,6 +1,6 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { GoogleBrandMark, ICON_NAMES, Icon, StatusMarker } from './index';
+import { ICON_NAMES, Icon, StatusMarker } from './index';
 
 afterEach(() => {
   cleanup();
@@ -56,35 +56,5 @@ describe('Icon', () => {
     expect(id0).toBeTruthy();
     expect(id1).toBeTruthy();
     expect(id0).not.toBe(id1);
-  });
-
-  it('renders official 4-color GoogleBrandMark with 4 token paths, safe defaults, and accessible attributes', () => {
-    const { container, rerender } = render(<GoogleBrandMark />);
-    let svg = container.querySelector('svg');
-    expect(svg).not.toBeNull();
-    expect(svg?.getAttribute('viewBox')).toBe('0 0 24 24');
-    expect(svg?.getAttribute('width')).toBe('18');
-    expect(svg?.getAttribute('height')).toBe('18');
-    expect(svg?.getAttribute('stroke')).toBe('none');
-    expect(svg?.getAttribute('focusable')).toBe('false');
-    expect(svg?.getAttribute('aria-hidden')).toBe('true');
-    expect(svg?.getAttribute('role')).toBeNull();
-    expect(svg?.querySelector('title')).toBeNull();
-
-    const paths = Array.from(svg?.querySelectorAll('path') ?? []);
-    expect(paths).toHaveLength(4);
-    expect(paths.map((p) => p.getAttribute('fill'))).toEqual([
-      'var(--pl-brand-google-blue)',
-      'var(--pl-brand-google-green)',
-      'var(--pl-brand-google-yellow)',
-      'var(--pl-brand-google-red)',
-    ]);
-
-    rerender(<GoogleBrandMark size={-4} label="Google" />);
-    svg = container.querySelector('svg');
-    expect(svg?.getAttribute('width')).toBe('18');
-    expect(svg?.getAttribute('role')).toBe('img');
-    expect(svg?.getAttribute('aria-label')).toBe('Google');
-    expect(svg?.getAttribute('aria-hidden')).toBeNull();
   });
 });

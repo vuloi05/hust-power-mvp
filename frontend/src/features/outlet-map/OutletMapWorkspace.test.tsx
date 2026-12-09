@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../../api';
 import { ApiError } from '../../api/problemDetail';
@@ -10,7 +10,9 @@ import { I18nProvider, useI18n } from '../../i18n';
 import { RouterProvider, Routes } from '../../router';
 import { HUST_DEFAULT_BUILDINGS } from '../spatial';
 import * as webglSupport from '../spatial/webglSupport';
+import { AuthProvider } from '../auth';
 import type { WorkspaceController } from '../workspace';
+import { useWorkspaceController } from '../workspace';
 import {
   OutletMapWorkspace,
   SHIFT_RETRY_BACKOFF_MS,
@@ -18,10 +20,21 @@ import {
   getShiftRefreshRetryDelayMs,
 } from './OutletMapWorkspace';
 
+function chooseSelectOption(triggerLabel: string | RegExp, optionName: string | RegExp): void {
+  const trigger = screen.getByRole('combobox', { name: triggerLabel });
+  fireEvent.click(trigger);
+  const listbox = document.body.querySelector('[role="listbox"][data-pl-select-open="true"]');
+  if (!listbox) {
+    throw new Error(`Select listbox did not open for trigger ${String(triggerLabel)}`);
+  }
+  const option = within(listbox as HTMLElement).getByRole('option', { name: optionName });
+  fireEvent.click(option);
+}
+
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   Reflect.deleteProperty(document, 'visibilityState');
   window.localStorage.clear();
   window.history.replaceState(null, '', '/map');
@@ -67,7 +80,15 @@ function makeWorkspaceStub(): WorkspaceController {
     logoutStaff: vi.fn(),
     counters: [],
     countersLoading: false,
+    lendingPolicy: {
+      allowedDurationsMinutes: [30, 60, 90, 120],
+      defaultDurationMinutes: 120,
+      maxLoanDurationMinutes: 120,
+      extensionWindowMinutes: 5,
+      loanReminderMinutes: 5,
+    },
     refreshCounters: vi.fn().mockResolvedValue(undefined),
+    refreshLendingPolicy: vi.fn().mockResolvedValue(undefined),
     activeDesk: null,
     setActiveDesk: vi.fn(),
     lendingStatus: { activeHold: null, activeLoan: null, history: [] },
@@ -119,6 +140,45 @@ function mockWorkspaceFetch() {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (url.includes('/api/v1/rooms/floor-map')) {
+      const parsed = new URL(url, 'http://localhost');
+      const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
+      const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      return new Response(
+        JSON.stringify({
+          buildingCode,
+          floorNumber,
+          resolvedShiftCode: 'CA_2',
+          previewNextShift: false,
+          rooms: [
+            {
+              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              desks: [
+                {
+                  id: 501,
+                  deskCode: 'A1',
+                  gridX: 1,
+                  gridY: 1,
+                  elevationLevel: 0,
+                  zone: 'WALL_OUTLET',
+                  hasOutlet: true,
+                  status: 'AVAILABLE',
+                  totalPorts: 2,
+                  freePorts: 2,
+                  outletTypes: ['TWO_PIN'],
+                  extensionCordRecommended: false,
+                  activeHolderMasked: null,
+                  lastVerifiedAt: null,
+                  ports: [],
+                },
+              ],
+              nearbyAvailableRooms: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
     }
     if (url.includes('/api/v1/rooms/D9-306/map')) {
       return new Response(
@@ -173,6 +233,24 @@ function mockWorkspaceFetch() {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (buildingCode === 'TC' && !query) {
+        return new Response(
+          JSON.stringify({
+            rooms: [
+              {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TC-204',
+                nameVi: 'Phòng tự học TC-204',
+                nameEn: 'Study Room TC-204',
+                nameJa: '自習室 TC-204',
+                buildingCode: 'TC',
+                floorNumber: 2,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -196,6 +274,7 @@ function renderOutletMap(options?: { readonly strictMode?: boolean }) {
             routes={[
               { path: '/map', element },
               { path: '/map/:buildingCode', element },
+              { path: '/map/:buildingCode/floor/:floorNumber', element },
               { path: '/map/:buildingCode/:roomCode', element },
             ]}
           />
@@ -422,7 +501,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     renderOutletMap();
 
     await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: /D9-306/ }).length).toBeGreaterThan(0);
+      expect(screen.getByRole('button', { name: /D9-306/ })).toBeTruthy();
     });
 
     const searchInput = (await screen.findByLabelText('Tìm nhanh mã phòng')) as HTMLInputElement;
@@ -439,7 +518,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     await waitFor(() => {
       expect(searchInput.value).toBe('');
       expect(screen.queryByRole('button', { name: /Đi tới tòa D9 gần nhất/ })).toBeNull();
-      expect(screen.getAllByRole('button', { name: /D9-306/ }).length).toBeGreaterThan(0);
+      expect(document.querySelector('[data-spatial-level="campus"]')).not.toBeNull();
       const postPopRoomCalls = fetchSpy.mock.calls
         .slice(callCountBeforePop)
         .map(([input]) =>
@@ -569,12 +648,19 @@ describe('OutletMapWorkspace M3 behaviors', () => {
 
     renderOutletMap();
 
-    const buildingSelect = (await screen.findByLabelText('Tòa nhà')) as HTMLSelectElement;
+    const buildingSelect = await screen.findByRole('combobox', { name: 'Tòa nhà' });
     await waitFor(() => {
-      const values = Array.from(buildingSelect.options).map((o) => o.value);
-      expect(values).toContain('C7');
-      expect(values).toContain('D9');
-      expect(values).not.toContain('C1');
+      if (buildingSelect.getAttribute('aria-expanded') !== 'true') {
+        fireEvent.click(buildingSelect);
+      }
+      const listbox = document.body.querySelector('[role="listbox"][data-pl-select-open="true"]') as HTMLElement;
+      expect(listbox).not.toBeNull();
+      const labels = within(listbox)
+        .getAllByRole('option')
+        .map((o) => o.textContent ?? '');
+      expect(labels).toContain('C7');
+      expect(labels).toContain('D9');
+      expect(labels).not.toContain('C1');
     });
   });
 
@@ -637,6 +723,12 @@ describe('OutletMapWorkspace M3 behaviors', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.includes('/api/v1/rooms')) {
         roomFetchUrls.push(url);
         const parsed = new URL(url, 'http://localhost');
@@ -680,21 +772,22 @@ describe('OutletMapWorkspace M3 behaviors', () => {
       </MotionShell>,
     );
 
-    expect(await screen.findByRole('button', { name: /D9-306/ })).toBeTruthy();
+    expect(await screen.findByRole('combobox', { name: 'Tòa nhà' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /\bD9\b/ })).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('Tòa nhà'), { target: { value: 'TC' } });
-    expect(await screen.findByRole('button', { name: /TC-204/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /D9-306/ })).toBeNull();
+    chooseSelectOption('Tòa nhà', 'TC');
+    await waitFor(() => {
+      expect(roomFetchUrls.some((url) => url.includes('buildingCode=TC'))).toBe(true);
+    });
 
     const fetchesBeforeLangSwitch = roomFetchUrls.length;
     fireEvent.click(screen.getByRole('button', { name: 'switch-en' }));
-    expect(await screen.findByLabelText('Building')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /TC-204/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /D9-306/ })).toBeNull();
+    expect(await screen.findByRole('combobox', { name: 'Building' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Search' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'switch-ja' }));
-    expect(await screen.findByLabelText('建物')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /TC-204/ })).toBeTruthy();
+    expect(await screen.findByRole('combobox', { name: '建物' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '検索' })).toBeTruthy();
     expect(roomFetchUrls.length).toBe(fetchesBeforeLangSwitch);
   });
 
@@ -803,7 +896,52 @@ describe('OutletMapWorkspace M3 behaviors', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/v1/rooms/D9-306/map')) {
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+      const parsed = new URL(url, 'http://localhost');
+      const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
+      const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      return new Response(
+        JSON.stringify({
+          buildingCode,
+          floorNumber,
+          resolvedShiftCode: 'CA_2',
+          previewNextShift: false,
+          rooms: [
+            {
+              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              desks: [
+                {
+                  id: 501,
+                  deskCode: 'A1',
+                  gridX: 1,
+                  gridY: 1,
+                  elevationLevel: 0,
+                  zone: 'WALL_OUTLET',
+                  hasOutlet: true,
+                  status: 'AVAILABLE',
+                  totalPorts: 2,
+                  freePorts: 2,
+                  outletTypes: ['TWO_PIN'],
+                  extensionCordRecommended: false,
+                  activeHolderMasked: null,
+                  lastVerifiedAt: null,
+                  ports: [],
+                },
+              ],
+              nearbyAvailableRooms: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms/D9-306/map')) {
         return new Response(
           JSON.stringify({
             room: MOCK_D9_ROOMS[0],
@@ -872,10 +1010,13 @@ describe('OutletMapWorkspace M3 behaviors', () => {
       </MotionShell>,
     );
 
-    const shiftSelect = (await screen.findByLabelText(
+    await screen.findByRole('combobox', {
+      name: 'Select academic shift to inspect outlet availability',
+    });
+    chooseSelectOption(
       'Select academic shift to inspect outlet availability',
-    )) as HTMLSelectElement;
-    fireEvent.change(shiftSelect, { target: { value: 'CA_3' } });
+      /^Shift 3/,
+    );
 
     const deskBtn = await screen.findByRole('button', { name: /\bA1\b/ });
     fireEvent.click(deskBtn);
@@ -1124,7 +1265,52 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/v1/rooms/D9-306/map')) {
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+      const parsed = new URL(url, 'http://localhost');
+      const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
+      const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      return new Response(
+        JSON.stringify({
+          buildingCode,
+          floorNumber,
+          resolvedShiftCode: 'CA_2',
+          previewNextShift: false,
+          rooms: [
+            {
+              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              desks: [
+                {
+                  id: 501,
+                  deskCode: 'A1',
+                  gridX: 1,
+                  gridY: 1,
+                  elevationLevel: 0,
+                  zone: 'WALL_OUTLET',
+                  hasOutlet: true,
+                  status: 'AVAILABLE',
+                  totalPorts: 2,
+                  freePorts: 2,
+                  outletTypes: ['TWO_PIN'],
+                  extensionCordRecommended: false,
+                  activeHolderMasked: null,
+                  lastVerifiedAt: null,
+                  ports: [],
+                },
+              ],
+              nearbyAvailableRooms: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms/D9-306/map')) {
         return new Response(
           JSON.stringify({
             room: MOCK_D9_ROOMS[0],
@@ -1253,7 +1439,52 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/v1/rooms/D9-306/map')) {
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+      const parsed = new URL(url, 'http://localhost');
+      const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
+      const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      return new Response(
+        JSON.stringify({
+          buildingCode,
+          floorNumber,
+          resolvedShiftCode: 'CA_2',
+          previewNextShift: false,
+          rooms: [
+            {
+              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              desks: [
+                {
+                  id: 501,
+                  deskCode: 'A1',
+                  gridX: 1,
+                  gridY: 1,
+                  elevationLevel: 0,
+                  zone: 'WALL_OUTLET',
+                  hasOutlet: true,
+                  status: 'AVAILABLE',
+                  totalPorts: 2,
+                  freePorts: 2,
+                  outletTypes: ['TWO_PIN'],
+                  extensionCordRecommended: false,
+                  activeHolderMasked: null,
+                  lastVerifiedAt: null,
+                  ports: [],
+                },
+              ],
+              nearbyAvailableRooms: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms/D9-306/map')) {
         return new Response(
           JSON.stringify({
             room: MOCK_D9_ROOMS[0],
@@ -1401,6 +1632,12 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.includes('/api/v1/rooms')) {
         return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
           status: 200,
@@ -1537,7 +1774,52 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/v1/rooms/D9-306/map')) {
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+      const parsed = new URL(url, 'http://localhost');
+      const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
+      const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      return new Response(
+        JSON.stringify({
+          buildingCode,
+          floorNumber,
+          resolvedShiftCode: 'CA_2',
+          previewNextShift: false,
+          rooms: [
+            {
+              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              desks: [
+                {
+                  id: 501,
+                  deskCode: 'A1',
+                  gridX: 1,
+                  gridY: 1,
+                  elevationLevel: 0,
+                  zone: 'WALL_OUTLET',
+                  hasOutlet: true,
+                  status: 'AVAILABLE',
+                  totalPorts: 2,
+                  freePorts: 2,
+                  outletTypes: ['TWO_PIN'],
+                  extensionCordRecommended: false,
+                  activeHolderMasked: null,
+                  lastVerifiedAt: null,
+                  ports: [],
+                },
+              ],
+              nearbyAvailableRooms: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms/D9-306/map')) {
         return new Response(
           JSON.stringify({
             room: MOCK_D9_ROOMS[0],
@@ -1690,6 +1972,12 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.includes('/api/v1/rooms')) {
         return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
           status: 200,
@@ -1790,6 +2078,12 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.includes('/api/v1/rooms')) {
         return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
           status: 200,
@@ -1885,5 +2179,457 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
       await vi.advanceTimersByTimeAsync(60_000);
     });
     expect(shiftCallCount).toBe(2);
+  });
+});
+
+describe('F1 OutletMapWorkspace cache revalidation', () => {
+  it('F1: revalidates GET rooms and room map with cache: no-cache after desk check-in and renders updated free ports immediately', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    let deskStatus: 'AVAILABLE' | 'IN_USE' = 'AVAILABLE';
+    let deskFreePorts = 2;
+    let roomFreePorts = 10;
+    const getRequests: Array<{ url: string; cache: RequestCache | undefined }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        getRequests.push({ url, cache: init?.cache });
+      }
+
+      if (url.endsWith('/api/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
+            user: {
+              id: 2,
+              username: '20235768',
+              role: 'STUDENT',
+              displayName: 'Nguyen Minh Anh',
+              studentCode: '20235768',
+              counterCode: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify(
+            makeShiftResponse({
+              code: 'CA_2',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+              checkInOpen: true,
+              activeCheckInShiftCode: 'CA_2',
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+      const parsed = new URL(url, 'http://localhost');
+      const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
+      const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      return new Response(
+        JSON.stringify({
+          buildingCode,
+          floorNumber,
+          resolvedShiftCode: 'CA_2',
+          previewNextShift: false,
+          rooms: [
+            {
+              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              desks: [
+                {
+                  id: 501,
+                  deskCode: 'A1',
+                  gridX: 1,
+                  gridY: 1,
+                  elevationLevel: 0,
+                  zone: 'WALL_OUTLET',
+                  hasOutlet: true,
+                  status: 'AVAILABLE',
+                  totalPorts: 2,
+                  freePorts: 2,
+                  outletTypes: ['TWO_PIN'],
+                  extensionCordRecommended: false,
+                  activeHolderMasked: null,
+                  lastVerifiedAt: null,
+                  ports: [],
+                },
+              ],
+              nearbyAvailableRooms: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms/D9-306/map')) {
+        return new Response(
+          JSON.stringify({
+            room: { ...MOCK_D9_ROOMS[0]!, freePorts: roomFreePorts },
+            desks: [
+              {
+                id: 501,
+                deskCode: 'A1',
+                gridX: 1,
+                gridY: 1,
+                elevationLevel: 0,
+                zone: 'WALL_OUTLET',
+                hasOutlet: true,
+                status: deskStatus,
+                totalPorts: 2,
+                freePorts: deskFreePorts,
+                outletTypes: ['TWO_PIN'],
+                extensionCordRecommended: false,
+                activeHolderMasked: deskStatus === 'IN_USE' ? '2023****' : null,
+                lastVerifiedAt: null,
+                ports: [
+                  { id: 1, portIndex: 1, outletType: 'TWO_PIN', status: deskStatus },
+                  { id: 2, portIndex: 2, outletType: 'TWO_PIN', status: deskStatus },
+                ],
+              },
+            ],
+            nearbyAvailableRooms: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(
+          JSON.stringify({
+            rooms: [{ ...MOCK_D9_ROOMS[0]!, freePorts: roomFreePorts }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/check-in') && method === 'POST') {
+        deskStatus = 'IN_USE';
+        deskFreePorts = 0;
+        roomFreePorts = 8;
+        return new Response(
+          JSON.stringify({
+            sessionId: 701,
+            deskId: 501,
+            deskCode: 'A1',
+            roomCode: 'D9-306',
+            status: 'ACTIVE',
+            checkedInAt: '2026-12-01T09:30:00Z',
+            autoResetAt: '2026-12-01T11:50:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/active-desk')) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/lending-status')) {
+        return new Response(
+          JSON.stringify({ activeHold: null, activeLoan: null, history: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    function OutletMapF1Harness() {
+      const workspace = useWorkspaceController();
+      return <OutletMapWorkspace workspace={workspace} />;
+    }
+
+    window.history.replaceState(null, '', '/map/D9/D9-306');
+    render(
+      <MotionShell>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <AuthProvider>
+              <Routes
+                routes={[
+                  { path: '/map/:buildingCode/:roomCode', element: <OutletMapF1Harness /> },
+                ]}
+              />
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    const deskBtn = await screen.findByRole('button', { name: /Bàn A1/ });
+    const reqIndexBeforeCheckIn = getRequests.length;
+    fireEvent.click(deskBtn);
+    const checkInBtn = await screen.findByRole('button', { name: /Nhận chỗ tại bàn này/ });
+    fireEvent.click(checkInBtn);
+
+    await waitFor(() => {
+      const updatedDeskBtn = screen.getByRole('button', { name: /Bàn A1/ });
+      expect(updatedDeskBtn.getAttribute('data-desk-status')).toBe('IN_USE');
+      expect(screen.getByText('0 / 2 cổng còn trống')).toBeTruthy();
+    });
+
+    const postMutationGets = getRequests.slice(reqIndexBeforeCheckIn);
+    const mapReload = postMutationGets.find((entry) =>
+      entry.url.includes('/api/v1/rooms/D9-306/map'),
+    );
+    const roomsReload = postMutationGets.find(
+      (entry) => entry.url.includes('/api/v1/rooms') && !entry.url.includes('/map'),
+    );
+    expect(mapReload?.cache).toBe('no-cache');
+    expect(roomsReload?.cache).toBe('no-cache');
+  });
+
+  it('U1 & U2: syncs 4-level campus -> building -> floor (/map/:building/floor/:n) -> room URL and popstate navigation', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    const fetchSpy = mockWorkspaceFetch();
+    const workspace = makeWorkspaceStub();
+    window.history.replaceState(null, '', '/map');
+
+    const firstView = render(
+      <MotionShell>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <Routes
+              routes={[
+                { path: '/map', element: <OutletMapWorkspace workspace={workspace} /> },
+                { path: '/map/:buildingCode', element: <OutletMapWorkspace workspace={workspace} /> },
+                {
+                  path: '/map/:buildingCode/floor/:floorNumber',
+                  element: <OutletMapWorkspace workspace={workspace} />,
+                },
+                {
+                  path: '/map/:buildingCode/:roomCode',
+                  element: <OutletMapWorkspace workspace={workspace} />,
+                },
+              ]}
+            />
+          </RouterProvider>
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    // 1. Campus -> Building (/map/D9)
+    const d9Btn = await screen.findByRole('button', { name: /\bD9\b/ });
+    fireEvent.click(d9Btn);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/D9');
+    });
+    expect(document.querySelector('[data-spatial-level="building"]')).not.toBeNull();
+
+    // 2. Building -> Floor (/map/D9/floor/3) via floor toolbar button
+    const floorToolbar = screen.getByRole('group', { name: 'Chọn tầng' });
+    fireEvent.click(within(floorToolbar).getByRole('button', { name: 'Tầng 3' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/D9/floor/3');
+    });
+    expect(await screen.findByTestId('floorplan-2d-view')).toBeTruthy();
+    expect(
+      fetchSpy.mock.calls.some(([input]) =>
+        String(input).includes('/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=3'),
+      ),
+    ).toBe(true);
+
+    // 3. Floor -> Room (/map/D9/D9-306) via accessible room button
+    fireEvent.click(screen.getByTestId('floor-room-D9-306'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/D9/D9-306');
+    });
+    expect(await screen.findByRole('button', { name: /\bA1\b/ })).toBeTruthy();
+
+    // 4. Popstate back through all 4 levels: room -> floor -> building -> campus
+    window.history.pushState(null, '', '/map/D9/floor/3');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(await screen.findByTestId('floorplan-2d-view')).toBeTruthy();
+
+    window.history.pushState(null, '', '/map/D9');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await waitFor(() => {
+      expect(document.querySelector('[data-spatial-level="building"]')).not.toBeNull();
+    });
+
+    window.history.pushState(null, '', '/map');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await waitFor(() => {
+      expect(document.querySelector('[data-spatial-level="campus"]')).not.toBeNull();
+    });
+    firstView.unmount();
+
+    // 5. Direct reload onto /map/D9/floor/3 hydrates directly to floor level
+    window.history.replaceState(null, '', '/map/D9/floor/3');
+    render(
+      <MotionShell>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <Routes
+              routes={[
+                { path: '/map/:buildingCode/floor/:floorNumber', element: <OutletMapWorkspace workspace={workspace} /> },
+              ]}
+            />
+          </RouterProvider>
+        </I18nProvider>
+      </MotionShell>,
+    );
+    expect(await screen.findByTestId('floorplan-2d-view')).toBeTruthy();
+  });
+});
+
+describe('R5 OutletMapWorkspace Level 2 floor & building filter sync', () => {
+  it('R5-1: keeps selectedFloorNumber === null at /map/TC (Level 2) with zero active floor chip or aria-pressed="true"', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    mockWorkspaceFetch();
+    window.history.replaceState(null, '', '/map/TC');
+
+    const { container } = renderOutletMap();
+
+    await waitFor(() => {
+      const stageRegion = container.querySelector('[data-spatial-level]');
+      expect(stageRegion?.getAttribute('data-spatial-level')).toBe('building');
+      expect(screen.getAllByRole('button', { name: /TC-204/ }).length).toBeGreaterThan(0);
+    });
+
+    expect(screen.queryByText('Đang chọn')).toBeNull();
+    const pressedFloorButtons = container.querySelectorAll('.pl-spatial-floor-btn[aria-pressed="true"]');
+    expect(pressedFloorButtons.length).toBe(0);
+  });
+
+  it('R5-2: syncs building Select to D9 at /map/D9/floor/3 and /map/D9/D9-306 without incrementing activeFilterCount or showing clear button', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    mockWorkspaceFetch();
+    window.history.replaceState(null, '', '/map/D9/floor/3');
+
+    const floorRender = renderOutletMap();
+    expect(await screen.findByTestId('floorplan-2d-view')).toBeTruthy();
+
+    await waitFor(() => {
+      const buildingSelect = screen.getByRole('combobox', { name: 'Tòa nhà' });
+      expect(buildingSelect.textContent?.trim()).toBe('D9');
+    });
+    expect(screen.getByRole('button', { name: 'Bộ lọc' })).toBeTruthy();
+    expect(floorRender.container.querySelector('.pl-ws-filter-badge')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Xóa lọc' })).toBeNull();
+    floorRender.unmount();
+
+    window.history.replaceState(null, '', '/map/D9/D9-306');
+    const roomRender = renderOutletMap();
+    expect(await screen.findByRole('button', { name: /Bàn A1/ })).toBeTruthy();
+
+    await waitFor(() => {
+      const buildingSelect = screen.getByRole('combobox', { name: 'Tòa nhà' });
+      expect(buildingSelect.textContent?.trim()).toBe('D9');
+    });
+    expect(screen.getByRole('button', { name: 'Bộ lọc' })).toBeTruthy();
+    expect(roomRender.container.querySelector('.pl-ws-filter-badge')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Xóa lọc' })).toBeNull();
+  });
+
+  it('R5-3: navigates to /map/TC (Level 2, no floor selected) when picking TC at /map/D9/floor/3 and to /map when picking all buildings', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    mockWorkspaceFetch();
+    window.history.replaceState(null, '', '/map/D9/floor/3');
+
+    const { container } = renderOutletMap();
+    expect(await screen.findByTestId('floorplan-2d-view')).toBeTruthy();
+
+    chooseSelectOption('Tòa nhà', 'TC');
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/TC');
+      expect(container.querySelector('[data-spatial-level="building"]')).not.toBeNull();
+      expect(screen.getAllByRole('button', { name: /TC-204/ }).length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByText('Đang chọn')).toBeNull();
+    expect(container.querySelectorAll('.pl-spatial-floor-btn[aria-pressed="true"]').length).toBe(0);
+
+    chooseSelectOption('Tòa nhà', 'Tất cả 4 tòa Hust Power');
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map');
+      expect(container.querySelector('[data-spatial-level="campus"]')).not.toBeNull();
+    });
+  });
+
+  it('R5-4: clearing filters at /map/D9/floor/3 resets other filters while preserving buildingCode D9 and staying on /map/D9/floor/3', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    const fetchSpy = mockWorkspaceFetch();
+    window.history.replaceState(null, '', '/map/D9/floor/3');
+
+    const { container } = renderOutletMap();
+    expect(await screen.findByTestId('floorplan-2d-view')).toBeTruthy();
+
+    chooseSelectOption('Số cổng trống cho nhóm', 'Từ 2 cổng trống trở lên');
+    chooseSelectOption('Loại đầu cắm', 'USB-C PD');
+    fireEvent.click(screen.getByRole('checkbox'));
+    const searchInput = screen.getByLabelText('Tìm nhanh mã phòng') as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'D9' } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Bộ lọc (3)' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Xóa lọc' })).toBeTruthy();
+    });
+
+    const callIndexBeforeClear = fetchSpy.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa lọc' }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/D9/floor/3');
+      expect(screen.getByRole('combobox', { name: 'Tòa nhà' }).textContent?.trim()).toBe('D9');
+      expect(searchInput.value).toBe('');
+      expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+      expect(screen.getByRole('button', { name: 'Bộ lọc' })).toBeTruthy();
+      expect(container.querySelector('.pl-ws-filter-badge')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Xóa lọc' })).toBeNull();
+    });
+
+    const postClearRoomCalls = fetchSpy.mock.calls
+      .slice(callIndexBeforeClear)
+      .map(([input]) =>
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input),
+      )
+      .filter((url) => url.includes('/api/v1/rooms?'));
+    expect(postClearRoomCalls.length).toBeGreaterThanOrEqual(1);
+    expect(postClearRoomCalls.some((url) => url.includes('buildingCode=D9'))).toBe(true);
+    expect(postClearRoomCalls.some((url) => url.includes('minFreePorts='))).toBe(false);
+    expect(postClearRoomCalls.some((url) => url.includes('outletType='))).toBe(false);
+    expect(postClearRoomCalls.some((url) => url.includes('onlyAvailable='))).toBe(false);
   });
 });

@@ -1,7 +1,8 @@
 import { Canvas, extend, useFrame, useStore, useThree } from '@react-three/fiber';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { RoomMapDetail } from '../../api/types';
 import { pickLocalizedName, useI18n } from '../../i18n';
 import { BuildingCutaway3D } from './BuildingCutaway3D';
 import {
@@ -11,6 +12,7 @@ import {
 } from './campusLabelLayout';
 import { CampusScene3D } from './CampusScene3D';
 import { useSpatialThemePalette, readCampusEnvironmentPalette } from './campusTheme';
+import { configureThreeRuntime } from './configureThreeRuntime';
 import type {
   CampusBuildingItem,
   CounterFloorItem,
@@ -20,6 +22,7 @@ import type {
   RoomLandmarkLabels,
   SpatialLevel,
 } from './contracts';
+import { DrawCallReporter, FloorPlanWorld3D } from './FloorPlan3DScene';
 import { HUST_LANDMARKS } from './hustCampusLayout';
 import { RoomBlueprint3D } from './RoomBlueprint3D';
 import {
@@ -32,6 +35,8 @@ import {
   type CameraPreset,
 } from './spatialCamera';
 import { attachWebGLContextListeners } from './webglSupport';
+
+configureThreeRuntime();
 
 const OrbitControlsElement = extend(OrbitControls);
 
@@ -49,6 +54,7 @@ export interface SpatialCanvas3DProps {
   readonly onSelectFloor: (floorNumber: number) => void;
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
+  readonly floorMapRooms?: readonly RoomMapDetail[];
   readonly selectedRoom: RoomDetailItem | null;
   readonly desks: readonly DeskItem[];
   readonly selectedDeskId: number | null;
@@ -92,8 +98,12 @@ function SceneInvalidator({
   buildings,
   buildingRooms,
   buildingCounters,
+  floorMapRooms,
   desks,
   isDark,
+  language,
+  viewportWidth,
+  viewportHeight,
 }: {
   readonly level: SpatialLevel;
   readonly selectedBuildingCode: string | null;
@@ -103,10 +113,15 @@ function SceneInvalidator({
   readonly buildings: readonly CampusBuildingItem[];
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
+  readonly floorMapRooms: readonly RoomMapDetail[];
   readonly desks: readonly DeskItem[];
   readonly isDark: boolean;
+  readonly language: string;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
 }) {
   const invalidate = useThree((state) => state.invalidate);
+  const threeSize = useThree((state) => state.size);
 
   useEffect(() => {
     invalidate();
@@ -116,13 +131,56 @@ function SceneInvalidator({
     buildingRooms,
     cameraPresetKey,
     desks,
+    floorMapRooms,
     invalidate,
     isDark,
+    language,
     level,
     selectedBuildingCode,
     selectedFloorNumber,
     selectedRoomCode,
+    threeSize?.height,
+    threeSize?.width,
+    viewportHeight,
+    viewportWidth,
   ]);
+
+  return null;
+}
+
+function ViewportAspectSync({
+  viewportWidth,
+  viewportHeight,
+}: {
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+}) {
+  const store = useStore();
+  const threeSize = useThree((state) => state.size);
+  const invalidate = useThree((state) => state.invalidate);
+
+  useEffect(() => {
+    const w = viewportWidth > 0 ? viewportWidth : (threeSize?.width ?? 0);
+    const h = viewportHeight > 0 ? viewportHeight : (threeSize?.height ?? 0);
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    const cam = store.getState().camera;
+    if (
+      cam &&
+      'isPerspectiveCamera' in cam &&
+      (cam as THREE.PerspectiveCamera).isPerspectiveCamera &&
+      typeof (cam as THREE.PerspectiveCamera).updateProjectionMatrix === 'function'
+    ) {
+      const perspCam = cam as THREE.PerspectiveCamera;
+      const targetAspect = w / h;
+      if (Math.abs(perspCam.aspect - targetAspect) > 1e-4) {
+        perspCam.aspect = targetAspect;
+        perspCam.updateProjectionMatrix();
+        invalidate();
+      }
+    }
+  }, [invalidate, store, threeSize?.height, threeSize?.width, viewportHeight, viewportWidth]);
 
   return null;
 }
@@ -336,6 +394,7 @@ function CampusPinProjector({
 }) {
   const store = useStore();
   const threeSize = useThree((state) => state.size);
+  const invalidate = useThree((state) => state.invalidate);
   const lastKeyRef = useRef<string>('');
 
   const syncProjection = useCallback(
@@ -354,6 +413,18 @@ function CampusPinProjector({
       const h = viewportHeight > 0 ? viewportHeight : (threeSize?.height ?? 0);
       if (w <= 0 || h <= 0) {
         return;
+      }
+      if (
+        'isPerspectiveCamera' in cam &&
+        (cam as THREE.PerspectiveCamera).isPerspectiveCamera &&
+        typeof (cam as THREE.PerspectiveCamera).updateProjectionMatrix === 'function'
+      ) {
+        const perspCam = cam as THREE.PerspectiveCamera;
+        const targetAspect = w / h;
+        if (Math.abs(perspCam.aspect - targetAspect) > 1e-4) {
+          perspCam.aspect = targetAspect;
+          perspCam.updateProjectionMatrix();
+        }
       }
       const nextAnchors = computeProjectedBuildingAnchors(
         buildings,
@@ -384,7 +455,8 @@ function CampusPinProjector({
   useEffect(() => {
     const cam = store.getState().camera;
     syncProjection(cam);
-  }, [store, syncProjection]);
+    invalidate();
+  }, [invalidate, store, syncProjection]);
 
   useFrame((state) => {
     syncProjection(state.camera);
@@ -636,6 +708,7 @@ function SceneLevelContent({
   onSelectFloor,
   buildingRooms,
   buildingCounters,
+  floorMapRooms,
   selectedRoom,
   desks,
   selectedDeskId,
@@ -658,6 +731,7 @@ function SceneLevelContent({
   readonly onSelectFloor: (floorNumber: number) => void;
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
+  readonly floorMapRooms: readonly RoomMapDetail[];
   readonly selectedRoom: RoomDetailItem | null;
   readonly desks: readonly DeskItem[];
   readonly selectedDeskId: number | null;
@@ -671,6 +745,7 @@ function SceneLevelContent({
   readonly roomLandmarkLabels?: RoomLandmarkLabels;
   readonly framingScale: number;
 }) {
+  const { t } = useI18n();
   const invalidate = useThree((state) => state.invalidate);
 
   return (
@@ -680,6 +755,7 @@ function SceneLevelContent({
           buildings={buildings}
           selectedBuildingCode={selectedBuildingCode}
           onSelectBuilding={onSelectBuilding}
+          streetNames={t.campus.streets}
           palette={palette}
           reducedMotion={reducedMotion}
           framingScale={framingScale}
@@ -696,7 +772,21 @@ function SceneLevelContent({
           buildingCounters={buildingCounters}
           onSelectRoom={onSelectRoom}
           onSelectCounter={onSelectCounter}
+          floorLabel={t.spatial.controls.floorChipLabel}
           palette={palette}
+          onInvalidate={invalidate}
+        />
+      )}
+
+      {level === 'floor' && (
+        <FloorPlanWorld3D
+          buildingCode={selectedBuildingCode ?? 'D9'}
+          rooms={floorMapRooms}
+          activeUserDeskId={activeUserDeskId}
+          onSelectRoom={onSelectRoom}
+          palette={palette}
+          reducedMotion={reducedMotion}
+          includeLighting={false}
           onInvalidate={invalidate}
         />
       )}
@@ -728,6 +818,7 @@ export default function SpatialCanvas3D({
   onSelectFloor,
   buildingRooms,
   buildingCounters,
+  floorMapRooms = [],
   selectedRoom,
   desks,
   selectedDeskId,
@@ -834,8 +925,13 @@ export default function SpatialCanvas3D({
     };
   }, [isFirstFrameReady]);
 
-  useEffect(() => {
+  // Disconnect WebGL context listeners before Canvas teardown calls gl.forceContextLoss().
+  const isUnmountingRef = useRef<boolean>(false);
+
+  useLayoutEffect(() => {
+    isUnmountingRef.current = false;
     return () => {
+      isUnmountingRef.current = true;
       canvasCleanupRef.current?.();
       canvasCleanupRef.current = null;
       invalidateRef.current = null;
@@ -856,13 +952,19 @@ export default function SpatialCanvas3D({
   const buildingMapX = selectedBuilding?.mapX ?? null;
   const buildingMapZ = selectedBuilding?.mapZ ?? null;
   const buildingFloors = selectedBuilding?.floors ?? null;
+  const buildingWidth = selectedBuilding?.footprintW ?? null;
+  const buildingDepth = selectedBuilding?.footprintD ?? null;
+  const floorRoomCount = floorMapRooms.length;
   const hasSelectedRoom = selectedRoom !== null;
+  const roomLayoutWidth = selectedRoom?.layoutWidth ?? null;
+  const roomLayoutHeight = selectedRoom?.layoutHeight ?? null;
 
   const cameraPresetKey = buildCameraPresetKey(
     level,
     selectedBuilding,
     selectedFloorNumber,
     selectedRoom,
+    floorRoomCount,
   );
 
   const viewportAspect =
@@ -880,8 +982,13 @@ export default function SpatialCanvas3D({
         buildingMapX,
         buildingMapZ,
         buildingFloors,
+        buildingWidth,
+        buildingDepth,
         selectedFloorNumber,
+        floorRoomCount,
         hasSelectedRoom,
+        roomLayoutWidth,
+        roomLayoutHeight,
         viewportAspect,
       }),
     [
@@ -890,8 +997,13 @@ export default function SpatialCanvas3D({
       buildingMapX,
       buildingMapZ,
       buildingFloors,
+      buildingWidth,
+      buildingDepth,
       selectedFloorNumber,
+      floorRoomCount,
       hasSelectedRoom,
+      roomLayoutWidth,
+      roomLayoutHeight,
       viewportAspect,
     ],
   );
@@ -922,7 +1034,7 @@ export default function SpatialCanvas3D({
       )}
       <Canvas
         frameloop="demand"
-        shadows
+        shadows={viewportSize.width === 0 || viewportSize.width >= 768 ? 'percentage' : false}
         dpr={[1, 1.5]}
         camera={{
           position: [
@@ -955,15 +1067,31 @@ export default function SpatialCanvas3D({
           }
           canvasCleanupRef.current?.();
           canvasCleanupRef.current = attachWebGLContextListeners(canvas, {
-            onContextLost: () => onWebGLContextLostRef.current(),
-            onContextRestored: () => onWebGLContextRestoredRef.current(),
-            onContextCreationError: () =>
-              (onRenderStallRef.current ?? onWebGLContextLostRef.current)(),
+            onContextLost: () => {
+              if (!isUnmountingRef.current) {
+                onWebGLContextLostRef.current();
+              }
+            },
+            onContextRestored: () => {
+              if (!isUnmountingRef.current) {
+                onWebGLContextRestoredRef.current();
+              }
+            },
+            onContextCreationError: () => {
+              if (!isUnmountingRef.current) {
+                (onRenderStallRef.current ?? onWebGLContextLostRef.current)();
+              }
+            },
           });
           invalidate();
         }}
       >
         <FirstFrameNotifier onFirstFrame={handleFirstFrame} />
+        <DrawCallReporter hostRef={hostRef} />
+        <ViewportAspectSync
+          viewportWidth={viewportSize.width}
+          viewportHeight={viewportSize.height}
+        />
         <SceneInvalidator
           level={level}
           selectedBuildingCode={selectedBuildingCode}
@@ -973,8 +1101,12 @@ export default function SpatialCanvas3D({
           buildings={buildings}
           buildingRooms={buildingRooms}
           buildingCounters={buildingCounters}
+          floorMapRooms={floorMapRooms}
           desks={desks}
           isDark={palette.isDark}
+          language={language}
+          viewportWidth={viewportSize.width}
+          viewportHeight={viewportSize.height}
         />
         <color attach="background" args={[envPalette.fogColor.getHex()]} />
         <ambientLight intensity={palette.isDark ? 0.42 : 0.26} />
@@ -1000,7 +1132,7 @@ export default function SpatialCanvas3D({
         <CameraRig
           preset={cameraPreset}
           presetKey={cameraPresetKey}
-          allowAspectReframe={level === 'campus' && !hasSelectedBuilding}
+          allowAspectReframe={true}
           reducedMotion={reducedMotion}
           cameraSignal={cameraSignal}
         />
@@ -1024,6 +1156,7 @@ export default function SpatialCanvas3D({
           onSelectFloor={onSelectFloor}
           buildingRooms={buildingRooms}
           buildingCounters={buildingCounters}
+          floorMapRooms={floorMapRooms}
           selectedRoom={selectedRoom}
           desks={desks}
           selectedDeskId={selectedDeskId}

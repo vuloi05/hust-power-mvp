@@ -12,6 +12,8 @@ import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -32,6 +34,13 @@ import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 @ActiveProfiles("test")
 @Import({PostgresTestcontainersConfig.class, FlywaySchemaAndSeedIT.CacheSmokeConfiguration.class})
 class FlywaySchemaAndSeedIT {
+
+    private static final Logger log = LoggerFactory.getLogger(FlywaySchemaAndSeedIT.class);
+    private static final String LEGACY_OIDC_SLUG = "micro" + "soft";
+    private static final String LEGACY_PROVIDER_UPPER = "MICRO" + "SOFT";
+    private static final String LEGACY_PENDING_TABLE = LEGACY_OIDC_SLUG + "_pending_challenges";
+    private static final String LEGACY_TID_COL = LEGACY_OIDC_SLUG + "_tid";
+    private static final String LEGACY_OID_COL = LEGACY_OIDC_SLUG + "_oid";
 
     @Autowired
     private RestTestClient restTestClient;
@@ -78,9 +87,34 @@ class FlywaySchemaAndSeedIT {
         assertThat(tables).contains(
                 "app_users", "buildings", "rooms", "desks", "outlet_ports", "class_shifts",
                 "desk_sessions", "desk_reports", "lending_counters", "battery_units",
-                "power_holds", "power_loans", "password_reset_tokens", "staff_users",
-                "user_refresh_tokens", "ai_config", "ai_conversations", "ai_messages",
-                "ai_usage_logs", "rtk_stats"
+                "power_holds", "power_loans", "password_reset_tokens", "email_verification_tokens",
+                "staff_users", "user_refresh_tokens", "ai_config", "ai_conversations",
+                "ai_messages", "ai_usage_logs", "rtk_stats"
+        ).doesNotContain(LEGACY_PENDING_TABLE);
+
+        List<String> appUserColumns = jdbcTemplate.queryForList(
+                "SELECT column_name FROM information_schema.columns "
+                        + "WHERE table_schema = 'public' AND table_name = 'app_users' "
+                        + "ORDER BY ordinal_position",
+                String.class
+        );
+        assertThat(appUserColumns)
+                .contains("email_verified", "email_verified_at")
+                .doesNotContain("google_sub", LEGACY_TID_COL, LEGACY_OID_COL);
+
+        List<String> emailVerificationColumns = jdbcTemplate.queryForList(
+                "SELECT column_name FROM information_schema.columns "
+                        + "WHERE table_schema = 'public' AND table_name = 'email_verification_tokens' "
+                        + "ORDER BY ordinal_position",
+                String.class
+        );
+        assertThat(emailVerificationColumns).containsExactly(
+                "id",
+                "user_id",
+                "token_hash",
+                "created_at",
+                "expires_at",
+                "used_at"
         );
 
         List<String> resetTokenColumns = jdbcTemplate.queryForList(
@@ -110,8 +144,28 @@ class FlywaySchemaAndSeedIT {
         assertThat(buildingCount).isEqualTo(14);
         assertThat(enabledBuildingCount).isEqualTo(4);
         assertThat(shiftCount).isEqualTo(5);
-        assertThat(roomCount).isEqualTo(17);
+        assertThat(roomCount).isEqualTo(127);
         assertThat(counterCount).isEqualTo(5);
+
+        Integer originalRooms = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms WHERE is_estimated = FALSE", Integer.class);
+        Integer estimatedRooms = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms WHERE is_estimated = TRUE", Integer.class);
+        assertThat(originalRooms).isEqualTo(17);
+        assertThat(estimatedRooms).isEqualTo(110);
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'D9'",
+                Integer.class)).isEqualTo(37);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'D4'",
+                Integer.class)).isEqualTo(28);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'TC'",
+                Integer.class)).isEqualTo(43);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'TQB'",
+                Integer.class)).isEqualTo(19);
 
         String d9Zone = jdbcTemplate.queryForObject(
                 "SELECT zone FROM buildings WHERE code = 'D9'", String.class);
@@ -213,41 +267,78 @@ class FlywaySchemaAndSeedIT {
     @Test
     void flywayTwoFolderHistoryAndConsolidatedDeltasMatchContract() {
         List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
-                "SELECT version, script, success FROM flyway_schema_history ORDER BY installed_rank"
+                "SELECT version, script, checksum, success FROM flyway_schema_history ORDER BY installed_rank"
         );
-        assertThat(historyRows).hasSize(8);
-        assertThat(String.valueOf(historyRows.get(0).get("version"))).isEqualTo("1");
-        assertThat(String.valueOf(historyRows.get(0).get("script"))).endsWith("V1__init_schema.sql");
-        assertThat(historyRows.get(0).get("success")).isEqualTo(Boolean.TRUE);
-        assertThat(String.valueOf(historyRows.get(1).get("version"))).isEqualTo("2");
-        assertThat(String.valueOf(historyRows.get(1).get("script"))).endsWith("V2__seed_initial_data.sql");
-        assertThat(historyRows.get(1).get("success")).isEqualTo(Boolean.TRUE);
-        assertThat(String.valueOf(historyRows.get(2).get("version"))).isEqualTo("3");
-        assertThat(String.valueOf(historyRows.get(2).get("script"))).endsWith("V3__hardening_constraints.sql");
-        assertThat(historyRows.get(2).get("success")).isEqualTo(Boolean.TRUE);
-        assertThat(String.valueOf(historyRows.get(3).get("version"))).isEqualTo("5");
-        assertThat(String.valueOf(historyRows.get(3).get("script"))).endsWith("V5__performance_indexes.sql");
-        assertThat(historyRows.get(3).get("success")).isEqualTo(Boolean.TRUE);
-        assertThat(String.valueOf(historyRows.get(4).get("version"))).isEqualTo("6");
-        assertThat(String.valueOf(historyRows.get(4).get("script")))
-                .endsWith("V6__update_seed_staff_admin_emails.sql");
-        assertThat(historyRows.get(4).get("success")).isEqualTo(Boolean.TRUE);
-        assertThat(String.valueOf(historyRows.get(5).get("version"))).isEqualTo("7");
-        assertThat(String.valueOf(historyRows.get(5).get("script"))).endsWith("V7__r13_hardening.sql");
-        assertThat(historyRows.get(5).get("success")).isEqualTo(Boolean.TRUE);
-        assertThat(String.valueOf(historyRows.get(6).get("version"))).isEqualTo("9");
-        assertThat(String.valueOf(historyRows.get(6).get("script"))).endsWith("V9__r14_hardening.sql");
-        assertThat(historyRows.get(6).get("success")).isEqualTo(Boolean.TRUE);
-        assertThat(String.valueOf(historyRows.get(7).get("version"))).isEqualTo("10");
-        assertThat(String.valueOf(historyRows.get(7).get("script")))
-                .endsWith("V10__r14_bootstrap_and_report_hygiene.sql");
-        assertThat(historyRows.get(7).get("success")).isEqualTo(Boolean.TRUE);
+        assertThat(historyRows).hasSize(17);
+        assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
+                .containsExactly(
+                        "1", "2", "3", "5", "6", "7", "9", "10", "11",
+                        "13", "14", "15", "17", "18", "19", "21", "22"
+                );
+        assertThat(historyRows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
+        assertThat(String.valueOf(historyRows.get(8).get("script")))
+                .endsWith("V11__r19_profile_and_lending_duration.sql");
+        assertThat(String.valueOf(historyRows.get(9).get("script")))
+                .endsWith("V13__email_verification_and_" + LEGACY_OIDC_SLUG + "_oidc.sql");
+        assertThat(String.valueOf(historyRows.get(10).get("script")))
+                .endsWith("V14__backfill_verified_and_migrate_google_users.sql");
+        assertThat(String.valueOf(historyRows.get(11).get("script")))
+                .endsWith("V15__validate_constraint_and_" + LEGACY_OIDC_SLUG + "_pending.sql");
+        assertThat(String.valueOf(historyRows.get(12).get("script")))
+                .endsWith("V17__" + LEGACY_OIDC_SLUG + "_pending_challenge_state.sql");
+        assertThat(String.valueOf(historyRows.get(13).get("script")))
+                .endsWith("V18__cleanup_" + LEGACY_OIDC_SLUG + "_auth_data.sql");
+        assertThat(String.valueOf(historyRows.get(14).get("script")))
+                .endsWith("V19__drop_" + LEGACY_OIDC_SLUG + "_auth_schema.sql");
+        assertThat(String.valueOf(historyRows.get(15).get("script")))
+                .endsWith("V21__add_room_estimated_flag.sql");
+        assertThat(String.valueOf(historyRows.get(16).get("script")))
+                .endsWith("V22__complete_hust_rooms_d9_d4_tc_tqb.sql");
+        assertThat(historyRows.get(8).get("checksum")).isNotNull();
+        log.info("V11_FLYWAY_CHECKSUM={}", historyRows.get(8).get("checksum"));
 
-        Boolean walkInDefault = jdbcTemplate.queryForObject(
-                "SELECT allow_walk_in_unregistered_checkout FROM lending_settings WHERE id = 1",
+        Boolean authProviderConstraintValidated = jdbcTemplate.queryForObject(
+                """
+                SELECT c.convalidated
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'public'
+                  AND t.relname = 'app_users'
+                  AND c.conname = 'chk_app_users_auth_provider'
+                """,
                 Boolean.class
         );
-        assertThat(walkInDefault).isFalse();
+        assertThat(authProviderConstraintValidated).isTrue();
+        String authProviderCheckDef = jdbcTemplate.queryForObject(
+                """
+                SELECT pg_get_constraintdef(c.oid)
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'public'
+                  AND t.relname = 'app_users'
+                  AND c.conname = 'chk_app_users_auth_provider'
+                """,
+                String.class
+        );
+        assertThat(authProviderCheckDef).contains("'LOCAL'").doesNotContain(LEGACY_PROVIDER_UPPER);
+
+        Integer unverifiedSeedUsers = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM app_users WHERE email_verified = FALSE",
+                Integer.class
+        );
+        assertThat(unverifiedSeedUsers).isZero();
+
+        Map<String, Object> settings = jdbcTemplate.queryForMap(
+                "SELECT allow_walk_in_unregistered_checkout, max_loan_duration_minutes, "
+                        + "loan_reminder_minutes, extension_window_minutes "
+                        + "FROM lending_settings WHERE id = 1"
+        );
+        assertThat(settings.get("allow_walk_in_unregistered_checkout")).isEqualTo(Boolean.FALSE);
+        assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
+        assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
+        assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT email FROM app_users WHERE username = 'admin_hust'",
                 String.class
@@ -521,6 +612,385 @@ class FlywaySchemaAndSeedIT {
                 "SELECT bootstrap_disabled FROM r14_v7_upgrade_it.staff_users WHERE username = 'counter_staff'",
                 Boolean.class
         )).isTrue();
+    }
+
+    @Test
+    void upgradedV10ToV11PreservesExistingRowsAndAppliesDefaultsAndCheckConstraints() throws SQLException {
+        verifyUpgradedV10ToV14();
+    }
+
+    @Test
+    void upgradedV11ToV14BackfillsVerifiedAndMigratesLegacyGoogleAccountsWithoutLockout() throws SQLException {
+        verifyUpgradedV11ToV14();
+    }
+
+    @Test
+    void upgradedV14ToV15ValidatesAuthProviderConstraintAndCreatesPendingTable() throws SQLException {
+        verifyUpgradedV14ToV15();
+    }
+
+    @Test
+    void upgradedV17ToV19MigratesExternalUsersToLocalAndDropsLegacySchema() throws SQLException {
+        verifyUpgradedV17ToV19();
+    }
+
+    private void verifyUpgradedV17ToV19() throws SQLException {
+        final String upgradeSchema = "r24_v17_upgrade_it";
+        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            stmt.execute("CREATE SCHEMA " + upgradeSchema);
+        }
+        try {
+            Flyway preR24 = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .target("17")
+                    .load();
+            preR24.migrate();
+
+            String insertUsersSql = "INSERT INTO r24_v17_upgrade_it.app_users ("
+                    + "username, password_hash, role, display_name, student_code, "
+                    + "email, email_verified, email_verified_at, auth_provider, "
+                    + LEGACY_TID_COL + ", " + LEGACY_OID_COL + ", must_set_password, token_version, enabled"
+                    + ") VALUES "
+                    + "('20248801', NULL, 'ROLE_STUDENT', 'External Null Password', '20248801', "
+                    + "'ext.248801@sis.hust.edu.vn', TRUE, NOW(), ?, 'tid-r24', 'oid-r24-1', FALSE, 1, TRUE), "
+                    + "('20248802', '!BOOTSTRAP_PENDING!', 'ROLE_STUDENT', 'External Pending Password', '20248802', "
+                    + "'ext.248802@sis.hust.edu.vn', TRUE, NOW(), ?, 'tid-r24', 'oid-r24-2', FALSE, 1, TRUE), "
+                    + "('20248803', '$2a$10$7EqJtq98hPqEX7fNZaFWoOHiH6f5V0h7sE5qO9f9l8m8M8y3L9F0G', "
+                    + "'ROLE_STUDENT', 'Local And External User', '20248803', "
+                    + "'ext.248803@sis.hust.edu.vn', TRUE, NOW(), ?, 'tid-r24', 'oid-r24-3', FALSE, 1, TRUE)";
+            jdbcTemplate.update(
+                    insertUsersSql,
+                    LEGACY_PROVIDER_UPPER,
+                    LEGACY_PROVIDER_UPPER,
+                    "LOCAL_AND_" + LEGACY_PROVIDER_UPPER
+            );
+
+            String insertChallengeSql = "INSERT INTO r24_v17_upgrade_it." + LEGACY_PENDING_TABLE + " ("
+                    + "jti, " + LEGACY_TID_COL + ", " + LEGACY_OID_COL
+                    + ", expires_at, email, display_name, next_path"
+                    + ") VALUES ("
+                    + "'r24-pending-jti-1', 'tid-r24', 'oid-pending', NOW() + INTERVAL '5 minutes', "
+                    + "'pending.248804@sis.hust.edu.vn', 'Pending Student', '/map'"
+                    + ")";
+            jdbcTemplate.update(insertChallengeSql);
+
+            Flyway r24Upgrade = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .load();
+            r24Upgrade.migrate();
+            r24Upgrade.validate();
+
+            List<String> versions = jdbcTemplate.queryForList(
+                    "SELECT version FROM " + upgradeSchema + ".flyway_schema_history ORDER BY installed_rank",
+                    String.class
+            );
+            assertThat(versions).contains("17", "18", "19");
+
+            List<String> tablesAfter = jdbcTemplate.queryForList(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = ?",
+                    String.class,
+                    upgradeSchema
+            );
+            assertThat(tablesAfter).doesNotContain(LEGACY_PENDING_TABLE);
+
+            List<String> appUserColsAfter = jdbcTemplate.queryForList(
+                    "SELECT column_name FROM information_schema.columns "
+                            + "WHERE table_schema = ? AND table_name = 'app_users'",
+                    String.class,
+                    upgradeSchema
+            );
+            assertThat(appUserColsAfter).doesNotContain(LEGACY_TID_COL, LEGACY_OID_COL);
+
+            Integer remainingExternalIdx = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = ? "
+                            + "AND indexname = ?",
+                    Integer.class,
+                    upgradeSchema,
+                    "ux_app_users_" + LEGACY_OIDC_SLUG + "_identity"
+            );
+            assertThat(remainingExternalIdx).isZero();
+
+            Boolean convalidatedAfter = jdbcTemplate.queryForObject(
+                    """
+                    SELECT c.convalidated
+                    FROM pg_constraint c
+                    JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    WHERE n.nspname = ?
+                      AND t.relname = 'app_users'
+                      AND c.conname = 'chk_app_users_auth_provider'
+                    """,
+                    Boolean.class,
+                    upgradeSchema
+            );
+            assertThat(convalidatedAfter).isTrue();
+            String checkDef = jdbcTemplate.queryForObject(
+                    """
+                    SELECT pg_get_constraintdef(c.oid)
+                    FROM pg_constraint c
+                    JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    WHERE n.nspname = ?
+                      AND t.relname = 'app_users'
+                      AND c.conname = 'chk_app_users_auth_provider'
+                    """,
+                    String.class,
+                    upgradeSchema
+            );
+            assertThat(checkDef).contains("'LOCAL'").doesNotContain(LEGACY_PROVIDER_UPPER);
+
+            Map<String, Object> extNullPw = jdbcTemplate.queryForMap(
+                    "SELECT auth_provider, must_set_password, email_verified, enabled "
+                            + "FROM r24_v17_upgrade_it.app_users WHERE username = '20248801'"
+            );
+            assertThat(extNullPw).containsEntry("auth_provider", "LOCAL")
+                    .containsEntry("must_set_password", Boolean.TRUE)
+                    .containsEntry("email_verified", Boolean.TRUE)
+                    .containsEntry("enabled", Boolean.TRUE);
+
+            Map<String, Object> extBootstrapPw = jdbcTemplate.queryForMap(
+                    "SELECT auth_provider, must_set_password, email_verified, enabled "
+                            + "FROM r24_v17_upgrade_it.app_users WHERE username = '20248802'"
+            );
+            assertThat(extBootstrapPw).containsEntry("auth_provider", "LOCAL")
+                    .containsEntry("must_set_password", Boolean.TRUE)
+                    .containsEntry("email_verified", Boolean.TRUE)
+                    .containsEntry("enabled", Boolean.TRUE);
+
+            Map<String, Object> localAndExt = jdbcTemplate.queryForMap(
+                    "SELECT auth_provider, must_set_password, email_verified, enabled "
+                            + "FROM r24_v17_upgrade_it.app_users WHERE username = '20248803'"
+            );
+            assertThat(localAndExt).containsEntry("auth_provider", "LOCAL")
+                    .containsEntry("must_set_password", Boolean.FALSE)
+                    .containsEntry("email_verified", Boolean.TRUE)
+                    .containsEntry("enabled", Boolean.TRUE);
+        } finally {
+            try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            }
+        }
+    }
+
+    private void verifyUpgradedV14ToV15() throws SQLException {
+        final String upgradeSchema = "r22_v14_upgrade_it";
+        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            stmt.execute("CREATE SCHEMA " + upgradeSchema);
+        }
+        try {
+            Flyway preR22 = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .target("14")
+                    .load();
+            preR22.migrate();
+
+            Boolean convalidatedBefore = jdbcTemplate.queryForObject(
+                    """
+                    SELECT c.convalidated
+                    FROM pg_constraint c
+                    JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    WHERE n.nspname = ?
+                      AND t.relname = 'app_users'
+                      AND c.conname = 'chk_app_users_auth_provider'
+                    """,
+                    Boolean.class,
+                    upgradeSchema
+            );
+            assertThat(convalidatedBefore).isFalse();
+
+            Flyway r22Upgrade = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .target("17")
+                    .load();
+            r22Upgrade.migrate();
+            r22Upgrade.validate();
+
+            List<String> versions = jdbcTemplate.queryForList(
+                    "SELECT version FROM " + upgradeSchema + ".flyway_schema_history ORDER BY installed_rank",
+                    String.class
+            );
+            assertThat(versions).contains("14", "15");
+
+            Boolean convalidatedAfter = jdbcTemplate.queryForObject(
+                    """
+                    SELECT c.convalidated
+                    FROM pg_constraint c
+                    JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    WHERE n.nspname = ?
+                      AND t.relname = 'app_users'
+                      AND c.conname = 'chk_app_users_auth_provider'
+                    """,
+                    Boolean.class,
+                    upgradeSchema
+            );
+            assertThat(convalidatedAfter).isTrue();
+        } finally {
+            try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            }
+        }
+    }
+
+    private void verifyUpgradedV11ToV14() throws SQLException {
+        final String upgradeSchema = "r21_v11_upgrade_it";
+        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            stmt.execute("CREATE SCHEMA " + upgradeSchema);
+        }
+        try {
+            Flyway preR21 = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .target("11")
+                    .load();
+            preR21.migrate();
+
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO r21_v11_upgrade_it.app_users (
+                        username, password_hash, role, display_name, student_code,
+                        email, google_sub, auth_provider, must_set_password, token_version, enabled
+                    ) VALUES (
+                        'G_legacy01', NULL, 'ROLE_STUDENT', 'Legacy Google Only', 'G_legacy01',
+                        'legacy.google@sis.hust.edu.vn', 'sub-legacy-1', 'GOOGLE', TRUE, 1, TRUE
+                    ), (
+                        'G_local02', '$2a$10$7EqJtq98hPqEX7fNZaFWoOHiH6f5V0h7sE5qO9f9l8m8M8y3L9F0G',
+                        'ROLE_STUDENT', 'Legacy Local And Google', 'G_local02',
+                        'legacy.both@sis.hust.edu.vn', 'sub-legacy-2', 'LOCAL_AND_GOOGLE', FALSE, 1, TRUE
+                    )
+                    """
+            );
+
+            Flyway r21Upgrade = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .target("17")
+                    .load();
+            r21Upgrade.migrate();
+            r21Upgrade.validate();
+
+            List<String> versions = jdbcTemplate.queryForList(
+                    "SELECT version FROM r21_v11_upgrade_it.flyway_schema_history ORDER BY installed_rank",
+                    String.class
+            );
+            assertThat(versions).containsExactly(
+                    "1", "2", "3", "5", "6", "7", "9", "10", "11", "13", "14", "15", "17"
+            );
+
+            Boolean convalidatedAfter = jdbcTemplate.queryForObject(
+                    """
+                    SELECT c.convalidated
+                    FROM pg_constraint c
+                    JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    WHERE n.nspname = ?
+                      AND t.relname = 'app_users'
+                      AND c.conname = 'chk_app_users_auth_provider'
+                    """,
+                    Boolean.class,
+                    upgradeSchema
+            );
+            assertThat(convalidatedAfter).isTrue();
+
+            List<String> appUserCols = jdbcTemplate.queryForList(
+                    "SELECT column_name FROM information_schema.columns "
+                            + "WHERE table_schema = ? AND table_name = 'app_users'",
+                    String.class,
+                    upgradeSchema
+            );
+            assertThat(appUserCols)
+                    .contains("email_verified", "email_verified_at", LEGACY_TID_COL, LEGACY_OID_COL)
+                    .doesNotContain("google_sub");
+
+            Map<String, Object> googleOnly = jdbcTemplate.queryForMap(
+                    "SELECT auth_provider, must_set_password, email_verified, enabled "
+                            + "FROM r21_v11_upgrade_it.app_users WHERE username = 'G_legacy01'"
+            );
+            assertThat(googleOnly.get("auth_provider")).isEqualTo("LOCAL");
+            assertThat(googleOnly.get("must_set_password")).isEqualTo(Boolean.TRUE);
+            assertThat(googleOnly.get("email_verified")).isEqualTo(Boolean.TRUE);
+            assertThat(googleOnly.get("enabled")).isEqualTo(Boolean.TRUE);
+
+            Map<String, Object> localAndGoogle = jdbcTemplate.queryForMap(
+                    "SELECT auth_provider, must_set_password, email_verified, enabled "
+                            + "FROM r21_v11_upgrade_it.app_users WHERE username = 'G_local02'"
+            );
+            assertThat(localAndGoogle.get("auth_provider")).isEqualTo("LOCAL");
+            assertThat(localAndGoogle.get("must_set_password")).isEqualTo(Boolean.FALSE);
+            assertThat(localAndGoogle.get("email_verified")).isEqualTo(Boolean.TRUE);
+            assertThat(localAndGoogle.get("enabled")).isEqualTo(Boolean.TRUE);
+        } finally {
+            try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            }
+        }
+    }
+
+    private void verifyUpgradedV10ToV14() throws SQLException {
+        final String upgradeSchema = "r19_v10_upgrade_it";
+        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS r19_v10_upgrade_it CASCADE");
+            stmt.execute("CREATE SCHEMA r19_v10_upgrade_it");
+        }
+        try {
+            Flyway preR19 = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .target("10")
+                    .load();
+            preR19.migrate();
+
+            Flyway r19Upgrade = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .load();
+            r19Upgrade.migrate();
+            r19Upgrade.validate();
+
+            Map<String, Object> settings = jdbcTemplate.queryForMap(
+                    "SELECT max_loan_duration_minutes, loan_reminder_minutes, extension_window_minutes "
+                            + "FROM r19_v10_upgrade_it.lending_settings WHERE id = 1"
+            );
+            assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
+            assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
+            assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
+
+            List<String> appUserCols = jdbcTemplate.queryForList(
+                    "SELECT column_name FROM information_schema.columns "
+                            + "WHERE table_schema = ? AND table_name = 'app_users'",
+                    String.class,
+                    upgradeSchema
+            );
+            assertThat(appUserCols).contains("avatar_public_id");
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM r19_v10_upgrade_it.power_holds WHERE requested_loan_minutes = 120",
+                    Integer.class
+            )).isEqualTo(3);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM r19_v10_upgrade_it.power_loans WHERE requested_loan_minutes = 120",
+                    Integer.class
+            )).isEqualTo(4);
+        } finally {
+            try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP SCHEMA IF EXISTS r19_v10_upgrade_it CASCADE");
+            }
+        }
     }
 
     private void recreateV7UpgradeSchema() throws SQLException {

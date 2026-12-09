@@ -1,6 +1,7 @@
 package vn.edu.hust.powerlink.topology;
 
 import jakarta.validation.constraints.Min;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,6 +37,8 @@ public class RoomQueryController {
                 outletType,
                 query
         );
-        return ResponseEntity.ok(roomQueryService.findRooms(filter));
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noCache().cachePrivate())
+                .body(roomQueryService.findRooms(filter));
     }
 }

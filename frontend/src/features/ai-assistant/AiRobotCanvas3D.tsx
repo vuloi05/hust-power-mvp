@@ -2,7 +2,10 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useSpatialThemePalette, type SpatialThemePalette } from '../spatial/campusTheme';
+import { configureThreeRuntime } from '../spatial/configureThreeRuntime';
 import { attachWebGLContextListeners } from '../spatial/webglSupport';
+
+configureThreeRuntime();
 
 export interface AiRobotCanvas3DProps {
   readonly isHovered: boolean;
@@ -423,6 +426,7 @@ export default function AiRobotCanvas3D({
   const palette = useSpatialThemePalette();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasCleanupRef = useRef<(() => void) | null>(null);
+  const invalidateRef = useRef<(() => void) | null>(null);
   const onFallbackRef = useRef(onFallback);
   const [isFirstFrameReady, setIsFirstFrameReady] = useState(false);
 
@@ -462,9 +466,57 @@ export default function AiRobotCanvas3D({
   }, [isFirstFrameReady]);
 
   useEffect(() => {
+    invalidateRef.current?.();
+  }, [isHovered, isOpen, isStreaming, palette.isDark, reducedMotion]);
+
+  useEffect(() => {
+    const shouldAnimate = !reducedMotion && (isHovered || isStreaming || isOpen);
+    if (!shouldAnimate || typeof window === 'undefined' || typeof document === 'undefined') {
+      return undefined;
+    }
+
+    let timerId: number | null = null;
+
+    const startLoop = () => {
+      if (document.hidden || timerId !== null) {
+        return;
+      }
+      invalidateRef.current?.();
+      timerId = window.setInterval(() => {
+        if (!document.hidden) {
+          invalidateRef.current?.();
+        }
+      }, 34);
+    };
+
+    const stopLoop = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+
+    startLoop();
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isHovered, isOpen, isStreaming, reducedMotion]);
+
+  useEffect(() => {
     return () => {
       canvasCleanupRef.current?.();
       canvasCleanupRef.current = null;
+      invalidateRef.current = null;
     };
   }, []);
 
@@ -472,7 +524,7 @@ export default function AiRobotCanvas3D({
     <div ref={hostRef} className="pl-ai-robot-canvas-host" aria-hidden="true">
       <Canvas
         dpr={[1, 1.5]}
-        frameloop="always"
+        frameloop="demand"
         camera={{ position: [0, 0.12, 2.75], fov: 32, near: 0.1, far: 20 }}
         gl={{
           antialias: true,
@@ -481,6 +533,7 @@ export default function AiRobotCanvas3D({
           preserveDrawingBuffer: true,
         }}
         onCreated={({ gl, invalidate }) => {
+          invalidateRef.current = invalidate;
           const canvas = gl.domElement;
           const rawContext = typeof gl.getContext === 'function' ? gl.getContext() : null;
           const contextLost =

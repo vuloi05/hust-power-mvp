@@ -3,6 +3,7 @@ package vn.edu.hust.powerlink;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -62,6 +63,12 @@ class TopologyApiIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectHeader().exists(HttpHeaders.ETAG)
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v)
+                        .contains("no-cache")
+                        .contains("private")
+                        .doesNotContain("max-age=15")
+                        .doesNotContain("public")
+                        .doesNotContain("no-store"))
                 .expectBody()
                 .jsonPath("$.length()").isEqualTo(14)
                 .returnResult();
@@ -88,27 +95,43 @@ class TopologyApiIT {
         }
 
         String etag = result.getResponseHeaders().getETag();
+        assertThat(etag).isNotBlank().startsWith("W/\"");
         restTestClient.get().uri("/api/v1/topology/buildings")
-                .header(HttpHeaders.IF_NONE_MATCH, etag)
+                .header(HttpHeaders.IF_NONE_MATCH, Objects.requireNonNull(etag))
                 .exchange()
                 .expectStatus().isNotModified();
     }
 
     @Test
     void roomsSupportsFiltersNormalizationContextualGuidanceAndValidationErrors() {
-        restTestClient.get().uri("/api/v1/rooms")
+        EntityExchangeResult<byte[]> allRoomsRes = restTestClient.get().uri("/api/v1/rooms")
                 .exchange()
                 .expectStatus().isOk()
+                .expectHeader().exists(HttpHeaders.ETAG)
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v)
+                        .contains("no-cache")
+                        .contains("private")
+                        .doesNotContain("max-age=15")
+                        .doesNotContain("public")
+                        .doesNotContain("no-store"))
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(17)
+                .jsonPath("$.rooms.length()").isEqualTo(127)
                 .jsonPath("$.resolvedShiftCode").isNotEmpty()
-                .jsonPath("$.contextualGuidance").doesNotExist();
+                .jsonPath("$.contextualGuidance").doesNotExist()
+                .returnResult();
+
+        String roomsEtag = allRoomsRes.getResponseHeaders().getETag();
+        assertThat(roomsEtag).isNotBlank().startsWith("W/\"");
+        restTestClient.get().uri("/api/v1/rooms")
+                .header(HttpHeaders.IF_NONE_MATCH, Objects.requireNonNull(roomsEtag))
+                .exchange()
+                .expectStatus().isNotModified();
 
         restTestClient.get().uri("/api/v1/rooms?buildingCode=D9")
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(5);
+                .jsonPath("$.rooms.length()").isEqualTo(37);
 
         EntityExchangeResult<byte[]> minThree = restTestClient.get().uri("/api/v1/rooms?minFreePorts=3")
                 .exchange()
@@ -116,13 +139,13 @@ class TopologyApiIT {
                 .expectBody()
                 .returnResult();
         JsonNode minThreeRooms = jsonMapper.readTree(minThree.getResponseBody()).get("rooms");
-        assertThat(minThreeRooms).hasSize(5);
+        assertThat(minThreeRooms).hasSize(18);
 
         restTestClient.get().uri("/api/v1/rooms?minFreePorts=4")
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(1)
+                .jsonPath("$.rooms.length()").isEqualTo(8)
                 .jsonPath("$.rooms[0].code").isEqualTo("TQB-501");
 
         EntityExchangeResult<byte[]> usbC = restTestClient.get().uri("/api/v1/rooms?outletType=USB_C")
@@ -131,7 +154,7 @@ class TopologyApiIT {
                 .expectBody()
                 .returnResult();
         JsonNode usbCRooms = jsonMapper.readTree(usbC.getResponseBody()).get("rooms");
-        assertThat(usbCRooms).hasSize(6);
+        assertThat(usbCRooms).hasSize(19);
         for (JsonNode room : usbCRooms) {
             assertThat(room.get("buildingCode").asString()).isEqualTo("TQB");
         }
@@ -155,7 +178,7 @@ class TopologyApiIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(5)
+                .jsonPath("$.rooms.length()").isEqualTo(37)
                 .jsonPath("$.rooms[0].buildingCode").isEqualTo("D9")
                 .jsonPath("$.contextualGuidance.requestedQuery").isEqualTo("D3,5-201")
                 .jsonPath("$.contextualGuidance.normalizedCode").isEqualTo("D3-5-201")
@@ -176,7 +199,7 @@ class TopologyApiIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(5)
+                .jsonPath("$.rooms.length()").isEqualTo(37)
                 .jsonPath("$.contextualGuidance.landmarkBuildingCode").isEqualTo("C7")
                 .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("D9");
 
@@ -184,7 +207,7 @@ class TopologyApiIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(6)
+                .jsonPath("$.rooms.length()").isEqualTo(19)
                 .jsonPath("$.rooms[0].buildingCode").isEqualTo("TQB")
                 .jsonPath("$.contextualGuidance.landmarkBuildingCode").isEqualTo("B1")
                 .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("TQB");
@@ -215,5 +238,62 @@ class TopologyApiIT {
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("VALIDATION_ERROR")
                 .jsonPath("$.violations[0].field").isEqualTo("shiftCode");
+    }
+
+    @Test
+    void floorMapReturnsAllRoomsOnFloorWithDesksPortsAndEtag304() {
+        EntityExchangeResult<byte[]> floorRes = restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=3")
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().exists(HttpHeaders.ETAG)
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v)
+                        .contains("no-cache")
+                        .contains("private")
+                        .doesNotContain("max-age=15")
+                        .doesNotContain("public")
+                        .doesNotContain("no-store"))
+                .expectBody()
+                .jsonPath("$.buildingCode").isEqualTo("D9")
+                .jsonPath("$.floorNumber").isEqualTo(3)
+                .jsonPath("$.resolvedShiftCode").isNotEmpty()
+                .jsonPath("$.rooms.length()").isEqualTo(7)
+                .jsonPath("$.rooms[0].room.code").isEqualTo("D9-301")
+                .jsonPath("$.rooms[0].room.isEstimated").isEqualTo(true)
+                .jsonPath("$.rooms[1].room.code").isEqualTo("D9-302")
+                .jsonPath("$.rooms[1].room.isEstimated").isEqualTo(false)
+                .jsonPath("$.rooms[1].desks.length()").isEqualTo(15)
+                .jsonPath("$.rooms[5].room.code").isEqualTo("D9-306")
+                .jsonPath("$.rooms[5].room.isEstimated").isEqualTo(false)
+                .jsonPath("$.rooms[5].desks.length()").isEqualTo(24)
+                .jsonPath("$.rooms[6].room.code").isEqualTo("D9-307")
+                .jsonPath("$.rooms[6].room.isEstimated").isEqualTo(true)
+                .returnResult();
+
+        String etag = floorRes.getResponseHeaders().getETag();
+        assertThat(etag).isNotBlank().startsWith("W/\"");
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=3")
+                .header(HttpHeaders.IF_NONE_MATCH, Objects.requireNonNull(etag))
+                .exchange()
+                .expectStatus().isNotModified();
+
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=TC&floorNumber=5")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.buildingCode").isEqualTo("TC")
+                .jsonPath("$.floorNumber").isEqualTo(5)
+                .jsonPath("$.rooms.length()").isEqualTo(13)
+                .jsonPath("$.rooms[0].room.code").isEqualTo("TC-501")
+                .jsonPath("$.rooms[0].room.isEstimated").isEqualTo(true);
+
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=99")
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
     }
 }

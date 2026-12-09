@@ -15,6 +15,7 @@ public class NoStoreHeaderFilter extends OncePerRequestFilter {
     private static final String AUTH_PREFIX = "/api/v1/auth";
     private static final String ADMIN_PREFIX = "/api/v1/admin";
     private static final String STUDENT_PREFIX = "/api/v1/student";
+    private static final String ME_PREFIX = "/api/v1/me";
 
     @Override
     protected void doFilterInternal(
@@ -26,7 +27,8 @@ public class NoStoreHeaderFilter extends OncePerRequestFilter {
         if (uri != null && (uri.startsWith(STAFF_PREFIX)
                 || uri.startsWith(AUTH_PREFIX)
                 || uri.startsWith(ADMIN_PREFIX)
-                || uri.startsWith(STUDENT_PREFIX))) {
+                || uri.startsWith(STUDENT_PREFIX)
+                || uri.startsWith(ME_PREFIX))) {
             response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE_VALUE);
             response.setHeader("Pragma", "no-cache");
         }

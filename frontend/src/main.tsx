@@ -11,7 +11,6 @@ import '@fontsource/inter/700.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
-import '@fontsource-variable/noto-sans-jp/wght.css';
 import './styles/tokens.css';
 import './styles/spatial3d.css';
 import './styles/global.css';

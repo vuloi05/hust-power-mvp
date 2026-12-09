@@ -121,6 +121,8 @@ public class SecurityConfig {
                     .csrf(csrf -> csrf.disable())
                     .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                     .headers(headers -> headers
+                            // Controllers set public Cache-Control or no-store so ShallowEtagHeaderFilter works.
+                            .cacheControl(cache -> cache.disable())
                             .contentTypeOptions(Customizer.withDefaults())
                             .frameOptions(frameOptions -> frameOptions.deny())
                             .referrerPolicy(ref -> ref.policy(
@@ -137,27 +139,36 @@ public class SecurityConfig {
                                     "/api/v1/topology/**",
                                     "/api/v1/rooms/**",
                                     "/api/v1/counters/**",
+                                    "/api/v1/lending/policy",
                                     "/api/v1/shifts/current",
                                     "/api/v1/auth/providers",
-                                    "/api/v1/auth/google/authorize",
-                                    "/api/v1/auth/google/callback"
+                                    "/api/v1/auth/session"
                             ).permitAll()
                             .requestMatchers(
                                     HttpMethod.POST,
                                     "/api/v1/auth/login",
                                     "/api/v1/auth/register",
+                                    "/api/v1/auth/verify-email",
+                                    "/api/v1/auth/resend-verification",
                                     "/api/v1/auth/forgot-password",
                                     "/api/v1/auth/reset-password",
-                                    "/api/v1/auth/google",
                                     "/api/v1/auth/refresh",
                                     "/api/v1/auth/logout",
                                     "/api/v1/auth/staff-login"
                             ).permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated()
-                            .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup-password").authenticated()
+                            .requestMatchers(HttpMethod.PATCH, "/api/v1/auth/me").authenticated()
+                            .requestMatchers(HttpMethod.POST, "/api/v1/auth/me/avatar").authenticated()
+                            .requestMatchers(HttpMethod.DELETE, "/api/v1/auth/me/avatar").authenticated()
+                            .requestMatchers(
+                                    HttpMethod.POST,
+                                    "/api/v1/auth/setup-password",
+                                    "/api/v1/auth/change-password"
+                            ).authenticated()
                             .requestMatchers("/api/v1/admin/**").hasRole(ROLE_ADMIN)
                             .requestMatchers("/api/v1/staff/**").hasAnyRole(ROLE_STAFF, ROLE_ADMIN)
                             .requestMatchers(
+                                    "/api/v1/me/**",
                                     "/api/v1/student/**",
                                     "/api/v1/desks/**",
                                     "/api/v1/holds/**",

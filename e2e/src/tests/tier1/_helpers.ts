@@ -268,6 +268,75 @@ export async function obtainStaffTokenForCounter(
   return token;
 }
 
+export async function registerAndVerifyStudent(
+  client: HttpClient,
+  params: {
+    studentCode: string;
+    displayName: string;
+    email: string;
+    password: string;
+    target?: "api" | "base";
+  },
+): Promise<{
+  studentCode: string;
+  token: string;
+  sessionCookie: string;
+  refreshCookie: string;
+  user: AuthUserView;
+}> {
+  const target = params.target ?? "api";
+  const regRes = await client.register(
+    {
+      studentCode: params.studentCode,
+      displayName: params.displayName,
+      email: params.email,
+      password: params.password,
+    },
+    { target },
+  );
+  if (regRes.status === 201) {
+    assert.equal(regRes.json?.pendingVerification, true, "Expected pendingVerification: true on register");
+    const previewToken = regRes.json?.sandboxPreviewToken ?? "";
+    if (previewToken.length > 0) {
+      const verifyRes = await client.verifyEmail({ token: previewToken }, { target });
+      assert.equal(verifyRes.status, 200, `Email verify failed (${verifyRes.status}): ${verifyRes.rawText}`);
+      assert.equal(verifyRes.json?.verified, true);
+    }
+  }
+  let loginRes = await client.login(
+    { username: params.studentCode, password: params.password },
+    { target },
+  );
+  if (loginRes.status === 403 && loginRes.problem?.code === "EMAIL_NOT_VERIFIED") {
+    const resendRes = await client.resendVerification(
+      { identifier: params.studentCode },
+      { target },
+    );
+    const resendToken = resendRes.json?.sandboxPreviewToken ?? "";
+    if (resendToken.length > 0) {
+      await client.verifyEmail({ token: resendToken }, { target });
+    }
+    loginRes = await client.login(
+      { username: params.studentCode, password: params.password },
+      { target },
+    );
+  }
+  assert.equal(
+    loginRes.status,
+    200,
+    `Student register/verify/login failed (${regRes.status}/${loginRes.status}): ${loginRes.rawText}`,
+  );
+  const token = loginRes.json?.token ?? "";
+  assert.ok(token.length > 0, "Expected non-empty student Bearer token");
+  return {
+    studentCode: params.studentCode,
+    token,
+    sessionCookie: extractSessionCookie(loginRes.headers) ?? "",
+    refreshCookie: extractRefreshCookie(loginRes.headers) ?? "",
+    user: loginRes.json!.user,
+  };
+}
+
 export async function createAuthenticatedStudent(
   client: HttpClient,
   prefix = "E2E",
@@ -276,29 +345,14 @@ export async function createAuthenticatedStudent(
   const target = options.target ?? "api";
   const studentCode = generateSyntheticStudentCode(prefix);
   const password = resolveDefaultTestPassword();
-  const regRes = await client.register(
-    {
-      studentCode,
-      displayName: `E2E Student ${studentCode}`,
-      email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
-      password,
-    },
-    { target },
-  );
-  if (regRes.status === 200 || regRes.status === 201) {
-    const token = regRes.json?.token ?? "";
-    assert.ok(token.length > 0, "Expected non-empty registered student Bearer token");
-    return { studentCode, token };
-  }
-  const loginRes = await client.login({ username: studentCode, password }, { target });
-  assert.equal(
-    loginRes.status,
-    200,
-    `Student register/login failed (${regRes.status}/${loginRes.status}): ${loginRes.rawText}`,
-  );
-  const token = loginRes.json?.token ?? "";
-  assert.ok(token.length > 0, "Expected non-empty student Bearer token");
-  return { studentCode, token };
+  const res = await registerAndVerifyStudent(client, {
+    studentCode,
+    displayName: `E2E Student ${studentCode}`,
+    email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+    password,
+    target,
+  });
+  return { studentCode: res.studentCode, token: res.token };
 }
 
 export async function createAdminScopedStudent(
@@ -321,6 +375,7 @@ const SHARED_STUDENT_CODES: Record<SharedStudentSlot, string> = {
 };
 
 const cachedSharedStudents = new Map<string, { studentCode: string; token: string }>();
+const inFlightSharedStudents = new Map<string, Promise<{ studentCode: string; token: string }>>();
 
 export async function obtainSharedStudent(
   client: HttpClient,
@@ -331,6 +386,11 @@ export async function obtainSharedStudent(
   const cached = cachedSharedStudents.get(cacheKey);
   if (cached) {
     return cached;
+  }
+
+  const inFlight = inFlightSharedStudents.get(cacheKey);
+  if (inFlight) {
+    return inFlight;
   }
 
   const envToken = process.env[`E2E_SHARED_STU_${slot}_TOKEN`];
@@ -350,34 +410,31 @@ export async function obtainSharedStudent(
     }
   }
 
-  const studentCode = SHARED_STUDENT_CODES[slot];
-  const cfg = loadConfig();
-  const password = cfg.studentPassword || resolveDefaultTestPassword();
-  let token = "";
-  const regRes = await client.register({
-    studentCode,
-    displayName: `Shared Student ${slot}`,
-    email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
-    password,
-  });
-  if (regRes.status === 200 || regRes.status === 201) {
-    token = regRes.json?.token ?? "";
-  } else {
-    const loginRes = await client.login({ username: studentCode, password });
-    assert.equal(
-      loginRes.status,
-      200,
-      `Shared student ${slot} register/login failed (${regRes.status}/${loginRes.status}): ${loginRes.rawText}`,
-    );
-    token = loginRes.json?.token ?? "";
+  const pending = (async () => {
+    const studentCode = SHARED_STUDENT_CODES[slot];
+    const cfg = loadConfig();
+    const password = cfg.studentPassword || resolveDefaultTestPassword();
+    const { token } = await registerAndVerifyStudent(client, {
+      studentCode,
+      displayName: `Shared Student ${slot}`,
+      email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+      password,
+    });
+    assert.ok(token.length > 0, `Expected non-empty shared student ${slot} token`);
+    const entry = { studentCode, token };
+    cachedSharedStudents.set(cacheKey, entry);
+    process.env[`E2E_SHARED_STU_${slot}_TOKEN`] = token;
+    process.env[`E2E_SHARED_STU_${slot}_CODE`] = studentCode;
+    process.env["E2E_SHARED_TOKEN_API_URL"] = apiUrl;
+    return entry;
+  })();
+
+  inFlightSharedStudents.set(cacheKey, pending);
+  try {
+    return await pending;
+  } finally {
+    inFlightSharedStudents.delete(cacheKey);
   }
-  assert.ok(token.length > 0, `Expected non-empty shared student ${slot} token`);
-  const entry = { studentCode, token };
-  cachedSharedStudents.set(cacheKey, entry);
-  process.env[`E2E_SHARED_STU_${slot}_TOKEN`] = token;
-  process.env[`E2E_SHARED_STU_${slot}_CODE`] = studentCode;
-  process.env["E2E_SHARED_TOKEN_API_URL"] = apiUrl;
-  return entry;
 }
 
 export async function obtainReadOnlyStudentToken(client: HttpClient): Promise<string> {
@@ -551,10 +608,8 @@ const REQUIRED_ENV_EXAMPLE_KEYS: readonly string[] = [
   "HUST_POWER_JWT_REFRESH_TTL_DAYS",
   "HUST_POWER_COOKIE_SECURE",
   "HUST_POWER_COOKIE_SAME_SITE",
-  "HUST_POWER_GOOGLE_MODE",
-  "HUST_POWER_GOOGLE_CLIENT_ID",
-  "HUST_POWER_GOOGLE_CLIENT_SECRET",
-  "HUST_POWER_GOOGLE_REDIRECT_URI",
+  "HUST_POWER_ALLOWED_EMAIL_DOMAINS",
+  "HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS",
   "HUST_POWER_STUDENT_PASSWORD",
   "HUST_POWER_STAFF_PASSWORD",
   "HUST_POWER_ADMIN_PASSWORD",
@@ -573,8 +628,6 @@ const REQUIRED_ENV_EXAMPLE_KEYS: readonly string[] = [
   "HUST_POWER_DOMAIN",
   "HUST_POWER_PROD_PUBLIC_URL",
   "HUST_POWER_PROD_CORS_ALLOWED_ORIGINS",
-  "HUST_POWER_PROD_GOOGLE_REDIRECT_URI",
-  "HUST_POWER_PROD_GOOGLE_MODE",
   "HUST_POWER_PROD_MAIL_MODE",
   "AI_SERVICE_PORT",
   "AI_SERVICE_DEV_PORT",
@@ -593,6 +646,9 @@ const REQUIRED_ENV_EXAMPLE_KEYS: readonly string[] = [
   "OPENROUTER_API_KEYS",
   "ORCAROUTER_API_KEY",
   "ORCAROUTER_API_KEYS",
+  "CLOUDINARY_CLOUD_NAME",
+  "CLOUDINARY_API_KEY",
+  "CLOUDINARY_API_SECRET",
 ];
 
 const BASE_AI_KEY_NAMES = [
@@ -867,6 +923,13 @@ export function assertEnvExampleParity(content: string, context: string): void {
       `${context}: ${baseKey} must remain empty string in .env.example`,
     );
   }
+  for (const cloudKey of ["CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET"] as const) {
+    assert.equal(
+      vars.get(cloudKey),
+      "",
+      `${context}: ${cloudKey} must remain empty string in .env.example`,
+    );
+  }
   for (const key of vars.keys()) {
     assert.equal(key.startsWith("POWERLINK_"), false, `${context}: legacy key ${key} present`);
     assert.equal(
@@ -890,11 +953,6 @@ export function assertEnvExampleParity(content: string, context: string): void {
     vars.get("HUST_POWER_JWT_ISSUER"),
     "hust-power",
     `${context}: HUST_POWER_JWT_ISSUER must be hust-power`,
-  );
-  assert.equal(
-    vars.get("HUST_POWER_GOOGLE_MODE"),
-    "disabled",
-    `${context}: HUST_POWER_GOOGLE_MODE must default to disabled`,
   );
   assert.equal(
     vars.get("HUST_POWER_DEMO_SEED_AUTH_ENABLED"),

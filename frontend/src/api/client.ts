@@ -23,6 +23,7 @@ export interface ApiRequestOptions {
   readonly studentToken?: string;
   readonly staffAuth?: boolean;
   readonly keepalive?: boolean;
+  readonly cache?: RequestCache;
   readonly skipAuthRefresh?: boolean;
   readonly signal?: AbortSignal;
 }
@@ -42,7 +43,9 @@ export interface ApiClientConfig {
 const NON_REFRESHABLE_AUTH_PATHS = new Set<string>([
   '/v1/auth/login',
   '/v1/auth/register',
-  '/v1/auth/google',
+  '/v1/auth/verify-email',
+  '/v1/auth/resend-verification',
+  '/v1/auth/session',
   '/v1/auth/refresh',
   '/v1/auth/logout',
   '/v1/auth/providers',
@@ -177,7 +180,8 @@ export function createApiClient(config: ApiClientConfig = {}): ApiClient {
     headers.set('Accept', 'application/json, application/problem+json');
     headers.set('Accept-Language', config.getLanguage?.() ?? 'vi');
 
-    if (options.body !== undefined) {
+    const isFormDataBody = typeof FormData !== 'undefined' && options.body instanceof FormData;
+    if (options.body !== undefined && !isFormDataBody) {
       headers.set('Content-Type', 'application/json');
     }
 
@@ -203,13 +207,20 @@ export function createApiClient(config: ApiClientConfig = {}): ApiClient {
       headers.set('X-Student-Code', trimmedStudentCode);
     }
 
+    const requestCache = options.cache ?? (method === 'GET' ? 'no-cache' : undefined);
     let response: Response;
     try {
       response = await fetchFn(url, {
         method,
         headers,
-        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        body:
+          options.body === undefined
+            ? undefined
+            : isFormDataBody
+              ? (options.body as FormData)
+              : JSON.stringify(options.body),
         keepalive: options.keepalive,
+        ...(requestCache !== undefined ? { cache: requestCache } : {}),
         signal: options.signal,
         credentials: 'include',
       });
@@ -230,11 +241,16 @@ export function createApiClient(config: ApiClientConfig = {}): ApiClient {
       if (apiError.status === 401) {
         const normalizedPath = path.split('?')[0] ?? path;
         const isAiPath = normalizedPath.startsWith('/v1/ai/');
+        const isWrongCurrentPassword =
+          normalizedPath === '/v1/auth/change-password' &&
+          apiError.code === 'CURRENT_PASSWORD_INVALID';
         const canTriggerUnauthorized =
-          !normalizedPath.startsWith('/v1/auth/') ||
-          normalizedPath === '/v1/auth/setup-password';
+          !isWrongCurrentPassword &&
+          (!normalizedPath.startsWith('/v1/auth/') ||
+            normalizedPath === '/v1/auth/setup-password');
         const canRefreshAuth =
           !isRetry &&
+          !isWrongCurrentPassword &&
           !options.skipAuthRefresh &&
           !NON_REFRESHABLE_AUTH_PATHS.has(normalizedPath) &&
           !options.signal?.aborted &&

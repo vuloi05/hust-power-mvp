@@ -78,7 +78,7 @@ Cổng host và container dùng giá trị tiêu chuẩn (`5432`, `3000`, `8080`
 
 > **Vệ sinh Bí mật**: `.env` bị loại trừ hoàn toàn khỏi git; tuyệt đối không mở đọc, in ra màn hình hay commit `.env`, `*.pem`, `*.key`. Sao chép `.env.example` sang `.env` (`cp .env.example .env`) và sinh giá trị bí mật CSPRNG cục bộ trước khi khởi chạy Docker.
 
-### Bảng Tham chiếu Đầy đủ `.env.example` (`57` Biến nền tảng + Tự động nhận Khóa AI động)
+### Bảng Tham chiếu Đầy đủ `.env.example` (`65` Biến nền tảng + Tự động nhận Khóa AI động)
 
 | Biến môi trường | Mặc định Local (`.env.example`) | Khuyến nghị VPS Production (`compose.prod.yaml`) | Mục đích |
 | --- | --- | --- | --- |
@@ -101,10 +101,8 @@ Cổng host và container dùng giá trị tiêu chuẩn (`5432`, `3000`, `8080`
 | `HUST_POWER_JWT_REFRESH_TTL_DAYS` | `7` | `7` | Thời hạn Refresh JWT & `HUST_POWER_REFRESH` |
 | `HUST_POWER_COOKIE_SECURE` | `auto` | `true` (cưỡng chế trong `compose.prod.yaml`) | Cờ `Secure` của cookie phiên |
 | `HUST_POWER_COOKIE_SAME_SITE` | `Lax` | `Lax` | Chính sách `SameSite` của cookie |
-| `HUST_POWER_GOOGLE_MODE` | `disabled` (tùy chọn bật `sandbox` hoặc `oauth2` cục bộ) | `oauth2` (hoặc `disabled`; cấm `sandbox` ở `prod`) | Chế độ Đăng nhập Google |
-| `HUST_POWER_GOOGLE_CLIENT_ID` | *(rỗng)* | OAuth2 Client ID từ Google Cloud | Client ID ứng dụng Google |
-| `HUST_POWER_GOOGLE_CLIENT_SECRET` | *(rỗng)* | OAuth2 Client Secret từ Google Cloud | Client Secret ứng dụng Google |
-| `HUST_POWER_GOOGLE_REDIRECT_URI` | `http://localhost:3000/api/v1/auth/google/callback` | `https://<tên-miền>/api/v1/auth/google/callback` | URI callback OAuth2 |
+| `HUST_POWER_ALLOWED_EMAIL_DOMAINS` | `sis.hust.edu.vn` | `sis.hust.edu.vn` (hoặc `sis.hust.edu.vn,hust.edu.vn`) | Danh sách tên miền email HUST hợp lệ |
+| `HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS` | `24` | `24` | Thời hạn hiệu lực mã/liên kết xác minh email (giờ) |
 | `HUST_POWER_STUDENT_PASSWORD` | *(rỗng -> khóa `!BOOTSTRAP_PENDING!`)* | Bỏ qua khi `demoSeedAuthEnabled=false` | Nạp mật khẩu các tài khoản sinh viên seed khi chưa khởi tạo và bật `demoSeedAuthEnabled=true` |
 | `HUST_POWER_STAFF_PASSWORD` | *(rỗng -> khóa `!BOOTSTRAP_PENDING!`)* | Mật khẩu mạnh nếu tài khoản staff còn pending | Nạp mật khẩu các tài khoản nhân viên quầy seed lần đầu |
 | `HUST_POWER_ADMIN_PASSWORD` | *(rỗng -> khóa `!BOOTSTRAP_PENDING!`)* | **Bắt buộc** mật khẩu mạnh ở `prod` nếu đang pending | Nạp mật khẩu `admin_hust` lần đầu |
@@ -112,6 +110,11 @@ Cổng host và container dùng giá trị tiêu chuẩn (`5432`, `3000`, `8080`
 | `HUST_POWER_SCHEDULER_ENABLED` | `true` | `true` | Bật bộ quét giữ chỗ/hết ca/quá hạn |
 | `HUST_POWER_RATE_LIMIT_ENABLED` | `true` | `true` | Bật giới hạn tần suất Bucket4j `429` |
 | `HUST_POWER_MAX_RESTOCK_DELTA` | `50` | `50` (trong khoảng `1..500`) | Giới hạn tối đa số pin/dây thêm mỗi lần nhập kho |
+| `HUST_POWER_MAX_LOAN_DURATION_MINUTES` | `120` | `120` (trong khoảng `60..480`) | Trần thời lượng mượn tối đa mặc định trước khi cấu hình qua `/admin` |
+| `HUST_POWER_LOAN_EXTENSION_WINDOW_MINUTES` | `5` | `5` | Cửa sổ phút cuối trước `dueAt` cho phép gia hạn `+30m`/`+60m` |
+| `HUST_POWER_LOAN_REMINDER_MINUTES` | `5` | `5` | Số phút trước `dueAt` hiển thị nhắc nhở sắp hết hạn |
+| `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | *(rỗng trong `.env.example`)* | Thông tin Cloudinary (`backend` dùng riêng) | Kích hoạt tải ảnh đại diện `/profile` lên Cloudinary (tự dự phòng khi rỗng) |
+| `HUST_POWER_CLOUDINARY_FOLDER` | *(rỗng -> `powerlink/<envTag>/avatars`)* | Tùy chọn ghi đè (ví dụ `powerlink/prod/avatars`) | Thư mục đích trên Cloudinary cho ảnh đại diện đã nén WebP/JPEG |
 | `HUST_POWER_MAIL_MODE` | `disabled` | `smtp` (qua `HUST_POWER_PROD_MAIL_MODE`; cấm `sandbox` ở `prod`) | Chế độ gửi mã đặt lại mật khẩu (`disabled \| sandbox \| smtp`) |
 | `HUST_POWER_SMTP_HOST` | *(rỗng)* | Máy chủ SMTP relay | Host SMTP cho `JdkSmtpMailSender` thuần JDK 25 |
 | `HUST_POWER_SMTP_PORT` | `587` | `587` (`STARTTLS`) hoặc `465` (TLS ngầm định) | Cổng SMTP kết nối (`1..65535`) |
@@ -123,19 +126,17 @@ Cổng host và container dùng giá trị tiêu chuẩn (`5432`, `3000`, `8080`
 | `HUST_POWER_DOMAIN` | `hustpower.id.vn` | `hustpower.id.vn` | Tên miền VPS chuẩn cho `compose.prod.yaml` & `vps-tls.conf` |
 | `HUST_POWER_PROD_PUBLIC_URL` | `https://hustpower.id.vn` | `https://hustpower.id.vn` | Ghi đè URL công khai production trong `compose.prod.yaml` |
 | `HUST_POWER_PROD_CORS_ALLOWED_ORIGINS` | `https://hustpower.id.vn,https://www.hustpower.id.vn` | `https://hustpower.id.vn,https://www.hustpower.id.vn` | Ghi đè danh sách CORS origin cho production |
-| `HUST_POWER_PROD_GOOGLE_REDIRECT_URI` | `https://hustpower.id.vn/api/v1/auth/google/callback` | `https://hustpower.id.vn/api/v1/auth/google/callback` | Ghi đè URI callback Google OAuth2 cho production |
 | `AI_SERVICE_PORT` / `AI_SERVICE_DEV_PORT` | `8000` / `8001` | Chỉ mở nội bộ (`ports: !reset []`) | Cổng host của `ai-service` và `ai-service-dev` |
 | `GROQ_MODEL` / `GROQ_MODEL_FALLBACK` | `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` | Giữ nguyên hoặc chỉnh trong `/admin/ai` | Model Groq chính và dự phòng |
 | `ORCAROUTER_MODEL` / `OPENROUTER_MODEL` (+ `_FALLBACK`) | `deepseek/deepseek-v4-flash-free` (`tencent/hy4-preview-free`) / `nvidia/nemotron-3-ultra-550b-a55b:free` | Giữ nguyên hoặc chỉnh trong `/admin/ai` | Model OrcaRouter / OpenRouter chính và dự phòng |
 | `ORCAROUTER_API_URL` / `OPENROUTER_API_URL` | `https://api.orcarouter.ai/v1/chat/completions` / `https://openrouter.ai/api/v1/chat/completions` | Giữ nguyên | Endpoint chat completions của OrcaRouter & OpenRouter |
 | `GROQ_REASONING_EFFORT_DEFAULT` | `medium` | `low \| medium \| high` | Mức độ reasoning mặc định của Groq |
-| `GROQ_API_KEY`, `GROQ_API_KEYS`, `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `ORCAROUTER_API_KEY`, `ORCAROUTER_API_KEYS` | *(rỗng trong `.env.example`)* | Khóa bí mật thật trong `.env` (khóa đơn hoặc danh sách phân tách dấu phẩy trong `*_API_KEYS`) | Tập khóa API đa nhà cung cấp được truyền tường minh vào `ai-service` qua `compose.yaml` (không dùng `env_file` để tránh lộ `SMTP_*`/`GOOGLE_*`/`*_PASSWORD`) |
+| `GROQ_API_KEY`, `GROQ_API_KEYS`, `OPENROUTER_API_KEY`, `OPENROUTER_API_KEYS`, `ORCAROUTER_API_KEY`, `ORCAROUTER_API_KEYS` | *(rỗng trong `.env.example`)* | Khóa bí mật thật trong `.env` (khóa đơn hoặc danh sách phân tách dấu phẩy trong `*_API_KEYS`) | Tập khóa API đa nhà cung cấp được truyền tường minh vào `ai-service` qua `compose.yaml` (không dùng `env_file` để tránh lộ `SMTP_*`/`*_PASSWORD`) |
 
-### Biến Ghi đè Bổ sung cho VPS Production & Runtime (`9` Biến)
+### Biến Ghi đè Bổ sung cho VPS Production & Runtime (`8` Biến)
 
 | Biến môi trường | Mặc định | Mục đích |
 | --- | --- | --- |
-| `HUST_POWER_PROD_GOOGLE_MODE` | `oauth2` | Thiết lập `HUST_POWER_GOOGLE_MODE` trong `compose.prod.yaml` (`oauth2` hoặc `disabled`) |
 | `HUST_POWER_PROD_MAIL_MODE` | `smtp` | Thiết lập `HUST_POWER_MAIL_MODE` trong `compose.prod.yaml` (`smtp` hoặc `disabled`; cấm `sandbox` ở `prod`) |
 | `HUST_POWER_SMTP_CONNECT_TIMEOUT_MS` | `5000` | Thời gian chờ kết nối socket SMTP theo ms (trần `30000`) |
 | `HUST_POWER_SMTP_READ_TIMEOUT_MS` | `10000` | Thời gian chờ đọc phản hồi SMTP theo ms (trần `60000`) |
@@ -147,15 +148,15 @@ Cổng host và container dùng giá trị tiêu chuẩn (`5432`, `3000`, `8080`
 
 ---
 
-## 3. Tăng cường Bảo mật Container & Tối ưu JVM (`[EXISTS]`)
+## 3. Tăng cường Bảo mật, Tinh chỉnh PostgreSQL 18 & Tối ưu JVM (`[EXISTS]`)
 
-- **`[EXISTS]` Chạy Non-Root & SCRAM-SHA-256**: `db` chạy với `--auth-host=scram-sha-256 --auth-local=scram-sha-256`; `backend` chạy bằng `appuser:appgroup`; `frontend` chạy bằng `nginx`; mọi dịch vụ đều bật `security_opt: no-new-privileges:true` và xoay vòng log JSON (`10m x 5`) (`[TARGET]` Round 11 bổ sung `cap_drop: [ALL]` cùng `read_only: true` + `tmpfs` giới hạn cho `backend`, `ai-service`, `frontend` và `tls-proxy`, bảo toàn quyền `NET_BIND_SERVICE` / entrypoint của Nginx).
-- **`[EXISTS]` Tối ưu JVM trong Container**: `compose.yaml` và `backend/Dockerfile` cấu hình `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"` không bóp giới hạn CPU hay RAM nhân tạo, kết hợp `spring.threads.virtual.enabled=true` và `hikari.minimum-idle: 16` (qua `HIKARI_MINIMUM_IDLE=16` trong `compose.yaml`; giá trị dự phòng của `application.yml` là `4`).
+- **`[EXISTS]` Chạy Non-Root & SCRAM-SHA-256**: `db` chạy với `--auth-host=scram-sha-256 --auth-local=scram-sha-256` kèm cờ tinh chỉnh PostgreSQL 18 cho container (`shared_buffers=256MB`, `effective_cache_size=768MB`, `work_mem=16MB`, `maintenance_work_mem=128MB`, `max_connections=100`, `idle_in_transaction_session_timeout=15000`, `random_page_cost=1.1` cho volume SSD); `backend` chạy bằng `appuser:appgroup`; `frontend` chạy bằng `nginx`; mọi dịch vụ đều bật `security_opt: no-new-privileges:true`, `cap_drop: [ALL]`, `read_only: true` + `tmpfs` giới hạn và xoay vòng log JSON (`10m x 5`).
+- **`[EXISTS]` Tối ưu JVM & Build-Time AppCDS**: `compose.yaml` cấu hình `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC"` không bóp giới hạn CPU hay RAM nhân tạo, kết hợp `spring.threads.virtual.enabled=true` và `hikari.minimum-idle: 16` (giá trị dự phòng của `application.yml` là `4`). `backend/Dockerfile` giải nén JAR bằng `-Djarmode=tools extract` và tạo sẵn kho lớp AppCDS chỉ đọc lúc build (`-XX:ArchiveClassesAtExit=/app/app.jsa`, `chmod a+r`) chạy qua `-XX:SharedArchiveFile=/app/app.jsa` trong `ENTRYPOINT`, tương thích hoàn toàn với `read_only: true` và user non-root `uid=100`.
 - **`[EXISTS]` Tăng cường Bảo mật Nginx & Ngữ cảnh Build Docker (`frontend/Dockerfile`, `.dockerignore`, `frontend/nginx.conf`, `frontend/nginx.security-headers.conf`, `infra/nginx/vps-tls.conf`)**:
   - `frontend` build từ ngữ cảnh thư mục gốc kho mã nguồn (`context: .`, `dockerfile: frontend/Dockerfile`, được `.dockerignore` gốc giới hạn vào `package.json`, `package-lock.json`, `packages/`, và `frontend/`, loại trừ hoàn toàn `Server/`, `.env*`, `backend/`, `ai-service/`, `e2e/` và `node_modules/`), biên dịch `@hust-power/qr-encoder` và `@hust-power/qr-decoder` trước khi chạy `tsc --noEmit`, `eslint --max-warnings=0` và `vite build`. Với `--profile dev`, `frontend-dev` mount `package.json`, `package-lock.json`, `./packages` và `./frontend` cùng các volume ẩn danh `node_modules` riêng và build hai gói QR trước khi khởi chạy Vite HMR.
-  - `server_tokens off;`, đường dẫn đệm `/tmp/*_temp` cho non-root và `gzip on` cho JS, CSS, JSON, `application/problem+json`, SVG.
+  - `server_tokens off;`, đường dẫn đệm `/tmp/*_temp` cho non-root, `http2 on;` trên TLS listener, `upstream backend_pool` (`keepalive 32`) + HTTP/1.1 `Connection ""` (vẫn giữ `resolver 127.0.0.11 valid=10s ipv6=off;` + `$ai_service_upstream` động cho `/api/v1/ai/`) và `gzip on` cho JS, CSS, JSON, `application/problem+json`, SVG.
   - `Cache-Control: public, max-age=31536000, immutable` cho `/assets/*` và `Cache-Control: no-cache` cho `/index.html` cùng các route SPA.
-  - `client_max_body_size 1m`, chặn regex `(%5c|\\\\|%00)` (`400`), chuyển tiếp header (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` chống trùng lặp, và đầy đủ header OWASP (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, `Content-Security-Policy` `'self'`).
+  - `client_max_body_size 4m` (đáp ứng tải ảnh đại diện `<= 2MB`), chặn regex `(%5c|\\\\|%00)` (`400`), chuyển tiếp header (`X-Forwarded-For $remote_addr`, `X-Forwarded-Proto`), `proxy_hide_header` chống trùng lặp, và đầy đủ header OWASP (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, `Content-Security-Policy` `'self'` với `img-src 'self' data: blob: https://res.cloudinary.com`).
 
 ---
 
@@ -167,7 +168,7 @@ docker compose config
 docker compose up -d --build --wait
 ```
 
-Lệnh `docker compose up -d --build --wait` tự động chạy quy ước Flyway 2 thư mục Chẵn/Lẻ (`schema/V1`..`schema/V9` + `seed/V2`..`seed/V10`, cùng `prod/V8` khi bật profile `prod`: `20` bảng, `28+` chỉ mục tường minh gồm `idx_desk_reports_open_expires`, `5` ràng buộc `CHECK` thứ tự thời gian, `ai_config.guest_chat_enabled = FALSE`; `seed/V2__seed_initial_data.sql` + `seed/V6` + `seed/V10`: `14` tòa nhà HUST với `4` tòa kích hoạt, **`17` phòng học**, `5` ca học, **`287` bàn học**, **`288` cổng ổ cắm**, `1` phiên bàn đang mở, `5` quầy pin `100W` với `TQB-T4 = 0/10`, **`46` viên pin**, **`5` tài khoản nhân viên quầy + `counter_staff`**, **`6` sinh viên**, `admin_hust` mang sentinel `!BOOTSTRAP_PENDING!`, `3` lượt giữ chỗ, `4` lượt mượn mẫu và `4` phiếu `desk_reports` được `V10` bổ sung `expires_at` 60 phút).
+Lệnh `docker compose up -d --build --wait` tự động chạy quy ước Flyway 2 thư mục Chẵn/Lẻ (`schema/V1`..`schema/V19` + `seed/V2`..`seed/V18`, cùng `prod/V8` khi bật profile `prod`: `21` bảng gồm `email_verification_tokens`, `28+` chỉ mục tường minh gồm `idx_desk_reports_open_expires` và `idx_email_verification_tokens_user_active`, `5` ràng buộc `CHECK` thứ tự thời gian, ràng buộc `chk_app_users_auth_provider` được `V19` thu hẹp về `'LOCAL'` cùng cột `email_verified`, `ai_config.guest_chat_enabled = FALSE`; `seed/V2__seed_initial_data.sql` + `seed/V6` + `seed/V10` + `seed/V14` + `seed/V18`: `14` tòa nhà HUST với `4` tòa kích hoạt, **`17` phòng học**, `5` ca học, **`287` bàn học**, **`288` cổng ổ cắm**, `1` phiên bàn đang mở, `5` quầy pin `100W` với `TQB-T4 = 0/10`, **`46` viên pin**, **`5` tài khoản nhân viên quầy + `counter_staff`**, **`6` sinh viên**, `admin_hust` mang sentinel `!BOOTSTRAP_PENDING!`, `3` lượt giữ chỗ, `4` lượt mượn mẫu, `4` phiếu `desk_reports` có `expires_at` 60 phút, giá trị mặc định `120` phút của `V11` cho `lending_settings`, và `V18` dọn sạch bản ghi chỉ dùng đăng nhập ngoài trước khi `V19` gỡ bỏ schema OAuth cũ).
 
 ### Các Lệnh Kiểm tra Nhanh Sau Khởi động
 
@@ -207,19 +208,19 @@ Kết quả kỳ vọng:
 
 | Vai trò | Tên đăng nhập | Nguồn Mật khẩu (`.env`) | Phạm vi & Đường dẫn Trang chủ |
 | --- | --- | --- | --- |
-| **Sinh viên** (`STUDENT`) | `20235768`, `20225678`, `20219999`, `20235769`, `20215432`, `20245123` | `HUST_POWER_STUDENT_PASSWORD` (yêu cầu `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true`) | `/map`, `/lending` (hoặc tự tạo mới qua Đăng ký nhanh / Google Sign-In) |
+| **Sinh viên** (`STUDENT`) | `20235768`, `20225678`, `20219999`, `20235769`, `20215432`, `20245123` | `HUST_POWER_STUDENT_PASSWORD` (yêu cầu `HUST_POWER_DEMO_SEED_AUTH_ENABLED=true`) | `/map`, `/lending` (hoặc tự tạo mới qua Đăng ký nhanh xác minh email `@sis.hust.edu.vn`) |
 | **Nhân viên quầy** (`STAFF`) | `staff_d9` (`D9-T1`), `staff_tc` (`TC-T1`), `staff_d4` (`D4-T1`), `staff_tqb3` (`TQB-T3`), `staff_tqb4` (`TQB-T4`), `counter_staff` (`D9-T1`) | `HUST_POWER_STAFF_PASSWORD` | `/staff`, `/staff/terminal` |
 | **Quản trị viên** (`ADMIN`) | `admin_hust` | `HUST_POWER_ADMIN_PASSWORD` (bắt buộc ở `prod`) | `/admin/overview`, `/admin/buildings`, `/admin/users`, `/admin/reports`, `/admin/ai` + toàn quyền truy cập |
 
-Mở `http://localhost:3000` hoặc `http://127.0.0.1:3000` (tự động chuyển hướng tới `/login`, nơi **không hiển thị widget AI** — `AiRobotTrigger` và `AiAssistantDrawer` chỉ xuất hiện sau khi đăng nhập thành công trên `/map`, `/lending`, `/staff` hoặc `/admin`) trên trình duyệt và trình diễn luồng Hust Power khép kín:
+Mở `http://localhost:3000` hoặc `http://127.0.0.1:3000` (mặc định mở `/map` ở chế độ xem công khai chỉ đọc, trong khi `AiRobotTrigger` và `AiAssistantDrawer` chỉ xuất hiện sau khi đăng nhập thành công trên `/map`, `/lending`, `/staff` hoặc `/admin`) trên trình duyệt và trình diễn luồng Hust Power khép kín:
 
-### Phần A — Đăng nhập Chuẩn Production (`/login`), Quên mật khẩu (`/forgot-password`), Google + Đặt mật khẩu lần đầu & Không gian Kép 2D/3D
+### Phần A — Đăng nhập Chuẩn Production (`/login`), Xác minh Email (`/verify-email`), Quên mật khẩu (`/forgot-password`) & Không gian Kép 2D/3D 4 Cấp
 
-1. **Đăng nhập Trung tâm, Logo Google 4 Màu, Đăng ký nhanh & Quên mật khẩu (`/login`, `/forgot-password`)**: Trình bày thẻ đơn trung tâm (`HustPowerLogo`, placeholder sạch chỉ hướng dẫn sinh viên, nút Google dùng logo 4 màu chính thức `GoogleBrandMark`), chuyển qua lại giữa 2 tab `[Đăng nhập | Đăng ký nhanh]`, bấm **Quên mật khẩu?** -> `/forgot-password` (gửi yêu cầu cho tài khoản sinh viên mới đăng ký -> nhận `sandboxPreviewCode` ở chế độ `sandbox` cục bộ -> đặt mật khẩu mới -> xác nhận phiên cũ bị thu hồi và đăng nhập lại thành công), hoặc bấm **Tiếp tục với Google** (`GoogleSandboxModal` khi chạy local -> chọn tài khoản mới `minh.google.new@sis.hust.edu.vn` để kiểm chứng popup bắt buộc **Thiết lập mật khẩu lần đầu** `PasswordSetupModal` trước khi vào `/map`).
+1. **Đăng nhập Trung tâm, Đăng ký nhanh xác minh email & Quên mật khẩu (`/login`, `/verify-email`, `/forgot-password`)**: Trình bày thẻ đơn trung tâm (`HustPowerLogo`, placeholder sạch chỉ hướng dẫn sinh viên), chuyển qua lại giữa 2 tab `[Đăng nhập | Đăng ký nhanh]` (kiểm tra MSSV `8` chữ số bắt đầu `201..203`, email `@sis.hust.edu.vn` và đối chiếu phần tên email trước dấu `+tag` chứa `6` chữ số cuối của MSSV), gửi đăng ký để nhận trạng thái `201` đồng nhất `pendingVerification` rồi xác nhận qua `/verify-email`, hoặc bấm **Quên mật khẩu?** -> `/forgot-password` (gửi yêu cầu cho tài khoản sinh viên đã xác minh -> nhận `sandboxPreviewCode` ở chế độ cục bộ -> đặt mật khẩu mới -> xác nhận phiên cũ bị thu hồi và đăng nhập lại thành công).
 2. **Header Tối giản & Sân khấu Kép `'3d'` / `'2d'`**: Giới thiệu **Dropdown chọn ngôn ngữ** (`VI`/`EN`/`JA`), **Công tắc icon Sáng/Tối** (`role="switch"`) và **Menu Tài khoản/Tiện ích** hợp nhất (`HealthBadge` chỉ nổi trên thanh Header khi hệ thống `down`). Trình diễn `Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, 4 tòa nhà kích hoạt (`D9`, `TC`, `D4`, `TQB` với **17 phòng**) và 10 tòa nhà ngữ cảnh (`C1`–`B1`), chuyển đổi trực tiếp giữa **3D Campus** và **2D Blueprint**.
 3. **Xử lý Tòa nhà Ngữ cảnh**: Nhấn vào `C7` hoặc `C1` để hiển thị thẻ thông tin kiến trúc đã bản địa hóa và bấm nút **chuyển nhanh 1 chạm** tới `D9` (xác nhận `searchQuery` được đặt lại sạch sẽ).
 4. **Đa ngôn ngữ, Giao diện Sáng/Tối & Chú giải 4 Kênh An toàn Mù màu**: Đổi trực tiếp `vi` -> `en` -> `ja` từ Dropdown ngôn ngữ, chuyển Sáng <-> Tối bằng Công tắc icon, rồi mở **Chú giải 4 kênh** và **Hướng dẫn 3 bước** trong Menu Tài khoản/Tiện ích.
-5. **Mặt cắt Tòa nhà, Quầy Pin Tương tác & Mặt bằng Phòng 2D/3D**: Đi sâu vào `/map/D9/D9-401` hoặc `/map/TQB/TQB-501` (hoặc nhấn trực tiếp thẻ/mô hình quầy mượn pin ở màn hình Cấp 2 `BuildingBlueprint2D` / `BuildingCutaway3D` để nhảy sang `/lending` với quầy đó được chọn sẵn), lọc theo `onlyAvailable` và `minFreePorts >= 2`, bấm **Check-In**, mở form báo cáo thu gọn trong `DeskInspectorDrawer`, rồi bấm 1 chạm **"Rời chỗ"**.
+5. **Drill-down 4 Cấp (`Khuôn viên -> Tòa nhà -> Tầng -> Phòng học`), Quầy Pin Tương tác & Mặt bằng Phòng 2D/3D**: Đi sâu theo tuyến 4 cấp `/map` -> `/map/D9` (Cấp 2: chọn tầng) -> `/map/D9/floor/4` (Cấp 3: mặt bằng tầng `FloorBlueprint2D` / `FloorPlanWorld3D` đặt thẻ quầy pin & cửa phòng đúng phía hành lang) -> `/map/D9/D9-401` hoặc `/map/TQB/TQB-501` (hoặc nhấn trực tiếp thẻ/mô hình quầy mượn pin ở Cấp 2/Cấp 3 để nhảy sang `/lending` với quầy đó được chọn sẵn), lọc theo `onlyAvailable` và `minFreePorts >= 2`, bấm **Check-In**, mở form báo cáo thu gọn trong `DeskInspectorDrawer`, rồi bấm 1 chạm **"Rời chỗ"**.
 
 ### Phần B — Luồng Sinh viên: Giữ chỗ nhanh 100W & Gợi ý Quầy lân cận (`/lending`)
 
@@ -229,7 +230,7 @@ Mở `http://localhost:3000` hoặc `http://127.0.0.1:3000` (tự động chuy�
 ### Phần C — Quầy trực Nhân viên (`/staff/terminal`) & Vòng đời Mượn pin 2 giờ
 
 1. Đăng nhập bằng bất kỳ nhân viên quầy nào (`staff_d9`..`staff_tqb4`) -> vào `/staff` với 1 bộ chọn quầy duy nhất.
-2. Mở **Quét mã QR** (`QrScannerModal` hỗ trợ camera `getUserMedia`, tải ảnh lên `"Tải ảnh lên để quét"` và máy quét HID) hoặc nhập `powerlink://hold/<pickupCode>/<studentCode>` / MSSV 8 chữ số (gồm khách lẻ như `20235776`) để hoàn tất **Xuất kho (Checkout)** trong `< 10 giây`, quay lại phiên sinh viên kiểm tra **đếm ngược 2 giờ (`120 phút`)** và **nhắc nhở trước 10 phút**, bấm **`+30 phút`**, rồi quét QR/MSSV ở khung Trả/Đổi pin (hỗ trợ tra cứu chéo quầy) để thực hiện **Đổi pin (Swap)** và **Hoàn trả (Return)** sạch sẽ.
+2. Mở **Quét mã QR** (`QrScannerModal` hỗ trợ camera `getUserMedia`, tải ảnh lên `"Tải ảnh lên để quét"` và máy quét HID) hoặc nhập `powerlink://hold/<pickupCode>/<studentCode>` / MSSV 8 chữ số (gồm khách lẻ như `20235776`) để hoàn tất **Xuất kho (Checkout)** trong `< 10 giây`, quay lại phiên sinh viên kiểm tra **đếm ngược `dueAt`** (`30m`–`120m` mặc định, tối đa `480m`, mặc định `120m`) và **nhắc nhở trước 5 phút**, bấm **`+30 phút`** khi còn trong cửa sổ `5 phút` cuối (`extensionWindowMinutes`), rồi quét QR/MSSV ở khung Trả/Đổi pin (hỗ trợ tra cứu chéo quầy) để thực hiện **Đổi pin (Swap)** và **Hoàn trả (Return)** sạch sẽ.
 
 ### Phần D — Bảng điều khiển Quản trị (`/admin/*`) & Bảo vệ Phân quyền RBAC
 
@@ -259,15 +260,15 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 1. Sao chép `.env.example` sang `.env` trên VPS (`cp .env.example .env`) và đặt quyền `chmod 600 .env`.
 2. Sinh giá trị CSPRNG mạnh (`openssl rand -hex 32`) cho `POSTGRES_PASSWORD` và `HUST_POWER_AUTH_SECRET` (bắt buộc `>= 32` ký tự trong `prod`; `TokenService` sẽ từ chối khởi động nếu thiếu/yếu).
 3. Đặt mật khẩu mạnh cho `HUST_POWER_ADMIN_PASSWORD` (bắt buộc ở `prod` bởi `StaffBootstrapInitializer` khi `admin_hust` còn ở `!BOOTSTRAP_PENDING!`) và `HUST_POWER_STAFF_PASSWORD`, đồng thời cấu hình `HUST_POWER_DOMAIN=hustpower.id.vn` / `HUST_POWER_PROD_*`.
-4. Cấu hình HTTPS công khai & Google OAuth2 trong `.env`:
+4. Cấu hình HTTPS công khai & xác thực email HUST trong `.env`:
    - `SPRING_PROFILES_ACTIVE=prod`
    - `HUST_POWER_PUBLIC_URL=https://<tên-miền>`
    - `HUST_POWER_CORS_ALLOWED_ORIGINS=https://<tên-miền>`
    - `HUST_POWER_COOKIE_SECURE=true`
-   - `HUST_POWER_PROD_GOOGLE_MODE=oauth2` (lưu ý chế độ `sandbox` bị chặn tuyệt đối ở `prod`)
-   - `HUST_POWER_GOOGLE_CLIENT_ID`, `HUST_POWER_GOOGLE_CLIENT_SECRET`, `HUST_POWER_GOOGLE_REDIRECT_URI=https://<tên-miền>/api/v1/auth/google/callback`
+   - `HUST_POWER_ALLOWED_EMAIL_DOMAINS=sis.hust.edu.vn` (mặc định), `HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS=24`
    - `HUST_POWER_DEMO_SEED_AUTH_ENABLED=false` (tự động ép trong `compose.prod.yaml` và `application-prod.yml`).
    - Cấu hình SMTP gửi mã khôi phục mật khẩu (`HUST_POWER_PROD_MAIL_MODE=smtp` hoặc `disabled`; chế độ `sandbox` bị chặn tuyệt đối ở `prod`): `HUST_POWER_SMTP_HOST`, `HUST_POWER_SMTP_PORT` (`587` kèm `HUST_POWER_SMTP_STARTTLS=true`, hoặc `465` kèm `HUST_POWER_SMTP_TLS=true`), `HUST_POWER_SMTP_USERNAME`, `HUST_POWER_SMTP_PASSWORD`, `HUST_POWER_SMTP_FROM`.
+   - *(Tùy chọn cho ảnh đại diện trong `ProfileModal`)* Thiết lập thông tin Cloudinary (`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, cùng tùy chọn `HUST_POWER_CLOUDINARY_FOLDER`) trong `.env` (chỉ cấp cho `backend`, không truyền sang `frontend` / `VITE_*`) và tùy chỉnh thêm `HUST_POWER_MAX_LOAN_DURATION_MINUTES=120`, `HUST_POWER_LOAN_EXTENSION_WINDOW_MINUTES=5`, `HUST_POWER_LOAN_REMINDER_MINUTES=5`.
 
 ### 6.2 Chứng chỉ TLS, `compose.prod.yaml` & `infra/nginx/vps-tls.conf`
 
@@ -370,7 +371,7 @@ flowchart LR
 1. **Khởi tạo VPS Lũy đẳng (`scripts/deploy/vps-setup.sh`)**: Cấu hình Ubuntu 24.04 (`x86_64`) với `unattended-upgrades`, UFW (`default deny incoming`, mở `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `/swapfile` dung lượng `4G` (`vm.swappiness=10`), Docker Engine + Compose v2 chính thức (xoay vòng log `json-file` `10m x 5`), tài khoản non-root `deploy` thuộc nhóm `docker`, bản clone HTTPS chỉ đọc tại `/opt/hust-power` cấu hình chỉ theo dõi nhánh `main` (`remote.origin.fetch` giới hạn vào `main`), các thư mục `/etc/hust-power/certs/`, `/var/www/certbot`, tệp `/opt/hust-power/.env` quyền `chmod 600` và bộ định thời sao lưu hàng ngày `hust-power-backup.timer`.
 2. **Chứng chỉ Let's Encrypt & Hook Gia hạn**: Xác minh bản ghi DNS `A` (`hustpower.id.vn`, `www.hustpower.id.vn`) trỏ đúng IPv4 của máy chủ, cấp chứng chỉ qua `certbot certonly` (`--webroot -w /var/www/certbot` hoặc `--standalone`), sao chép bản thực (dereference symlink) `fullchain.pem` (`0644`) và `privkey.pem` (`deploy:deploy` `0640`) vào `/etc/hust-power/certs/`, đồng thời cài đặt `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` rồi `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) chạy tự động qua `certbot.timer`.
 3. **Triển khai Nguyên tử, Rào chắn `origin/main`, Kiểm tra Smoke, Dọn dẹp Image & Rollback Tự động (`scripts/deploy/deploy.sh`)**: Dùng `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` và `cd "${DEPLOY_DIR}"` (an toàn khi truyền qua `ssh ... bash -s`) dưới khóa độc quyền `flock` (`/var/lock/hust-power-deploy.lock`). Kiểm tra trước `.env` và tệp TLS, nạp `main` từ `origin`, **từ chối mọi commit SHA không thuộc lịch sử `origin/main` qua `git merge-base --is-ancestor <sha> origin/main`**, lưu `PREV_SHA`, gắn nhãn `:rollback` theo từng dịch vụ, chạy `./scripts/backup-db.sh` nếu `db` đang hoạt động, chuyển sang `TARGET_SHA`, build và khởi chạy `compose.yaml` + `compose.prod.yaml --wait`, kiểm tra 5 container `healthy` cùng smoke test HTTPS (`301` HTTP->HTTPS, header OWASP, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; hỗ trợ `--simulate-failure`), dọn image dư thừa nhưng giữ nguyên `:rollback` khi XANH, hoặc tự động khôi phục `PREV_SHA` + tag `:rollback` (`up -d --no-build --wait`), kiểm tra lại sức khỏe hệ thống và thoát mã khác `0` khi ĐỎ.
-4. **Chính sách Flyway Forward-Only khi Rollback**: Các migration Flyway (`V1`, `V2`, `V3`, `V5`, `V6`, `V7`, `prod/V8`) tuyệt đối chỉ tiến (forward-only) và không bao giờ hạ cấp ngược. Rollback ứng dụng thông thường giữ nguyên trạng thái CSDL tương thích tiến; chỉ khi một bản phát hành sau tạo thay đổi cấu trúc phá vỡ tương thích ngược, quản trị viên mới khôi phục bản sao lưu trước deploy rồi mới chạy lại mã nguồn cũ:
+4. **Chính sách Flyway Forward-Only khi Rollback**: Các migration Flyway (`V1`..`V19` và `prod/V8`) tuyệt đối chỉ tiến (forward-only) và không bao giờ hạ cấp ngược. Rollback ứng dụng thông thường giữ nguyên trạng thái CSDL tương thích tiến; chỉ khi một bản phát hành sau tạo thay đổi cấu trúc phá vỡ tương thích ngược, quản trị viên mới khôi phục bản sao lưu trước deploy rồi mới chạy lại mã nguồn cũ:
 
    ```bash
    ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes

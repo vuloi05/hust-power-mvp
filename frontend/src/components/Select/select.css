@@ -1,0 +1,175 @@
+.pl-select-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-2);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--pl-control-h);
+  padding: var(--pl-space-1) var(--pl-space-3);
+  border: 1px solid var(--pl-border-control);
+  border-radius: var(--pl-radius-md);
+  background-color: var(--pl-bg-surface);
+  color: var(--pl-text-primary);
+  font-family: var(--pl-font-body);
+  font-size: var(--pl-text-sm);
+  line-height: 1.4;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--pl-duration-hover) var(--pl-ease-standard),
+    background-color var(--pl-duration-hover) var(--pl-ease-standard),
+    box-shadow var(--pl-duration-hover) var(--pl-ease-standard);
+}
+
+.pl-select-trigger--compact {
+  min-height: var(--pl-control-compact-h);
+  padding: var(--pl-space-1) var(--pl-space-2);
+}
+
+.pl-select-trigger:hover:not(:disabled) {
+  border-color: var(--pl-border-strong);
+  background-color: var(--pl-bg-subtle);
+}
+
+.pl-select-trigger.is-open {
+  border-color: var(--pl-brand-primary);
+  box-shadow: var(--pl-shadow-sm);
+}
+
+.pl-select-trigger:focus-visible {
+  outline: 2px solid var(--pl-focus-ring);
+  outline-offset: 2px;
+}
+
+.pl-select-trigger:disabled {
+  opacity: 0.68;
+  cursor: not-allowed;
+  background-color: var(--pl-bg-subtle);
+  color: var(--pl-text-muted);
+}
+
+.pl-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-select-trigger.is-placeholder .pl-select-value {
+  color: var(--pl-text-muted);
+}
+
+.pl-select-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--pl-text-secondary);
+  transition: transform var(--pl-duration-fast) var(--pl-ease-standard);
+}
+
+.pl-select-trigger.is-open .pl-select-chevron {
+  transform: rotate(180deg);
+}
+
+.pl-select-listbox {
+  position: fixed;
+  z-index: 200;
+  margin: 0;
+  padding: var(--pl-menu-pad);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-1);
+  max-width: calc(100vw - 24px);
+  max-height: min(280px, calc(100dvh - 120px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  border: 1px solid var(--pl-menu-border);
+  border-radius: var(--pl-menu-radius);
+  background-color: var(--pl-menu-bg);
+  color: var(--pl-text-primary);
+  box-shadow: var(--pl-menu-shadow);
+  outline: none;
+}
+
+.pl-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-2);
+  min-height: var(--pl-control-compact-h);
+  padding: var(--pl-space-1) var(--pl-space-2);
+  border-radius: var(--pl-menu-item-radius);
+  font-family: var(--pl-font-body);
+  font-size: var(--pl-text-sm);
+  line-height: 1.4;
+  color: var(--pl-text-primary);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--pl-duration-fast) var(--pl-ease-standard),
+    color var(--pl-duration-fast) var(--pl-ease-standard);
+}
+
+.pl-select-option.is-active {
+  background-color: var(--pl-menu-item-hover-bg);
+}
+
+.pl-select-option.is-selected,
+.pl-select-option.is-selected.is-active {
+  background-color: var(--pl-menu-item-active-bg);
+  color: var(--pl-menu-item-active-fg);
+  font-weight: 600;
+}
+
+.pl-select-option:focus-visible {
+  outline: 2px solid var(--pl-focus-ring);
+  outline-offset: -2px;
+}
+
+.pl-select-option.is-disabled {
+  color: var(--pl-text-muted);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pl-select-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-select-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--pl-menu-item-active-fg);
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  .pl-select-trigger,
+  .pl-select-trigger--compact,
+  .pl-select-option {
+    min-height: var(--pl-touch-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-select-trigger,
+  .pl-select-chevron,
+  .pl-select-option {
+    transition-duration: 0ms;
+  }
+
+  .pl-select-trigger.is-open .pl-select-chevron {
+    transition-duration: 0ms;
+  }
+}

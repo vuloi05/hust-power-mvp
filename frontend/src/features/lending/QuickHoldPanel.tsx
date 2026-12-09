@@ -3,13 +3,10 @@ import * as m from 'motion/react-m';
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import type { SuggestedCounter } from '../../api/problemDetail';
 import type { CounterSummary, HoldResponse } from '../../api/types';
-import { Icon, QrMatrixSvg } from '../../components/Icon';
-import {
-  ONE_MINUTE_MS,
-  formatCountdownMmSs,
-  getRemainingMs,
-} from '../../config/clock';
+import { Icon } from '../../components/Icon';
+import { getRemainingMs } from '../../config/clock';
 import { useI18n } from '../../i18n';
+import { ActiveHoldCard } from './ActiveHoldCard';
 
 export interface QuickHoldPanelProps {
   readonly selectedCounter: CounterSummary | null;
@@ -72,12 +69,6 @@ export const QuickHoldPanel = memo(function QuickHoldPanel({
 
   const remainingMs = activeHold ? getRemainingMs(activeHold.expiresAt, tickNowMs) : 0;
   const holdExpired = activeHold !== null && remainingMs <= 0;
-  const isHoldUrgent =
-    activeHold !== null &&
-    activeHold.status === 'HELD' &&
-    remainingMs > 0 &&
-    remainingMs < ONE_MINUTE_MS;
-  const isHoldUrgentOrExpired = isHoldUrgent || holdExpired;
   const activeHoldId = activeHold?.holdId ?? null;
   const activeHoldStatus = activeHold?.status ?? null;
 
@@ -130,72 +121,15 @@ export const QuickHoldPanel = memo(function QuickHoldPanel({
 
       <AnimatePresence mode="wait">
         {activeHold ? (
-          <m.div
+          <ActiveHoldCard
             key={`hold-${activeHold.holdId}`}
-            className={`pl-ws-active-hold-card ${isHoldUrgentOrExpired ? 'is-urgent' : ''}`.trim()}
-            data-hold-urgency={holdExpired ? 'expired' : isHoldUrgent ? 'urgent' : 'normal'}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.2 }}
-          >
-            <div className="pl-ws-hold-header">
-              <strong>{t.lending.holdCardTitle}</strong>
-              <div className="pl-ws-hold-badges">
-                {isHoldUrgentOrExpired && (
-                  <span className="pl-chip pl-chip-down">{t.lending.expiringSoonBadge}</span>
-                )}
-                <span className="pl-chip pl-chip-up pl-tabular">
-                  {activeHold.counterCode}
-                </span>
-              </div>
-            </div>
-
-            <div className="pl-ws-hold-qr-row">
-              <QrMatrixSvg
-                value={activeHold.qrPayload}
-                size={132}
-                label={t.lending.qrAlt(activeHold.pickupCode)}
-              />
-              <div className="pl-ws-hold-meta">
-                <span className="pl-ws-label">{t.lending.pickupCodeLabel}</span>
-                <strong className="pl-ws-pickup-code pl-tabular">
-                  {activeHold.pickupCode}
-                </strong>
-                <span
-                  className={`pl-chip pl-tabular ${
-                    isHoldUrgentOrExpired ? 'pl-chip-down' : 'pl-chip-loading'
-                  }`}
-                >
-                  {t.lending.holdCountdownLabel(formatCountdownMmSs(remainingMs))}
-                </span>
-                {activeHold.needExtensionCord && (
-                  <span className="pl-chip">
-                    <Icon name="pl-extension-cord" size={16} />
-                    <span>{t.lending.extensionCordIncluded}</span>
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <p className="pl-note pl-ws-compact-note">{t.lending.qrCaption}</p>
-
-            {holdExpired && (
-              <p className="pl-alert-body" role="status">
-                {t.lending.holdExpiredNotice}
-              </p>
-            )}
-
-            <button
-              type="button"
-              className="pl-btn pl-ws-full-btn"
-              onClick={() => void onCancelHold(activeHold.holdId)}
-              disabled={isCancelling || rateLimited}
-            >
-              <Icon name="pl-close" size={16} />
-              <span>{t.lending.cancelHoldButton}</span>
-            </button>
-          </m.div>
+            variant="embedded"
+            activeHold={activeHold}
+            tickNowMs={tickNowMs}
+            onCancelHold={onCancelHold}
+            isCancelling={isCancelling}
+            rateLimitRemainingSeconds={rateLimitRemainingSeconds}
+          />
         ) : (
           <m.div
             key="hold-form"

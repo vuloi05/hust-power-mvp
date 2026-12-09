@@ -15,7 +15,7 @@ public final class SecurityHeaders {
     public static final String HEADER_CSP = "Content-Security-Policy";
     public static final String VALUE_CSP =
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            + "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; "
+            + "font-src 'self'; img-src 'self' data: blob: https://res.cloudinary.com; connect-src 'self'; "
             + "worker-src 'self'; base-uri 'self'; form-action 'self'; "
             + "frame-ancestors 'none'; object-src 'none'";
 

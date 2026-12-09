@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../../api';
 import type {
@@ -8,7 +8,9 @@ import type {
   AdminUserView,
   CounterSummary,
 } from '../../api/types';
-import { I18nProvider, en, ja, vi as viDict, type LanguageCode } from '../../i18n';
+import { I18nProvider, vi as viDict, type LanguageCode } from '../../i18n';
+import { en } from '../../i18n/en';
+import { ja } from '../../i18n/ja';
 import { RouterProvider } from '../../router';
 import {
   AdminBuildingsPage,
@@ -16,6 +18,17 @@ import {
   AdminReportsPage,
   AdminUsersPage,
 } from './index';
+
+function chooseSelectOption(triggerLabel: string | RegExp, optionName: string | RegExp): void {
+  const trigger = screen.getByRole('combobox', { name: triggerLabel });
+  fireEvent.click(trigger);
+  const listbox = document.body.querySelector('[role="listbox"]');
+  if (!listbox) {
+    throw new Error(`Select listbox did not open for trigger ${String(triggerLabel)}`);
+  }
+  const option = within(listbox as HTMLElement).getByRole('option', { name: optionName });
+  fireEvent.click(option);
+}
 
 afterEach(() => {
   cleanup();
@@ -243,8 +256,8 @@ describe('Admin Console Pages', () => {
       target: { value: 'StaffPass123' },
     });
     fireEvent.change(screen.getByLabelText('Display Name'), { target: { value: 'Staff TC' } });
-    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'STAFF' } });
-    fireEvent.change(screen.getByLabelText('Assigned Counter'), { target: { value: '1' } });
+    chooseSelectOption('Role', 'Counter Staff');
+    chooseSelectOption('Assigned Counter', /D9-T1/);
     fireEvent.click(screen.getByRole('button', { name: 'Create User' }));
 
     expect(await screen.findByText('Created user account staff_tc.')).toBeTruthy();
@@ -319,9 +332,7 @@ describe('Admin Console Pages', () => {
 
     expect(await screen.findByText(/Loose socket pin/)).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('Desk Status Action'), {
-      target: { value: 'SET_MAINTENANCE' },
-    });
+    chooseSelectOption('Desk Status Action', 'Set Maintenance');
     fireEvent.change(screen.getByLabelText('Resolution note (optional)'), {
       target: { value: 'Replaced socket cover' },
     });
@@ -1230,5 +1241,38 @@ describe('Admin Console Pages', () => {
     expect(await screen.findByText('Nguyen Minh Anh')).toBeTruthy();
     expect(screen.getByText('有効')).toBeTruthy();
     expect(screen.queryByText('リアルタイム稼働')).toBeNull();
+  });
+
+  it('U4: Escape inside AdminUsersPage modal closes open Role <Select> without closing the modal', async () => {
+    const client = createApiClient({
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ users: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <AdminUsersPage apiClient={client} counters={SAMPLE_COUNTERS} />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'New User' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    const roleSelect = screen.getByRole('combobox', { name: 'Role' });
+    fireEvent.click(roleSelect);
+    expect(document.body.querySelector('[data-pl-select-open="true"]')).not.toBeNull();
+
+    // First Escape closes only the open Role <Select> listbox; Create Account modal remains open
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.body.querySelector('[data-pl-select-open="true"]')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByLabelText('Username')).toBeTruthy();
+
+    // Second Escape closes the AdminUsersPage modal cleanly
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

@@ -29,7 +29,13 @@ public record PowerlinkRateLimitProperties(
         long passwordResetRefillSeconds,
         long staffLookupCapacity,
         long staffLookupRefillTokens,
-        long staffLookupRefillSeconds
+        long staffLookupRefillSeconds,
+        long changePasswordCapacity,
+        long changePasswordRefillTokens,
+        long changePasswordRefillSeconds,
+        long emailVerificationCapacity,
+        long emailVerificationRefillTokens,
+        long emailVerificationRefillSeconds
 ) {
 
     private static final long DEFAULT_STAFF_LOOKUP_CAPACITY = 20L;
@@ -171,6 +177,133 @@ public record PowerlinkRateLimitProperties(
                 passwordResetRefillSeconds,
                 0L,
                 0L,
+                0L,
+                0L,
+                0L,
+                0L
+        );
+    }
+
+    public PowerlinkRateLimitProperties(
+            boolean enabled,
+            long authCapacity,
+            long authRefillTokens,
+            long authRefillSeconds,
+            long writeCapacity,
+            long writeRefillTokens,
+            long writeRefillSeconds,
+            long readCapacity,
+            long readRefillTokens,
+            long readRefillSeconds,
+            long ipWriteCapacity,
+            long ipWriteRefillTokens,
+            long ipWriteRefillSeconds,
+            long staffWriteCapacity,
+            long staffWriteRefillTokens,
+            long staffWriteRefillSeconds,
+            long staffLoginCapacity,
+            long staffLoginRefillTokens,
+            long staffLoginRefillSeconds,
+            long passwordResetCapacity,
+            long passwordResetRefillTokens,
+            long passwordResetRefillSeconds,
+            long staffLookupCapacity,
+            long staffLookupRefillTokens,
+            long staffLookupRefillSeconds
+    ) {
+        this(
+                enabled,
+                authCapacity,
+                authRefillTokens,
+                authRefillSeconds,
+                writeCapacity,
+                writeRefillTokens,
+                writeRefillSeconds,
+                readCapacity,
+                readRefillTokens,
+                readRefillSeconds,
+                ipWriteCapacity,
+                ipWriteRefillTokens,
+                ipWriteRefillSeconds,
+                staffWriteCapacity,
+                staffWriteRefillTokens,
+                staffWriteRefillSeconds,
+                staffLoginCapacity,
+                staffLoginRefillTokens,
+                staffLoginRefillSeconds,
+                passwordResetCapacity,
+                passwordResetRefillTokens,
+                passwordResetRefillSeconds,
+                staffLookupCapacity,
+                staffLookupRefillTokens,
+                staffLookupRefillSeconds,
+                0L,
+                0L,
+                0L
+        );
+    }
+
+    public PowerlinkRateLimitProperties(
+            boolean enabled,
+            long authCapacity,
+            long authRefillTokens,
+            long authRefillSeconds,
+            long writeCapacity,
+            long writeRefillTokens,
+            long writeRefillSeconds,
+            long readCapacity,
+            long readRefillTokens,
+            long readRefillSeconds,
+            long ipWriteCapacity,
+            long ipWriteRefillTokens,
+            long ipWriteRefillSeconds,
+            long staffWriteCapacity,
+            long staffWriteRefillTokens,
+            long staffWriteRefillSeconds,
+            long staffLoginCapacity,
+            long staffLoginRefillTokens,
+            long staffLoginRefillSeconds,
+            long passwordResetCapacity,
+            long passwordResetRefillTokens,
+            long passwordResetRefillSeconds,
+            long staffLookupCapacity,
+            long staffLookupRefillTokens,
+            long staffLookupRefillSeconds,
+            long changePasswordCapacity,
+            long changePasswordRefillTokens,
+            long changePasswordRefillSeconds
+    ) {
+        this(
+                enabled,
+                authCapacity,
+                authRefillTokens,
+                authRefillSeconds,
+                writeCapacity,
+                writeRefillTokens,
+                writeRefillSeconds,
+                readCapacity,
+                readRefillTokens,
+                readRefillSeconds,
+                ipWriteCapacity,
+                ipWriteRefillTokens,
+                ipWriteRefillSeconds,
+                staffWriteCapacity,
+                staffWriteRefillTokens,
+                staffWriteRefillSeconds,
+                staffLoginCapacity,
+                staffLoginRefillTokens,
+                staffLoginRefillSeconds,
+                passwordResetCapacity,
+                passwordResetRefillTokens,
+                passwordResetRefillSeconds,
+                staffLookupCapacity,
+                staffLookupRefillTokens,
+                staffLookupRefillSeconds,
+                changePasswordCapacity,
+                changePasswordRefillTokens,
+                changePasswordRefillSeconds,
+                0L,
+                0L,
                 0L
         );
     }
@@ -233,5 +366,33 @@ public record PowerlinkRateLimitProperties(
 
     public long effectiveStaffLookupRefillSeconds() {
         return staffLookupRefillSeconds > 0L ? staffLookupRefillSeconds : DEFAULT_STAFF_LOOKUP_REFILL_SECONDS;
+    }
+
+    public long effectiveChangePasswordCapacity() {
+        return changePasswordCapacity > 0L ? changePasswordCapacity : effectivePasswordResetCapacity();
+    }
+
+    public long effectiveChangePasswordRefillTokens() {
+        return changePasswordRefillTokens > 0L ? changePasswordRefillTokens : effectivePasswordResetRefillTokens();
+    }
+
+    public long effectiveChangePasswordRefillSeconds() {
+        return changePasswordRefillSeconds > 0L ? changePasswordRefillSeconds : effectivePasswordResetRefillSeconds();
+    }
+
+    public long effectiveEmailVerificationCapacity() {
+        return emailVerificationCapacity > 0L ? emailVerificationCapacity : effectivePasswordResetCapacity();
+    }
+
+    public long effectiveEmailVerificationRefillTokens() {
+        return emailVerificationRefillTokens > 0L
+                ? emailVerificationRefillTokens
+                : effectivePasswordResetRefillTokens();
+    }
+
+    public long effectiveEmailVerificationRefillSeconds() {
+        return emailVerificationRefillSeconds > 0L
+                ? emailVerificationRefillSeconds
+                : effectivePasswordResetRefillSeconds();
     }
 }

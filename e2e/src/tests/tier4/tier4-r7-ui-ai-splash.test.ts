@@ -119,14 +119,7 @@ await describe("Tier 4 Round 7 — Brand Intro Splash, 3D Robot AI Popup & Respo
           `BrandIntroSplash auto-dismiss on ${vp} took ${elapsed}ms (expected [2200, 3800]ms)`,
         );
       }
-      assert.ok(
-        report.splashDismissedBySkipMs >= 0 && report.splashDismissedBySkipMs < 1500,
-        `Skip dismissal took ${report.splashDismissedBySkipMs}ms`,
-      );
-      assert.ok(
-        report.splashDismissedByEscapeMs >= 0 && report.splashDismissedByEscapeMs < 1500,
-        `Escape dismissal took ${report.splashDismissedByEscapeMs}ms`,
-      );
+      assert.equal(report.splashNonBlockingVerified, true, "Expected BrandIntroSplash U8 non-blocking (pointer-events: none, no skip button) verification");
       assert.equal(report.splashAntiCaroVerified, true, "Expected BrandIntroSplash anti-caro and no-progress-bar verification");
       assert.ok(
         report.authRoutesAiHiddenChecked >= 4,

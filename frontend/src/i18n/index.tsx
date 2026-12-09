@@ -8,8 +8,8 @@ import {
   type ReactNode,
 } from 'react';
 import { ApiError } from '../api/problemDetail';
-import { en } from './en';
-import { ja } from './ja';
+import { en as _testEn } from './en';
+import { ja as _testJa } from './ja';
 import {
   SUPPORTED_LANGUAGES,
   type LanguageCode,
@@ -19,16 +19,49 @@ import { vi } from './vi';
 
 export * from './types';
 export { vi } from './vi';
-export { en } from './en';
-export { ja } from './ja';
 
 const STORAGE_KEY = 'powerlink.language';
 
-const DICTIONARIES: Record<LanguageCode, TranslationDictionary> = {
-  vi,
-  en,
-  ja,
-};
+const DICTIONARY_CACHE: Partial<Record<LanguageCode, TranslationDictionary>> = import.meta.env
+  .VITEST
+  ? {
+      vi,
+      en: _testEn,
+      ja: _testJa,
+    }
+  : {
+      vi,
+    };
+
+let jaFontLoaded = false;
+
+async function ensureJapaneseFont(): Promise<void> {
+  if (jaFontLoaded || typeof document === 'undefined') {
+    return;
+  }
+  jaFontLoaded = true;
+  await import('@fontsource-variable/noto-sans-jp/wght.css');
+}
+
+export async function loadLanguageDictionary(
+  language: LanguageCode,
+): Promise<TranslationDictionary> {
+  const cached = DICTIONARY_CACHE[language];
+  if (cached) {
+    return cached;
+  }
+  if (language === 'en') {
+    const mod = await import('./en');
+    DICTIONARY_CACHE.en = mod.en;
+    return mod.en;
+  }
+  if (language === 'ja') {
+    const mod = await import('./ja');
+    DICTIONARY_CACHE.ja = mod.ja;
+    return mod.ja;
+  }
+  return vi;
+}
 
 function isSupportedLanguage(value: string | null): value is LanguageCode {
   return value === 'vi' || value === 'en' || value === 'ja';
@@ -71,15 +104,39 @@ export function I18nProvider({ initialLanguage, children }: I18nProviderProps) {
   const [language, setLanguageState] = useState<LanguageCode>(
     () => initialLanguage ?? readStoredLanguage(),
   );
+  const [loadedMap, setLoadedMap] = useState<Partial<Record<LanguageCode, TranslationDictionary>>>(
+    () => ({ ...DICTIONARY_CACHE }),
+  );
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = language;
     }
+    let cancelled = false;
+
+    if (language === 'ja') {
+      void ensureJapaneseFont();
+    }
+
+    if (!DICTIONARY_CACHE[language]) {
+      void loadLanguageDictionary(language).then((loaded) => {
+        if (!cancelled) {
+          setLoadedMap((prev) => ({ ...prev, [language]: loaded }));
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [language]);
 
   const setLanguage = useCallback((next: LanguageCode) => {
     setLanguageState(next);
+    const cached = DICTIONARY_CACHE[next];
+    if (cached) {
+      setLoadedMap((prev) => (prev[next] === cached ? prev : { ...prev, [next]: cached }));
+    }
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(STORAGE_KEY, next);
@@ -89,14 +146,16 @@ export function I18nProvider({ initialLanguage, children }: I18nProviderProps) {
     }
   }, []);
 
+  const dictionary = DICTIONARY_CACHE[language] ?? loadedMap[language] ?? vi;
+
   const value = useMemo<I18nContextValue>(
     () => ({
       language,
       setLanguage,
-      t: DICTIONARIES[language],
+      t: dictionary,
       languages: SUPPORTED_LANGUAGES,
     }),
-    [language, setLanguage],
+    [language, setLanguage, dictionary],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

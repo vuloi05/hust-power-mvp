@@ -11,6 +11,8 @@ import org.springframework.data.repository.query.Param;
 
 public interface UserRefreshTokenRepository extends JpaRepository<UserRefreshTokenEntity, Long> {
 
+    Optional<UserRefreshTokenEntity> findByTokenHash(String tokenHash);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT t FROM UserRefreshTokenEntity t WHERE t.tokenHash = :tokenHash")
     Optional<UserRefreshTokenEntity> findByTokenHashForUpdate(@Param("tokenHash") String tokenHash);

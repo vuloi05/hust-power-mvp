@@ -212,32 +212,44 @@ class PasswordResetServiceTest {
     }
 
     @Test
-    void resetPasswordUpgradesGoogleUserRevokesSessionsAndRejectsNullBytes() {
+    void resetPasswordForBootstrapPendingLocalUserClearsMustSetPasswordAndRevokesSessions() {
         PasswordResetService service = buildService("sandbox", "", false);
-        AppUserEntity googleUser = spyWithId(new AppUserEntity(
-                "g_user01", null, TokenService.ROLE_STUDENT, "Google Student", "g_user01", null, true, T0, T0
+        AppUserEntity pendingUser = spyWithId(new AppUserEntity(
+                "20249599",
+                StaffBootstrapInitializer.BOOTSTRAP_PENDING_HASH,
+                TokenService.ROLE_STUDENT,
+                "Pending Local Student",
+                "20249599",
+                null,
+                true,
+                T0,
+                T0
         ), 42L);
-        googleUser.setAuthProvider(AppUserEntity.PROVIDER_GOOGLE);
-        googleUser.setMustSetPassword(true);
-        googleUser.setTokenVersion(3L);
+        pendingUser.setAuthProvider(AppUserEntity.PROVIDER_LOCAL);
+        pendingUser.setEmailVerified(true);
+        pendingUser.setEmailVerifiedAt(T0);
+        pendingUser.setMustSetPassword(true);
+        pendingUser.setTokenVersion(3L);
 
-        when(appUserRepository.findAccountByUsername("g_user01")).thenReturn(Optional.of(accountView(42L, "g_user01")));
-        when(appUserRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(googleUser));
+        when(appUserRepository.findAccountByUsername("20249599"))
+                .thenReturn(Optional.of(accountView(42L, "20249599")));
+        when(appUserRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(pendingUser));
         PasswordResetTokenEntity token = new PasswordResetTokenEntity(
                 42L, TokenService.sha256Hex("CODE1234"), T0, T0.plusSeconds(900L), 5
         );
         when(tokenRepository.findActiveByUserIdForUpdate(42L)).thenReturn(List.of(token));
 
         TokenService.IssuedToken oldToken = tokenService.issueAccessToken(
-                new TestAccountView(42L, "g_user01", TokenService.ROLE_STUDENT, null, 3L)
+                new TestAccountView(42L, "20249599", TokenService.ROLE_STUDENT, null, 3L)
         );
         assertThat(tokenService.verify(oldToken.token())).isPresent();
 
-        service.resetPassword("g_user01", "CODE1234", "StrongPass@2026", "en");
+        service.resetPassword("20249599", "CODE1234", "StrongPass@2026", "en");
 
-        assertThat(googleUser.isMustSetPassword()).isFalse();
-        assertThat(googleUser.getAuthProvider()).isEqualTo(AppUserEntity.PROVIDER_LOCAL_AND_GOOGLE);
-        assertThat(googleUser.getTokenVersion()).isEqualTo(4L);
+        assertThat(pendingUser.isMustSetPassword()).isFalse();
+        assertThat(pendingUser.getAuthProvider()).isEqualTo(AppUserEntity.PROVIDER_LOCAL);
+        assertThat(pendingUser.getTokenVersion()).isEqualTo(4L);
+        assertThat(passwordEncoder.matches("StrongPass@2026", pendingUser.getPasswordHash())).isTrue();
         verify(refreshTokenRepository).revokeAllActiveByUserId(eq(42L), any(Instant.class));
         assertThat(tokenService.verify(oldToken.token())).isEmpty();
 
@@ -330,6 +342,8 @@ class PasswordResetServiceTest {
                 username, "$2a$10$hash", TokenService.ROLE_STUDENT, "Student", username, null, enabled, T0, T0
         ), id);
         entity.setEmail(email);
+        entity.setEmailVerified(true);
+        entity.setEmailVerifiedAt(T0);
         return entity;
     }
 
@@ -408,6 +422,11 @@ class PasswordResetServiceTest {
         }
 
         @Override
+        public boolean isEmailVerified() {
+            return true;
+        }
+
+        @Override
         public String getAuthProvider() {
             return AppUserEntity.PROVIDER_LOCAL;
         }
@@ -430,6 +449,11 @@ class PasswordResetServiceTest {
         @Override
         public String getCounterCode() {
             return counterId == null ? null : "D9-T1";
+        }
+
+        @Override
+        public String getAvatarUrl() {
+            return null;
         }
 
         @Override

@@ -10,11 +10,8 @@ services:
       SPRING_PROFILES_ACTIVE: prod
       HUST_POWER_PUBLIC_URL: ${HUST_POWER_PROD_PUBLIC_URL:-https://hustpower.id.vn}
       HUST_POWER_CORS_ALLOWED_ORIGINS: ${HUST_POWER_PROD_CORS_ALLOWED_ORIGINS:-https://hustpower.id.vn,https://www.hustpower.id.vn}
-      HUST_POWER_GOOGLE_REDIRECT_URI: ${HUST_POWER_PROD_GOOGLE_REDIRECT_URI:-https://hustpower.id.vn/api/v1/auth/google/callback}
       HUST_POWER_FORWARDED_STRATEGY: ${HUST_POWER_FORWARDED_STRATEGY:-web-server}
       HUST_POWER_COOKIE_SECURE: "true"
-      # Explicitly require HUST_POWER_PROD_GOOGLE_MODE (default oauth2; set to disabled if OAuth2 is unconfigured) so local sandbox never leaks into prod.
-      HUST_POWER_GOOGLE_MODE: ${HUST_POWER_PROD_GOOGLE_MODE:-oauth2}
       # Explicitly require HUST_POWER_PROD_MAIL_MODE (default smtp; set to disabled if SMTP is unconfigured) so local sandbox never leaks into prod.
       HUST_POWER_MAIL_MODE: ${HUST_POWER_PROD_MAIL_MODE:-smtp}
       HUST_POWER_DEMO_SEED_AUTH_ENABLED: "false"

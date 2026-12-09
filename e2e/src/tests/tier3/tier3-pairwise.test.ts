@@ -19,6 +19,7 @@ import {
   assertProblemDetailSchema,
   assertSseStreamSequence,
   assertValidJwt,
+  registerAndVerifyStudent,
   resolveEnvExamplePath,
 } from "../tier1/_helpers.js";
 import type {
@@ -137,15 +138,28 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       tracker.trackLoan({ loanId: loan.loanId, counterId: beforeCounter.id });
       assert.ok(Math.abs(Date.parse(loan.dueAt) - Date.parse(loan.checkedOutAt) - 7_200_000) <= 2000);
 
-      const extendRes = await client.extendLoan(
+      const earlyExtendRes = await client.extendLoan(
         loan.loanId,
         { studentCode, extendMinutes: 30 },
         { bearerToken: token },
       );
-      assert.equal(extendRes.status, 200);
-      const extended = assertPresent(extendRes.json, "Extended LoanResponse missing");
-      assert.equal(extended.extensionCount, 1);
-      assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 1_800_000) <= 2000);
+      assert.equal(earlyExtendRes.status, 409);
+      assert.equal(earlyExtendRes.problem?.code, "EXTENSION_WINDOW_NOT_OPEN");
+
+      if (config.mockMode) {
+        const extendRes = await client.extendLoan(
+          loan.loanId,
+          { studentCode, extendMinutes: 30 },
+          {
+            bearerToken: token,
+            headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+          },
+        );
+        assert.equal(extendRes.status, 200);
+        const extended = assertPresent(extendRes.json, "Extended LoanResponse missing");
+        assert.equal(extended.extensionCount, 1);
+        assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 1_800_000) <= 2000);
+      }
 
       const leaveRes = await client.leaveDesk(
         targetDesk.id,
@@ -974,10 +988,16 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       const blockedExtend = await client.extendLoan(
         loan.loanId,
         { studentCode, extendMinutes: 60 },
-        { bearerToken: token },
+        {
+          bearerToken: token,
+          ...(config.mockMode ? { headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) } } : {}),
+        },
       );
       assert.equal(blockedExtend.status, 409);
-      assert.equal(blockedExtend.problem?.code, "OUT_OF_STOCK");
+      assert.equal(
+        blockedExtend.problem?.code,
+        config.mockMode ? "OUT_OF_STOCK" : "EXTENSION_WINDOW_NOT_OPEN",
+      );
 
       const restockRes = await client.staffRestock(d4StaffToken, beforeCounter.id, {
         addedBatteries: 1,
@@ -988,15 +1008,20 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       assert.equal(restockRes.json?.availableBatteries, 1);
       assert.equal(restockRes.json?.totalBatteries, beforeTotal + 1);
 
-      const allowedExtend = await client.extendLoan(
-        loan.loanId,
-        { studentCode, extendMinutes: 60 },
-        { bearerToken: token },
-      );
-      assert.equal(allowedExtend.status, 200);
-      const extended = assertPresent(allowedExtend.json, "Extended loan missing");
-      assert.equal(extended.extensionCount, 1);
-      assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 3_600_000) <= 2000);
+      if (config.mockMode) {
+        const allowedExtend = await client.extendLoan(
+          loan.loanId,
+          { studentCode, extendMinutes: 60 },
+          {
+            bearerToken: token,
+            headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+          },
+        );
+        assert.equal(allowedExtend.status, 200);
+        const extended = assertPresent(allowedExtend.json, "Extended loan missing");
+        assert.equal(extended.extensionCount, 1);
+        assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 3_600_000) <= 2000);
+      }
     } finally {
       await assertCleanTrackerCleanup(tracker, client, d4StaffToken);
     }
@@ -1288,17 +1313,15 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     assert.equal(reTriage.problem?.code, "INVALID_STATE_TRANSITION");
   });
 
-  await it("T3-15: Quick Register (201) -> immediate JWT -> 17 seeded rooms -> desk check-in x Quick Hold -> leave/cancel", async () => {
+  await it("T3-15: Student Register + Email Verify (201/200) -> JWT -> 17 seeded rooms -> desk check-in x Quick Hold -> leave/cancel", async () => {
     const tracker = new TestTracker();
     const studentCode = generateSyntheticStudentCode("T315R");
-    const reg = await client.register({
+    const { token } = await registerAndVerifyStudent(client, {
       studentCode,
       displayName: "Pairwise Registered Student",
       email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
       password: "PairwisePass!2026",
     });
-    assert.equal(reg.status, 201);
-    const token = assertPresent(reg.json?.token, "Register JWT missing");
     assertValidJwt(token, "access", "ROLE_STUDENT");
 
     const roomsRes = await client.getRooms();
@@ -1345,50 +1368,46 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
     }
   });
 
-  await it("T3-16: Google Sandbox first login (mustSetPassword: true) -> setup-password -> old token 401 -> local login -> 2nd Google login", async (t) => {
-    const providers = await client.getAuthProviders();
-    assert.equal(providers.status, 200);
-    if (!providers.json?.googleEnabled || providers.json.googleMode !== "sandbox") {
-      t.skip(`Google provider is in ${providers.json?.googleMode ?? "unknown"} mode; T3-16 skipped`);
-      return;
+  await it("T3-16: Verified LOCAL student -> forgot/reset password -> old token 401 -> re-login by studentCode & email", async () => {
+    const stuCode = generateSyntheticStudentCode("T316");
+    const email = `t316.${stuCode.slice(2)}@sis.hust.edu.vn`;
+    const initialPassword = "T316InitialPass!2026";
+
+    const verified = await registerAndVerifyStudent(client, {
+      studentCode: stuCode,
+      displayName: "T316 Local User",
+      email,
+      password: initialPassword,
+    });
+    assert.equal(verified.user.mustSetPassword, false);
+    assert.equal(verified.user.authProvider, "LOCAL");
+    const oldToken = verified.token;
+
+    const forgotRes = await client.forgotPassword({ identifier: email });
+    assert.equal(forgotRes.status, 200);
+    if (forgotRes.json?.deliveryMode === "sandbox" && forgotRes.json.sandboxPreviewCode) {
+      const newPassword = "T316SetupPass!2026";
+      const resetRes = await client.resetPassword({
+        identifier: stuCode,
+        code: forgotRes.json.sandboxPreviewCode,
+        newPassword,
+      });
+      assert.equal(resetRes.status, 200);
+
+      const oldCheck = await client.getMe({ bearerToken: oldToken });
+      assert.equal(oldCheck.status, 401);
+
+      const [codeLogin, emailLogin] = await Promise.all([
+        client.login({ username: stuCode, password: newPassword }),
+        client.login({ username: email.toUpperCase(), password: newPassword }),
+      ]);
+      assert.equal(codeLogin.status, 200);
+      assert.equal(codeLogin.json?.user.mustSetPassword, false);
+      assert.equal(codeLogin.json?.user.authProvider, "LOCAL");
+      assert.equal(emailLogin.status, 200);
+      assert.equal(emailLogin.json?.user.studentCode, stuCode);
+      assert.equal(emailLogin.json?.user.authProvider, "LOCAL");
     }
-
-    const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const sandboxEmail = `t316.${suffix}@sis.hust.edu.vn`;
-    const sandboxSub = `t316-sub-${suffix}`;
-
-    const google1 = await client.googleAuth({
-      sandboxEmail,
-      sandboxName: "T316 Google User",
-      sandboxSub,
-    });
-    assert.equal(google1.status, 200);
-    assert.equal(google1.json?.user.mustSetPassword, true);
-    const oldToken = google1.json?.token ?? "";
-
-    const newPassword = "T316SetupPass!2026";
-    const setupRes = await client.setupPassword({ newPassword }, { bearerToken: oldToken });
-    assert.equal(setupRes.status, 200);
-    assert.equal(setupRes.json?.user.mustSetPassword, false);
-    assert.equal(setupRes.json?.user.authProvider, "LOCAL_AND_GOOGLE");
-
-    const oldCheck = await client.getMe({ bearerToken: oldToken });
-    assert.equal(oldCheck.status, 401);
-
-    const localLogin = await client.login({
-      username: setupRes.json?.user.username ?? "",
-      password: newPassword,
-    });
-    assert.equal(localLogin.status, 200);
-    assert.equal(localLogin.json?.user.mustSetPassword, false);
-
-    const google2 = await client.googleAuth({
-      sandboxEmail,
-      sandboxName: "T316 Google User",
-      sandboxSub,
-    });
-    assert.equal(google2.status, 200);
-    assert.equal(google2.json?.user.mustSetPassword, false);
   });
 
   await it("T3-17: Multi-counter Staff RBAC across all 5 counters (D9-T1, TC-T1, D4-T1, TQB-T3, TQB-T4) x /staff/loans & checkout/return", async () => {
@@ -1502,6 +1521,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
 
       const confirmExtend = await client.aiConfirmAction(extendAction.actionId, {
         bearerToken: token,
+        headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
       });
       assert.equal(confirmExtend.status, 200);
       assert.ok(confirmExtend.json?.stateChanged.includes("lending"));
@@ -1652,15 +1672,15 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
   await it("T3-22: Logout / tokenVersion revocation x ai-service JWT rejection (401) x Refresh rotation -> AI Chat 200", async () => {
     const code = generateSyntheticStudentCode("T322RV");
     const password = "PairwisePass!2026";
-    const reg = await client.register({
+    const {
+      token: tok1,
+      refreshCookie: refresh1,
+    } = await registerAndVerifyStudent(client, {
       studentCode: code,
       displayName: "T322 Student",
       email: `${code.toLowerCase()}@sis.hust.edu.vn`,
       password,
     });
-    assert.equal(reg.status, 201);
-    const tok1 = assertPresent(reg.json?.token, "T3-22 initial token");
-    const refresh1 = assertPresent(extractRefreshCookie(reg.headers), "T3-22 initial refresh");
 
     const refreshed = await client.refreshSession(undefined, { cookie: refresh1 });
     assert.equal(refreshed.status, 200);
@@ -1696,7 +1716,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       t.skip("Skipped in live mode per AI free-tier anti-spam policy");
       return;
     }
-    const { token } = await createAuthenticatedStudent(client, "T323SS");
+    const { token } = await obtainSharedStudent(client, "RO");
     for (const [lang, msg] of [
       ["vi", "Phong D9 nao con o cam?"],
       ["en", "Which room in D9 has free power outlets?"],
@@ -1717,7 +1737,7 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
 
   await it("T3-24: AI Chat traffic generation x Admin /usage?range=24h increment x /router-status telemetry", async () => {
     const adminToken = await requireAdminToken(client, config);
-    const { token } = await createAuthenticatedStudent(client, "T324US");
+    const { token } = await obtainSharedStudent(client, "RO");
     const beforeUsage = await client.adminGetAiUsage(adminToken, "24h");
     assert.equal(beforeUsage.status, 200);
     const beforeReqs = beforeUsage.json?.summary.totalRequests ?? 0;

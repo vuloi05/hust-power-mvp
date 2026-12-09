@@ -1,7 +1,13 @@
-import { memo, useId, useState, type FormEvent } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { OutletType } from '../../api/types';
 import { Icon } from '../../components/Icon';
+import { Select, type SelectOption } from '../../components/Select';
 import { useI18n } from '../../i18n';
+
+export interface CodeAutocompleteItem {
+  readonly code: string;
+  readonly label: string;
+}
 
 export interface OutletFilterState {
   readonly buildingCode: string;
@@ -13,7 +19,9 @@ export interface OutletFilterState {
 
 export interface OutletFilterBarProps {
   readonly filters: OutletFilterState;
+  readonly scopedBuildingCode?: string | null;
   readonly activeBuildings?: readonly string[];
+  readonly codeSuggestions?: readonly CodeAutocompleteItem[];
   readonly searchInput: string;
   readonly onSearchInputChange: (value: string) => void;
   readonly onFiltersChange: (next: OutletFilterState) => void;
@@ -26,7 +34,9 @@ const OUTLET_TYPES: readonly OutletType[] = ['TWO_PIN', 'THREE_PIN', 'USB_C'];
 
 export const OutletFilterBar = memo(function OutletFilterBar({
   filters,
+  scopedBuildingCode = null,
   activeBuildings,
+  codeSuggestions = [],
   searchInput,
   onSearchInputChange,
   onFiltersChange,
@@ -38,16 +48,74 @@ export const OutletFilterBar = memo(function OutletFilterBar({
   const minPortsId = useId();
   const outletTypeId = useId();
   const searchId = useId();
+  const suggestionsId = useId();
   const onlyAvailId = useId();
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState<boolean>(false);
+  const [isSuggestionsOpen, setIsSuggestionsOpen] = useState<boolean>(false);
+  const blurTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(blurTimerRef.current);
+      }
+    };
+  }, []);
+
+  const matchedSuggestions = useMemo(() => {
+    const query = searchInput.trim().toUpperCase();
+    if (query.length === 0) {
+      return codeSuggestions.slice(0, 6);
+    }
+    return codeSuggestions
+      .filter(
+        (item) =>
+          item.code.toUpperCase().includes(query) ||
+          item.label.toUpperCase().includes(query),
+      )
+      .slice(0, 8);
+  }, [codeSuggestions, searchInput]);
 
   const buildingOptions =
     activeBuildings && activeBuildings.length > 0
       ? activeBuildings
       : DEFAULT_ACTIVE_BUILDINGS;
 
+  const buildingSelectOptions = useMemo<readonly SelectOption<string>[]>(
+    () => [
+      { value: '', label: t.outletMap.allBuildingsOption },
+      ...buildingOptions.map((code) => ({ value: code, label: code })),
+    ],
+    [buildingOptions, t.outletMap.allBuildingsOption],
+  );
+
+  const minPortsSelectOptions = useMemo<readonly SelectOption<string>[]>(
+    () => [
+      { value: '', label: t.outletMap.minFreePortsAny },
+      { value: '1', label: t.outletMap.minFreePortsAtLeast(1) },
+      { value: '2', label: t.outletMap.minFreePortsAtLeast(2) },
+      { value: '3', label: t.outletMap.minFreePortsAtLeast(3) },
+    ],
+    [t.outletMap],
+  );
+
+  const outletTypeSelectOptions = useMemo<readonly SelectOption<string>[]>(
+    () => [
+      { value: '', label: t.outletMap.allOutletTypesOption },
+      ...OUTLET_TYPES.map((type) => ({
+        value: type,
+        label: t.outletMap.outletTypes[type],
+      })),
+    ],
+    [t.outletMap.allOutletTypesOption, t.outletMap.outletTypes],
+  );
+
+  const hasExplicitBuildingFilter =
+    filters.buildingCode !== '' &&
+    filters.buildingCode !== (scopedBuildingCode ?? '');
+
   const activeFilterCount =
-    (filters.buildingCode !== '' ? 1 : 0) +
+    (hasExplicitBuildingFilter ? 1 : 0) +
     (filters.onlyAvailable ? 1 : 0) +
     (filters.minFreePorts !== undefined ? 1 : 0) +
     (filters.outletType !== '' ? 1 : 0);
@@ -59,6 +127,7 @@ export const OutletFilterBar = memo(function OutletFilterBar({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setIsSuggestionsOpen(false);
     onSearchSubmit(searchInput);
   };
 
@@ -73,72 +142,55 @@ export const OutletFilterBar = memo(function OutletFilterBar({
           <label htmlFor={buildingId} className="pl-sr-only">
             {t.outletMap.buildingFilterLabel}
           </label>
-          <select
+          <Select
             id={buildingId}
             className="pl-ws-select"
-            aria-label={t.outletMap.buildingFilterLabel}
+            ariaLabel={t.outletMap.buildingFilterLabel}
+            options={buildingSelectOptions}
             value={filters.buildingCode}
-            onChange={(event) =>
-              onFiltersChange({ ...filters, buildingCode: event.target.value })
+            onChange={(nextValue) =>
+              onFiltersChange({ ...filters, buildingCode: nextValue })
             }
-          >
-            <option value="">{t.outletMap.allBuildingsOption}</option>
-            {buildingOptions.map((code) => (
-              <option key={code} value={code}>
-                {code}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <div className="pl-ws-filter-field">
           <label htmlFor={minPortsId} className="pl-sr-only">
             {t.outletMap.minFreePortsLabel}
           </label>
-          <select
+          <Select
             id={minPortsId}
             className="pl-ws-select"
-            aria-label={t.outletMap.minFreePortsLabel}
+            ariaLabel={t.outletMap.minFreePortsLabel}
+            options={minPortsSelectOptions}
             value={filters.minFreePorts ? String(filters.minFreePorts) : ''}
-            onChange={(event) => {
-              const raw = event.target.value;
+            onChange={(raw) => {
               const parsed =
                 raw === '1' || raw === '2' || raw === '3'
                   ? (Number(raw) as 1 | 2 | 3)
                   : undefined;
               onFiltersChange({ ...filters, minFreePorts: parsed });
             }}
-          >
-            <option value="">{t.outletMap.minFreePortsAny}</option>
-            <option value="1">{t.outletMap.minFreePortsAtLeast(1)}</option>
-            <option value="2">{t.outletMap.minFreePortsAtLeast(2)}</option>
-            <option value="3">{t.outletMap.minFreePortsAtLeast(3)}</option>
-          </select>
+          />
         </div>
 
         <div className="pl-ws-filter-field">
           <label htmlFor={outletTypeId} className="pl-sr-only">
             {t.outletMap.outletTypeLabel}
           </label>
-          <select
+          <Select
             id={outletTypeId}
             className="pl-ws-select"
-            aria-label={t.outletMap.outletTypeLabel}
+            ariaLabel={t.outletMap.outletTypeLabel}
+            options={outletTypeSelectOptions}
             value={filters.outletType}
-            onChange={(event) =>
+            onChange={(nextValue) =>
               onFiltersChange({
                 ...filters,
-                outletType: event.target.value as OutletType | '',
+                outletType: nextValue as OutletType | '',
               })
             }
-          >
-            <option value="">{t.outletMap.allOutletTypesOption}</option>
-            {OUTLET_TYPES.map((type) => (
-              <option key={type} value={type}>
-                {t.outletMap.outletTypes[type]}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <label htmlFor={onlyAvailId} className="pl-ws-checkbox-pill">
@@ -158,15 +210,81 @@ export const OutletFilterBar = memo(function OutletFilterBar({
         <label htmlFor={searchId} className="pl-sr-only">
           {t.outletMap.roomSearchLabel}
         </label>
-        <input
-          id={searchId}
-          type="search"
-          className="pl-ws-input pl-tabular"
-          value={searchInput}
-          onChange={(event) => onSearchInputChange(event.target.value)}
-          placeholder={t.outletMap.roomSearchPlaceholder}
-          maxLength={32}
-        />
+        <div className="pl-ws-search-autocomplete">
+          <input
+            id={searchId}
+            type="search"
+            role="combobox"
+            aria-expanded={isSuggestionsOpen && matchedSuggestions.length > 0}
+            aria-controls={suggestionsId}
+            aria-autocomplete="list"
+            className="pl-ws-input pl-tabular"
+            value={searchInput}
+            onFocus={() => {
+              if (blurTimerRef.current !== null) {
+                window.clearTimeout(blurTimerRef.current);
+                blurTimerRef.current = null;
+              }
+              setIsSuggestionsOpen(true);
+            }}
+            onBlur={() => {
+              if (blurTimerRef.current !== null) {
+                window.clearTimeout(blurTimerRef.current);
+              }
+              blurTimerRef.current = window.setTimeout(() => {
+                setIsSuggestionsOpen(false);
+                blurTimerRef.current = null;
+              }, 120);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && isSuggestionsOpen) {
+                event.preventDefault();
+                setIsSuggestionsOpen(false);
+              }
+            }}
+            onChange={(event) => {
+              onSearchInputChange(event.target.value);
+              setIsSuggestionsOpen(true);
+            }}
+            placeholder={t.outletMap.roomSearchPlaceholder}
+            title={t.outletMap.roomSearchCodeOnlyHint}
+            maxLength={32}
+          />
+          {isSuggestionsOpen && matchedSuggestions.length > 0 && (
+            <ul
+              id={suggestionsId}
+              role="listbox"
+              aria-label={t.outletMap.roomSearchSuggestionsAria}
+              className="pl-ws-autocomplete-list"
+            >
+              {matchedSuggestions.map((item) => {
+                const isSelected = searchInput.trim().toUpperCase() === item.code.toUpperCase();
+                return (
+                  <li key={item.code} role="none">
+                    <button
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={isSelected}
+                      className={`pl-ws-autocomplete-item ${isSelected ? 'is-selected' : ''}`.trim()}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                      }}
+                      onClick={() => {
+                        onSearchInputChange(item.code);
+                        setIsSuggestionsOpen(false);
+                        onSearchSubmit(item.code);
+                      }}
+                    >
+                      <strong className="pl-mono pl-tabular">{item.code}</strong>
+                      <span className="pl-note pl-ws-compact-note">{item.label}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
         <button
           type="submit"
           className="pl-btn pl-btn-primary pl-ws-compact-btn pl-btn-icon-mobile"

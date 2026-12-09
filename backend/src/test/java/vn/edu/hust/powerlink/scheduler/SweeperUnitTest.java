@@ -2,8 +2,10 @@ package vn.edu.hust.powerlink.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -12,16 +14,23 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 import vn.edu.hust.powerlink.config.CacheNames;
 import vn.edu.hust.powerlink.config.PowerlinkOutletProperties;
+import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 import vn.edu.hust.powerlink.config.TimeConfig;
 import vn.edu.hust.powerlink.lending.LendingRepository;
 import vn.edu.hust.powerlink.outlet.DeskMutationRepository;
@@ -319,5 +328,47 @@ class SweeperUnitTest {
         verify(sweeperRepository).clearCrowdOverrideDesks(List.of(99L), FIXED_NOW);
         verify(buildingsCache).clear();
         verify(roomsCache).clear();
+    }
+
+    @Test
+    void tokenCleanupSweeperGuardsStaleUnverifiedUserDeleteWithNotExistsActiveVerificationToken() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+        when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        TransactionTemplate txTemplate = new TransactionTemplate(txManager);
+        PowerlinkSchedulerProperties schedulerProps =
+                new PowerlinkSchedulerProperties(true, 10, 15_000L, 30_000L, 30_000L);
+        PowerlinkSecurityProperties securityProps =
+                new PowerlinkSecurityProperties("test-secret-01234567890123456789", 240L, 480L, "");
+
+        List<String> executedSqls = new ArrayList<>();
+        when(jdbc.update(anyString(), any(MapSqlParameterSource.class))).thenAnswer(invocation -> {
+            executedSqls.add(invocation.getArgument(0, String.class));
+            return 1;
+        });
+
+        TokenCleanupSweeper sweeper = new TokenCleanupSweeper(
+                jdbc, txTemplate, schedulerProps, FIXED_CLOCK, securityProps
+        );
+        int deleted = sweeper.sweepOnce();
+
+        assertThat(deleted).isEqualTo(4);
+        assertThat(executedSqls).hasSize(4);
+        assertThat(executedSqls.get(2)).contains("DELETE FROM email_verification_tokens");
+        String userDeleteSql = executedSqls.get(3);
+        assertThat(userDeleteSql)
+                .contains("DELETE FROM app_users")
+                .contains("email_verified = FALSE")
+                .contains("NOT EXISTS")
+                .contains("FROM email_verification_tokens evt")
+                .contains("evt.used_at IS NULL")
+                .contains("evt.expires_at > :now");
+
+        ArgumentCaptor<MapSqlParameterSource> paramsCaptor = ArgumentCaptor.forClass(MapSqlParameterSource.class);
+        verify(jdbc, org.mockito.Mockito.times(4)).update(anyString(), paramsCaptor.capture());
+        MapSqlParameterSource userDeleteParams = paramsCaptor.getAllValues().get(3);
+        assertThat(userDeleteParams.getValue("now")).isNotNull();
+        assertThat(String.valueOf(userDeleteParams.getValue("userCutoff")))
+                .contains(FIXED_NOW.minus(Duration.ofHours(24L)).toString().substring(0, 10));
     }
 }

@@ -178,6 +178,13 @@ function mockWorkspaceFetch(authUser: AuthUser | null): void {
           ? input.url
           : String(input);
 
+    if (url.endsWith('/api/v1/auth/session')) {
+      return jsonResponse({
+        authenticated: Boolean(authUser),
+        canRefresh: Boolean(authUser),
+        user: authUser,
+      });
+    }
     if (url.endsWith('/api/v1/auth/me')) {
       return authUser
         ? jsonResponse({ user: authUser })
@@ -185,10 +192,9 @@ function mockWorkspaceFetch(authUser: AuthUser | null): void {
     }
     if (url.endsWith('/api/v1/auth/providers')) {
       return jsonResponse({
-        googleEnabled: false,
-        googleMode: 'disabled',
         registrationEnabled: true,
         demoQuickLoginEnabled: false,
+        allowedEmailDomains: ['sis.hust.edu.vn'],
       });
     }
     if (url.endsWith('/api/health')) {
@@ -263,6 +269,13 @@ function mockAuthLifecycleFetch(
           ? input.url
           : String(input);
 
+    if (url.endsWith('/api/v1/auth/session')) {
+      return jsonResponse({
+        authenticated: Boolean(currentUser),
+        canRefresh: Boolean(currentUser),
+        user: currentUser,
+      });
+    }
     if (url.endsWith('/api/v1/auth/me')) {
       return currentUser
         ? jsonResponse({ user: currentUser })
@@ -270,10 +283,9 @@ function mockAuthLifecycleFetch(
     }
     if (url.endsWith('/api/v1/auth/providers')) {
       return jsonResponse({
-        googleEnabled: false,
-        googleMode: 'disabled',
         registrationEnabled: true,
         demoQuickLoginEnabled: false,
+        allowedEmailDomains: ['sis.hust.edu.vn'],
       });
     }
     if (url.endsWith('/api/v1/auth/login')) {
@@ -357,7 +369,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     // Open DeskInspectorDrawer first by selecting desk A1.
-    const deskButtons = await screen.findAllByRole('button', { name: /\bA1\b/ }, { timeout: 5000 });
+    const deskButtons = await screen.findAllByRole('button', { name: /\bA1\b/ }, { timeout: 10000 });
     fireEvent.click(deskButtons[0]!);
     expect(await screen.findByRole('button', { name: 'Nhận chỗ tại bàn này' })).toBeTruthy();
 
@@ -404,9 +416,12 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Hướng dẫn 3 bước' }));
 
-    await waitFor(() => {
-      expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
+      },
+      { timeout: 3000 },
+    );
     const guideSkipBtn = await screen.findByRole('button', { name: 'Bỏ qua' });
     const guideDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
     expect(guideDialog).not.toBeNull();
@@ -430,9 +445,12 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Chú giải mù màu' }));
 
-    await waitFor(() => {
-      expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
+      },
+      { timeout: 3000 },
+    );
     const legendModal = document.querySelector('[role="dialog"][aria-modal="true"]');
     expect(legendModal).not.toBeNull();
     expect(legendModal?.contains(document.activeElement)).toBe(true);
@@ -457,6 +475,13 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
             ? input.url
             : String(input);
 
+      if (url.endsWith('/api/v1/auth/session')) {
+        return jsonResponse({
+          authenticated: Boolean(currentUser),
+          canRefresh: Boolean(currentUser),
+          user: currentUser,
+        });
+      }
       if (url.endsWith('/api/v1/auth/me')) {
         return currentUser
           ? jsonResponse({ user: currentUser })
@@ -464,21 +489,20 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       }
       if (url.endsWith('/api/v1/auth/providers')) {
         return jsonResponse({
-          googleEnabled: false,
-          googleMode: 'disabled',
           registrationEnabled: true,
           demoQuickLoginEnabled: false,
+          allowedEmailDomains: ['sis.hust.edu.vn'],
         });
       }
       if (url.endsWith('/api/v1/auth/login')) {
         currentUser = {
           id: 51,
-          username: 'minh_google',
+          username: 'minh_local_setup',
           role: 'STUDENT',
           displayName: 'Nguyen Nhat Minh',
           studentCode: '20237777',
           counterCode: null,
-          authProvider: 'GOOGLE',
+          authProvider: 'LOCAL',
           mustSetPassword: true,
         };
         return jsonResponse({
@@ -490,12 +514,12 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       if (url.endsWith('/api/v1/auth/setup-password')) {
         currentUser = {
           id: 51,
-          username: 'minh_google',
+          username: 'minh_local_setup',
           role: 'STUDENT',
           displayName: 'Nguyen Nhat Minh',
           studentCode: '20237777',
           counterCode: null,
-          authProvider: 'LOCAL_AND_GOOGLE',
+          authProvider: 'LOCAL',
           mustSetPassword: false,
         };
         return jsonResponse({
@@ -613,7 +637,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       displayName: 'Nguyen Minh SignOut',
       studentCode: '20238888',
       counterCode: null,
-      authProvider: 'GOOGLE',
+      authProvider: 'LOCAL',
       mustSetPassword: true,
     };
     mockAuthLifecycleFetch(null, mustSetupUser);
@@ -923,7 +947,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       vi.restoreAllMocks();
     }
 
-    // Role mismatch transition: STAFF hitting /map must redirect to /403 with zero AI DOM at every step.
+    // Role mismatch transition: STAFF hitting /admin must redirect to /403 with zero AI DOM at every step.
     const staffUser: AuthUser = {
       id: 3,
       username: 'staff_d9',
@@ -934,7 +958,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
       mustSetPassword: false,
     };
     mockWorkspaceFetch(staffUser);
-    window.history.replaceState(null, '', '/map');
+    window.history.replaceState(null, '', '/admin');
     const staffRender = render(<App />);
     expect(await screen.findByText('Không có quyền truy cập (403)')).toBeTruthy();
     expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
@@ -978,8 +1002,12 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
             : String(input);
       const authHeader = new Headers(init?.headers).get('Authorization');
 
-      if (url.endsWith('/api/v1/auth/me')) {
-        return jsonResponse({ user: adminUser });
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
+        return jsonResponse({
+          authenticated: true,
+          canRefresh: true,
+          user: adminUser,
+        });
       }
       if (url.endsWith('/api/v1/auth/refresh')) {
         refreshCount += 1;

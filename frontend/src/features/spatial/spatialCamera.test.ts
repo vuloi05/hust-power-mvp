@@ -356,4 +356,91 @@ describe('spatialCamera', () => {
       }
     }
   });
+
+  it('R24 S5: keeps Level 2 right-edge floor badges for TC and D9 strictly inside 343x340 mobile and 989x320 laptop viewports without clipping', () => {
+    const fovRad = (CAMPUS_CAMERA_FOV * Math.PI) / 180;
+    const tanHalfV = Math.tan(fovRad / 2);
+
+    const sub = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const norm = (v: readonly [number, number, number]): readonly [number, number, number] => {
+      const len = Math.hypot(v[0], v[1], v[2]);
+      return [v[0] / len, v[1] / len, v[2] / len];
+    };
+    const cross = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const dot = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    for (const code of ['TC', 'D9'] as const) {
+      const building = HUST_DEFAULT_BUILDINGS.find((b) => b.code === code)!;
+      const slabW = Math.min(22, Math.max(12, building.footprintW));
+      const slabD = Math.min(14, Math.max(8, building.footprintD));
+
+      for (const [canvasW, canvasH] of [
+        [343, 340],
+        [989, 320],
+      ] as const) {
+        const aspect = canvasW / canvasH;
+        const preset = getCameraPreset({
+          level: 'building',
+          hasSelectedBuilding: true,
+          buildingMapX: building.mapX,
+          buildingMapZ: building.mapZ,
+          buildingFloors: building.floors,
+          buildingWidth: building.footprintW,
+          buildingDepth: building.footprintD,
+          selectedFloorNumber: 2,
+          hasSelectedRoom: false,
+          viewportAspect: aspect,
+        });
+
+        const tanHalfH = tanHalfV * aspect;
+        const fwd = norm(sub(preset.target, preset.position));
+        const right = norm(cross(fwd, [0, 1, 0]));
+        const up = cross(right, fwd);
+
+        // Floor badge center is at [slabW * 0.5 + 1.85, floorY + 0.85, slabD * 0.34]
+        // and extends +-1.6 along camera right and +-0.8 along camera up.
+        for (let floorNum = 1; floorNum <= building.floors; floorNum += 1) {
+          const cutawayOffset = floorNum > 2 ? 1.1 : 0;
+          const badgeY = (floorNum - 1) * 2.4 + cutawayOffset + 0.35 + 0.85;
+          const badgeCenter: readonly [number, number, number] = [
+            slabW * 0.5 + 1.85,
+            badgeY,
+            slabD * 0.34,
+          ];
+          const rightCorner: readonly [number, number, number] = [
+            badgeCenter[0] + right[0] * 1.6,
+            badgeCenter[1] + right[1] * 1.6,
+            badgeCenter[2] + right[2] * 1.6,
+          ];
+
+          for (const pt of [badgeCenter, rightCorner]) {
+            const rel = sub(pt, preset.position);
+            const cx = dot(rel, right);
+            const cy = dot(rel, up);
+            const cz = dot(rel, fwd);
+            expect(cz).toBeGreaterThan(0);
+            const ndcX = cx / (cz * tanHalfH);
+            const ndcY = cy / (cz * tanHalfV);
+            expect(ndcX).toBeGreaterThan(-1);
+            expect(ndcX).toBeLessThan(1);
+            expect(ndcY).toBeGreaterThan(-1);
+            expect(ndcY).toBeLessThan(1);
+          }
+        }
+      }
+    }
+  });
 });

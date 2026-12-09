@@ -383,6 +383,44 @@ class RateLimitFilterTest {
         rateLimitFilter.doFilter(meReq, meRes, new MockFilterChain());
         assertThat(meRes.getStatus()).isEqualTo(HttpStatus.OK.value());
         assertThat(meRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("9");
+
+        // GET /api/v1/auth/session also uses READ bucket (cap=10), leaving AUTH bucket (cap=2) untouched.
+        MockHttpServletRequest sessionReq = new MockHttpServletRequest("GET", "/api/v1/auth/session");
+        sessionReq.setRemoteAddr(ipv4(10, 0, 6, 3));
+        MockHttpServletResponse sessionRes = new MockHttpServletResponse();
+        rateLimitFilter.doFilter(sessionReq, sessionRes, new MockFilterChain());
+        assertThat(sessionRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(sessionRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("8");
+
+        MockHttpServletRequest authPostReq = new MockHttpServletRequest("POST", "/api/v1/auth/refresh");
+        authPostReq.setRemoteAddr(ipv4(10, 0, 6, 3));
+        MockHttpServletResponse authPostRes = new MockHttpServletResponse();
+        rateLimitFilter.doFilter(authPostReq, authPostRes, new MockFilterChain());
+        assertThat(authPostRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(authPostRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("1");
+
+        // PATCH /api/v1/auth/me and POST /api/v1/auth/me/avatar MUST hit the AUTH bucket (cap=2), NOT READ.
+        String profileIp = ipv4(10, 0, 6, 4);
+        MockHttpServletRequest patchMeReq = new MockHttpServletRequest("PATCH", "/api/v1/auth/me");
+        patchMeReq.setRemoteAddr(profileIp);
+        MockHttpServletResponse patchMeRes = new MockHttpServletResponse();
+        rateLimitFilter.doFilter(patchMeReq, patchMeRes, new MockFilterChain());
+        assertThat(patchMeRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(patchMeRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("1");
+
+        MockHttpServletRequest avatarReq = new MockHttpServletRequest("POST", "/api/v1/auth/me/avatar");
+        avatarReq.setRemoteAddr(profileIp);
+        MockHttpServletResponse avatarRes = new MockHttpServletResponse();
+        rateLimitFilter.doFilter(avatarReq, avatarRes, new MockFilterChain());
+        assertThat(avatarRes.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(avatarRes.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING)).isEqualTo("0");
+
+        MockHttpServletRequest blockedAvatarReq = new MockHttpServletRequest("DELETE", "/api/v1/auth/me/avatar");
+        blockedAvatarReq.setRemoteAddr(profileIp);
+        MockHttpServletResponse blockedAvatarRes = new MockHttpServletResponse();
+        rateLimitFilter.doFilter(blockedAvatarReq, blockedAvatarRes, new MockFilterChain());
+        assertThat(blockedAvatarRes.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(blockedAvatarRes.getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
     }
 
     @Test
@@ -665,6 +703,11 @@ class RateLimitFilterTest {
         }
 
         @Override
+        public boolean isEmailVerified() {
+            return true;
+        }
+
+        @Override
         public String getAuthProvider() {
             return AppUserEntity.PROVIDER_LOCAL;
         }
@@ -686,6 +729,11 @@ class RateLimitFilterTest {
 
         @Override
         public String getCounterCode() {
+            return null;
+        }
+
+        @Override
+        public String getAvatarUrl() {
             return null;
         }
 

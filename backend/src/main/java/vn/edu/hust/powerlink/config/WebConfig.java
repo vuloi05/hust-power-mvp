@@ -1,5 +1,7 @@
 package vn.edu.hust.powerlink.config;
 
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.apache.catalina.connector.Connector;
 import org.apache.tomcat.util.buf.EncodedSolidusHandling;
@@ -15,10 +17,17 @@ import org.springframework.web.filter.ShallowEtagHeaderFilter;
 public class WebConfig {
 
     private static final int ETAG_FILTER_ORDER = Ordered.LOWEST_PRECEDENCE - 10;
+    private static final String STUDENT_LENDING_EVENTS_PATH = "/api/v1/me/lending/events";
 
     @Bean
     public FilterRegistrationBean<ShallowEtagHeaderFilter> shallowEtagHeaderFilter() {
-        ShallowEtagHeaderFilter etagFilter = new ShallowEtagHeaderFilter();
+        ShallowEtagHeaderFilter etagFilter = new ShallowEtagHeaderFilter() {
+            @Override
+            protected boolean shouldNotFilter(HttpServletRequest request) throws ServletException {
+                String uri = request.getRequestURI();
+                return STUDENT_LENDING_EVENTS_PATH.equals(uri) || super.shouldNotFilter(request);
+            }
+        };
         // Weak ETags allow Tomcat 11 HTTP compression (noCompressionStrongETag=true) while preserving 304 support.
         etagFilter.setWriteWeakETag(true);
         FilterRegistrationBean<ShallowEtagHeaderFilter> registration =

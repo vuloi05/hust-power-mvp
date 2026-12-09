@@ -3,12 +3,13 @@ import type {
   DeskNode,
   NoiseLevel,
   RoomDetail,
+  RoomMapDetail,
   RoomProfile,
   ShiftCode,
 } from '../../api/types';
 
 export type SpatialViewMode = '3d' | 'isometric' | '2d';
-export type SpatialLevel = 'campus' | 'building' | 'room';
+export type SpatialLevel = 'campus' | 'building' | 'floor' | 'room';
 
 export type SpatialRendererReason =
   | 'webgl-ready'
@@ -60,6 +61,7 @@ export interface RoomFloorItem {
   readonly totalPorts?: number;
   readonly noiseLevel: NoiseLevel;
   readonly hasNearWindow: boolean;
+  readonly isEstimated?: boolean;
 }
 
 export interface CounterFloorItem {
@@ -95,6 +97,7 @@ export interface CampusLandmarkGuidance {
 export interface NormalizedRoomQuery {
   readonly raw: string;
   readonly canonicalRoomCode: string;
+  readonly deskCode?: string | null;
   readonly buildingCode: string | null;
   readonly floorNumber: number | null;
   readonly isContextualBuilding: boolean;
@@ -119,6 +122,9 @@ export interface SpatialStageProps {
   readonly onSelectFloor: (floorNumber: number) => void;
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
+  readonly floorMapRooms?: readonly RoomMapDetail[];
+  readonly floorMapError?: string | null;
+  readonly onRetryFloorMap?: () => void;
   readonly selectedRoom: RoomDetailItem | null;
   readonly desks: readonly DeskItem[];
   readonly selectedDeskId: number | null;
@@ -128,6 +134,7 @@ export interface SpatialStageProps {
   readonly onSelectCounter?: (counterId: number) => void;
   readonly onBackToCampus: () => void;
   readonly onBackToBuilding: () => void;
+  readonly onBackToFloor?: () => void;
   readonly onJumpToNearestActive: (targetBuildingCode: string) => void;
   readonly contextualLandmark?: CampusLandmarkGuidance | null;
   readonly hasActiveDeskFilter?: boolean;
@@ -135,5 +142,6 @@ export interface SpatialStageProps {
   readonly isLoading?: boolean;
   readonly isCollapsedMobile?: boolean;
   readonly onToggleCollapseMobile?: () => void;
+  readonly focusStageSeq?: number;
   readonly className?: string;
 }

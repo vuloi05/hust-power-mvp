@@ -53,7 +53,7 @@ await describe("Tier 2 Feature #07 — Frontend SPA Fallback, Strict CSP & Self-
     assert.ok(csp.includes("default-src 'self'"));
     assert.ok(csp.includes("font-src 'self'"));
     assert.ok(csp.includes("connect-src 'self'"));
-    assert.ok(csp.includes("img-src 'self'"));
+    assert.ok(csp.includes("img-src 'self' data: blob: https://res.cloudinary.com"));
     assert.equal(csp.includes("fonts.googleapis.com"), false);
     assert.equal(csp.includes("fonts.gstatic.com"), false);
     assert.equal(/\s\*\s/.test(csp), false);

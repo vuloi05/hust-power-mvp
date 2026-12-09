@@ -21,6 +21,20 @@ public final class InputGuards {
         }
     }
 
+    public static void rejectControlChars(String fieldName, String value) {
+        if (value == null) {
+            return;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isISOControl(value.charAt(i))) {
+                throw new BadRequestException(
+                        "Input contains invalid control characters.",
+                        List.of(new FieldViolation(fieldName, "must not contain control characters"))
+                );
+            }
+        }
+    }
+
     public static void rejectOversizedPasswordBytes(String fieldName, String password) {
         if (password != null && password.getBytes(StandardCharsets.UTF_8).length > MAX_BCRYPT_PASSWORD_BYTES) {
             throw new BadRequestException(

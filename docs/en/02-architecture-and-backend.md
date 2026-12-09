@@ -13,25 +13,27 @@
         |  Local HTTP (3000 -> 80)  OR  VPS HTTPS (443 -> tls-proxy -> frontend/backend)
         v
 [Nginx 1.30.8-alpine3.24]  -- Static Vite/React 19.3 + Native History API Router
-        |                     Dual 2D Blueprint + R3F 3D + 182 static @fontsource/*.woff2
+        |                     Dual 2D Blueprint + R3F 3D + static @fontsource/*.woff2 (lazy ja)
+        |                     upstream backend_pool (keepalive 32) + client_max_body_size 4m
         |                     try_files SPA fallback + Gzip + Immutable Cache + OWASP/HSTS Headers
-        |--- /api/v1/ai/* SSE proxy (proxy_buffering off) -> http://ai-service:8000/api/v1/ai/
+        |--- /api/v1/ai/* SSE proxy (resolver + proxy_buffering off) -> http://ai-service:8000/api/v1/ai/
         |                       [Python 3.12 FastAPI ai-service: Groq/OrcaRouter/OpenRouter + RBAC + RtkCompressor]
-        |--- /api/* reverse proxy -> http://backend:8080/api/
+        |--- /api/* reverse proxy -> http://backend_pool/api/
         v
-[Spring Boot 4.2.0 / Java 25 LTS]
+[Spring Boot 4.2.0 / Java 25 LTS (Build-Time AppCDS .jsa)]
   |-- Java 25 Virtual Threads (JEP 491) + Bounded HikariCP (max 16)
-  |-- Spring Security 7.2.0 + CORS (RFC 7519 HS256 JWT: HUST_POWER_SESSION + HUST_POWER_REFRESH)
-  |-- GoogleOAuthService (OAuth2 RS256 JWKS via RestClient + JDK Signature / non-prod Sandbox)
+  |-- Spring Security 7.2.0 + CORS (RFC 7519 HS256 JWT: HUST_POWER_SESSION + HUST_POWER_REFRESH, LOCAL auth)
+  |-- EmailVerificationService (HUST MSSV & domain allow-list + SHA-256 token + POST /verify-email)
+  |-- Cloudinary Avatar Upload/Destroy (RestClient SHA-1 signed HTTP outside @Transactional)
   |-- PasswordResetService + PasswordResetMailService + JdkSmtpMailSender (JDK 25 Socket/TLS)
   |-- Bucket4j 8.23.0 + Caffeine 3.3.1 Rate Limiter (429 + Retry-After) + RefreshTokenService
   |-- Caffeine Cache + ShallowEtagHeaderFilter (304) + Gzip
   |-- @Scheduled Sweepers (FOR UPDATE SKIP LOCKED) + Clock (Asia/Ho_Chi_Minh)
         |  JDBC (PostgreSQL 42.7.14, SCRAM-SHA-256, port 5432, DB hust_power)
         v
-[PostgreSQL 18.7-alpine3.24]
-  |-- Flyway 12.11.0 (schema/V1__init_schema.sql + seed/V2__seed_initial_data.sql + schema/V3__hardening_constraints.sql)
-  |-- Atomic UPDATE ... RETURNING, user_refresh_tokens, password_reset_tokens, ai_* tables, 28 Explicit Partial & INCLUDE Indexes
+[PostgreSQL 18.7-alpine3.24 (Container-Tuned)]
+  |-- Flyway 12.11.0 (schema/V1..V19 + seed/V2..V18 + prod/V8)
+  |-- Atomic UPDATE ... RETURNING, user_refresh_tokens, password_reset_tokens, email_verification_tokens, ai_* tables
 ```
 
 ### 1.1 Overall System & Microservice Gateway Diagram
@@ -39,12 +41,12 @@
 ```mermaid
 flowchart TB
   Browser["Browser Client - React 19.3 / Vite 8.4"] -->|"HTTP :3000 or HTTPS :443"| Nginx["Nginx 1.30.8 / tls-proxy"]
-  Nginx -->|"/ Static SPA + 182 WOFF2"| Assets["Vite Static Bundle + CSP/OWASP Headers"]
+  Nginx -->|"/ Static SPA + WOFF2 (lazy ja)"| Assets["Vite Static Bundle + CSP/OWASP Headers"]
   Nginx -->|"/api/v1/ai/* SSE proxy_buffering off"| AiSvc["FastAPI ai-service :8000 - Python 3.12"]
-  Nginx -->|"/api/* & /actuator/health"| CoreSvc["Spring Boot 4.2.0 :8080 - Java 25"]
+  Nginx -->|"/api/* & /actuator/health (keepalive 32)"| CoreSvc["Spring Boot 4.2.0 :8080 - Java 25 AppCDS"]
   AiSvc -->|"9Router 6-Tier Dynamic Keys"| LLM["Groq / OrcaRouter / OpenRouter"]
   AiSvc -->|"Caller JWT Forward"| CoreSvc
-  AiSvc -->|"psycopg3 Pool"| PG[("PostgreSQL 18.7 :5432 - 20 Tables, 28 Indexes - schema/V1,V3 + seed/V2")]
+  AiSvc -->|"psycopg3 Pool"| PG[("PostgreSQL 18.7 :5432 - 21 Tables - V1..V19")]
   CoreSvc -->|"HikariCP max 16 / SCRAM-SHA-256"| PG
 ```
 
@@ -52,8 +54,8 @@ flowchart TB
 
 | Component | `[EXISTS]` Round 1–2 Baseline | `[EXISTS]` Round 3–5 & Pre-Deploy Consolidation (`M1` + `F2`–`F8` + `R5` + `Flyway 2-Folder`) |
 | --- | --- | --- |
-| `backend/pom.xml` | `spring-boot-starter-parent:4.2.0`, Java `25`, `flyway-database-postgresql:12.11.0`, `validation`, `security`, `cache` + `caffeine:3.3.1`, `bucket4j_jdk17-*:8.23.0`, `springdoc-openapi:3.2.1`, `testcontainers-postgresql:2.0.5`, `-Xlint:all,-processing -Werror`, Checkstyle `14.5.0`, SpotBugs `4.10.5`, PMD `7.30.0`. | Zero new dependencies added (RFC 7519 JWT, Google RS256 JWKS, and SMTP/TLS mail use JDK `Mac`/`Signature`/`Socket`/`SSLSocketFactory`, Spring `RestClient`, and Jackson 3); maintains `0 errors, 0 warnings` across all compiler and static analysis gates (`167` main + `36` test `.java` files). |
-| `backend/src/...` | Capability slices under `vn.edu.hust.powerlink`: `config/`, `security/`, `common/`, `topology/`, `outlet/`, `lending/`, `scheduler/`. | Adds `admin/`, `AppUserEntity`/`AppUserRepository`, `AuthController`, `BearerAuthFilter`, `StaffBootstrapInitializer`, `StudentIdentityResolver`, `BuildingArchitecturalCueRegistry`, `ProblemLocalization`, `TokenService`, `RefreshTokenService`, `GoogleOAuthService`, `AuthService`, `SecurityConfig` CORS, `PowerlinkSecurityProperties`, `application-prod.yml`, `mail/` (`PowerlinkMailProperties`, `MailMessage`, `MailDeliveryException`, `MailSender`, `JdkSmtpMailSender`, `PasswordResetMailService`), `PasswordResetTokenEntity`/`Repository`, `PasswordResetService`, `PasswordResetController` (`/forgot-password`, `/reset-password`), `PasswordResetInvalidException`, `BucketGroup.PASSWORD_RESET`, `LendingService.normalizeCheckoutLookup` (`HOLD_URI`, `LEGACY_HOLD_URI`, `PICKUP_CODE` hold-only guard, `STUDENT_CODE` walk-in) + `LendingRepository.findStudentCodeByQrOrPickup`, and `SecurityHeaders` `Permissions-Policy: camera=(self)`. Pre-deploy Flyway migrations are consolidated under `db/migration/schema/V1__init_schema.sql` (odd DDL) and `db/migration/seed/V2__seed_initial_data.sql` (even DML). |
+| `backend/pom.xml` | `spring-boot-starter-parent:4.2.0`, Java `25`, `flyway-database-postgresql:12.11.0`, `validation`, `security`, `cache` + `caffeine:3.3.1`, `bucket4j_jdk17-*:8.23.0`, `springdoc-openapi:3.2.1`, `testcontainers-postgresql:2.0.5`, `-Xlint:all,-processing -Werror`, Checkstyle `14.5.0`, SpotBugs `4.10.5`, PMD `7.30.0`. | Zero new dependencies added (RFC 7519 JWT and SMTP/TLS mail use JDK `Mac`/`Socket`/`SSLSocketFactory`, Spring `RestClient`, and Jackson 3); maintains `0 errors, 0 warnings` across all compiler and static analysis gates. |
+| `backend/src/...` | Capability slices under `vn.edu.hust.powerlink`: `config/`, `security/`, `common/`, `topology/`, `outlet/`, `lending/`, `scheduler/`. | Adds `admin/`, `AppUserEntity`/`AppUserRepository`, `AuthController`, `BearerAuthFilter`, `StaffBootstrapInitializer`, `StudentIdentityResolver`, `BuildingArchitecturalCueRegistry`, `ProblemLocalization`, `HustStudentCode`/`HustStudentCodeValidator`, `TokenService`, `RefreshTokenService`, `EmailVerificationService`, `EmailVerificationTokenEntity`/`Repository`, `TokenCleanupSweeper`, `AuthService`, `SecurityConfig` CORS, `PowerlinkSecurityProperties`, `application-prod.yml`, `mail/` (`PowerlinkMailProperties`, `MailMessage`, `MailDeliveryException`, `MailSender`, `JdkSmtpMailSender`, `PasswordResetMailService`), `PasswordResetTokenEntity`/`Repository`, `PasswordResetService`, `PasswordResetController` (`/forgot-password`, `/reset-password`), `PasswordResetInvalidException`, `BucketGroup.PASSWORD_RESET`, `LendingService.normalizeCheckoutLookup` (`HOLD_URI`, `LEGACY_HOLD_URI`, `PICKUP_CODE` hold-only guard, `STUDENT_CODE` walk-in) + `LendingRepository.findStudentCodeByQrOrPickup`, and `SecurityHeaders` `Permissions-Policy: camera=(self)`. Flyway migrations follow the two-folder odd/even split under `db/migration/schema/` (`V1..V19` DDL) and `db/migration/seed/` (`V2..V18` DML). |
 
 ### Clean Code & Layering Rules (`[TARGET]`)
 
@@ -107,7 +109,7 @@ spring:
 - **Two-Folder Odd/Even Split**:
   - `db/migration/schema/` (odd versions `V1, V3, V5...`, DDL only): `schema/V1__init_schema.sql` consolidates all `20` tables, `CHECK` constraints, foreign keys, `27` explicit partial/unique/covering `INCLUDE` indexes, and `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` adds partial unique index `ux_power_loans_active_battery` (`28` indexes total) plus `5` time-order `CHECK` constraints (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
   - `db/migration/seed/` (even versions `V2, V4, V6...`, DML only): `seed/V2__seed_initial_data.sql` seeds `14` buildings (`4` active `D9`/`TQB`/`D4`/`TC` + `10` landmarks), `5` `class_shifts`, `17` `rooms`, `287` `desks` (all `CENTER_NO_OUTLET` marked `extension_cord_recommended = TRUE`), `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` (`TQB-T4 = 0/10`), `46` `battery_units` (`-07` `CHARGING` units preserving `AVAILABLE` counts), `1` `staff_users` + `13` `app_users` with `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, and `rtk_stats(id=1)`.
-- **Immutability Rule**: Post-consolidation, every applied `V<N>__*.sql` file is strictly immutable (never edited or renamed): future schema DDL changes advance to `schema/V5__performance_indexes.sql` (`[TARGET]` Round 11 covering/partial indexes `idx_outlet_ports_desk_cover`, `idx_power_loans_active_counter_checkout`, and `idx_power_holds_active_qr_lower`), and future seed/data migrations advance to `seed/V4__*.sql`.
+- **Immutability Rule**: Every applied migration (`V1`–`V17` and `prod/V8`) is strictly immutable (never edited or renamed): DDL migrations advance via odd versions (`schema/V5`, `V7`, `V9`, `V11`, `V13`, `V15`, `V17`, and `schema/V19` dropping legacy external-provider artifacts and validating `chk_app_users_auth_provider CHECK (auth_provider IN ('LOCAL'))` via `NOT VALID` + `VALIDATE CONSTRAINT`), and seed/backfill migrations advance via even versions (`seed/V6`, `V10`, `V14`, and `seed/V18` converting legacy external-provider rows to `'LOCAL'` while preserving `email_verified` and clearing pending challenge rows).
 
 ### 3.2 Zero-Oversell Concurrency Patterns (Eliminating TOCTOU)
 
@@ -153,7 +155,7 @@ Read-check-then-write in Java (`findById` -> `if (available > 0)` -> `save`) is 
 | Layer | Technology | Behavior & Invalidation |
 | --- | --- | --- |
 | **In-Memory Cache** | `spring-boot-starter-cache` + synchronous `CaffeineCacheManager` (`Caffeine 3.3.1`) | Configured in `application.yml` and `CacheConfig` for `buildings`, `shifts`, `rooms`, and `counters` (`maximumSize=1000`, `expireAfterWrite=60s`, `setAllowNullValues(false)`, `recordStats()`); explicit `@CacheEvict` clears affected entries immediately on desk check-in/leave/report or counter mutations. |
-| **HTTP Conditional Caching** | `ShallowEtagHeaderFilter` | Applied to GET `/api/v1/**` read routes, emitting `ETag` headers and returning `304 Not Modified` on unchanged polls. |
+| **HTTP Conditional Caching** | `ShallowEtagHeaderFilter` | Applied to GET `/api/v1/**` read routes; `SecurityConfig` disables default `no-store` override while `NoStoreHeaderFilter` enforces `no-store` on `/auth/**`, `/student/**`, `/staff/**`, `/admin/**`, and public read controllers (`/topology/**`, `/rooms/**`, `/counters/**`, `/lending/policy`) emit `CacheControl.noCache().cachePrivate()` (`Cache-Control: no-cache, private`) so browsers always revalidate with origin while `ShallowEtagHeaderFilter` emits `ETag` and serves `304 Not Modified`. |
 | **Response Compression** | `server.compression.enabled=true` + Nginx `gzip on` | Compresses JSON (`application/json`, `application/problem+json`) and static assets. |
 | **Zero N+1 Queries** | Spring Data JPA DTO projections & `@EntityGraph` | Repositories return dedicated record projections; direct serialization of JPA entities is prohibited. |
 
@@ -163,12 +165,17 @@ Read-check-then-write in Java (`findById` -> `if (available > 0)` -> `save`) is 
 
 ### 5.1 Authentication & 3-Role Separation (`Spring Security 7.2.0`)
 
-- **Public Read & Auth Entry**: `GET /api/health`, `GET /actuator/health`, `GET /api/v1/topology/**`, `GET /api/v1/rooms/**`, `GET /api/v1/counters/**`, `GET /api/v1/shifts/current`, `GET /api/v1/auth/providers`, `GET /api/v1/auth/google/authorize`, `GET /api/v1/auth/google/callback`, plus `POST /api/v1/auth/{login,register,google,forgot-password,reset-password,refresh,logout,staff-login}`.
-- **RFC 7519 HS256 JWT, Refresh Rotation, Google OAuth2 & Live DB Verification (`TokenService`, `RefreshTokenService`, `GoogleOAuthService`, `AuthController`, `BearerAuthFilter`)**:
-  - `POST /api/v1/auth/login` verifies `app_users` (plus `staff_users` fallback) via `BCryptPasswordEncoder(10)`, issues an RFC 7519 3-part `HS256` access JWT (`HUST_POWER_SESSION`, `HttpOnly`, `Path=/`, `15m` TTL) + refresh JWT (`HUST_POWER_REFRESH`, `HttpOnly`, `Path=/api/v1/auth`, `7d` TTL), stores the SHA-256 hash in `user_refresh_tokens`, and returns `{ token, expiresAt, user }` (`Cache-Control: no-store`). Failures return `401 INVALID_CREDENTIALS`.
-  - `POST /api/v1/auth/register` registers a new `ROLE_STUDENT` (`201 Created`) with duplicate checks (`409 DUPLICATE_USER`), NUL-byte rejection, and immediate session cookies.
-  - `GET /api/v1/auth/google/authorize` & `/callback` (with signed `HUST_POWER_OAUTH_STATE` cookie and RS256 Google JWKS verification via `RestClient` + `Signature`) and `POST /api/v1/auth/google` (ID token or non-`prod` sandbox) authenticate Google users; first-time Google users receive `mustSetPassword: true` until `POST /api/v1/auth/setup-password` sets a local password and promotes `GOOGLE -> LOCAL_AND_GOOGLE`.
-  - `POST /api/v1/auth/forgot-password` & `POST /api/v1/auth/reset-password` (`PasswordResetController`, `PasswordResetService`, `PasswordResetMailService`, `JdkSmtpMailSender`): `forgot-password` persists an 8-char `15m` SHA-256 code in a short `REQUIRES_NEW` transaction *before* opening any outbound SMTP socket (revoking it in a separate `REQUIRES_NEW` transaction if SMTP fails with `503 MAIL_DELIVERY_FAILED`), returns uniform anti-enumeration `200 OK`, and strictly blocks `sandbox` / `sandboxPreviewCode` when `prod` profile is active. `reset-password` validates codes via constant-time `MessageDigest.isEqual` inside `REQUIRES_NEW` (incrementing `attempts` and locking at `5`), preserves `newPassword` whitespace, updates `BCrypt`, clears `must_set_password`, promotes `GOOGLE -> LOCAL_AND_GOOGLE`, increments `token_version`, revokes all `user_refresh_tokens`, and evicts cached tokens.
+- **Public Read & Auth Entry**: `GET /api/health`, `GET /actuator/health`, `GET /api/v1/topology/**`, `GET /api/v1/rooms/**`, `GET /api/v1/counters/**`, `GET /api/v1/lending/policy`, `GET /api/v1/shifts/current`, `GET /api/v1/auth/session`, `GET /api/v1/auth/providers`, plus `POST /api/v1/auth/{login,register,verify-email,resend-verification,forgot-password,reset-password,refresh,logout,staff-login}`. (`GET/POST` requests to removed auth endpoints fall through to `GlobalExceptionHandler.handleNotFound` returning `404 application/problem+json` `RESOURCE_NOT_FOUND` regardless of `Accept` header.)
+- **Authenticated Profile, Change Password & Cloudinary Avatar (`AuthController`, `AuthService`, `CloudinaryAvatarService`)**:
+  - `PATCH /api/v1/auth/me` edits `displayName` (`2..120` trimmed, no ISO control chars) with `findByUsernameForUpdate` last-write-wins semantics and structured `AUDIT` logging; `email` and role/identity fields remain strictly read-only.
+  - `POST /api/v1/auth/change-password` verifies `currentPassword` in constant time, enforces NIST weak-password/reuse rules, updates `app_users` and `staff_users` under pessimistic lock, increments `token_version`, revokes all prior `user_refresh_tokens` & password-reset tokens, sends notification mail, and issues a rotated session cookie/JWT pair (rate-limited per IP + per account; passwordless accounts receive `409 PASSWORD_SETUP_REQUIRED`).
+  - `POST/DELETE /api/v1/auth/me/avatar` verifies JPEG/PNG/static WebP magic bytes + `ImageIO` metadata dimensions (`<= 2 MB`), executes SHA-1 signed Cloudinary HTTP `upload`/`destroy` via `RestClient` strictly **outside** `@Transactional`, and saves `avatar_url`/`avatar_public_id` in a short DB transaction. `RateLimitFilter` only exempts `GET /api/v1/auth/me`, protecting `PATCH /me`, `/me/avatar`, and `/change-password`.
+- **RFC 7519 HS256 JWT, Refresh Rotation, HUST Email Verification & Live DB Verification (`TokenService`, `RefreshTokenService`, `EmailVerificationService`, `AuthController`, `BearerAuthFilter`)**:
+  - `POST /api/v1/auth/login` verifies `app_users` (plus `staff_users` fallback) via `BCryptPasswordEncoder(10)` *first* (`401 INVALID_CREDENTIALS` on mismatch) and rejects unverified `ROLE_STUDENT` accounts (`!email_verified`) with `403 EMAIL_NOT_VERIFIED`; on success issues an RFC 7519 3-part `HS256` access JWT (`HUST_POWER_SESSION`, `HttpOnly`, `Path=/`, `15m` TTL) + refresh JWT (`HUST_POWER_REFRESH`, `HttpOnly`, `Path=/api/v1/auth`, `7d` TTL), stores the SHA-256 hash in `user_refresh_tokens`, and returns `{ token, expiresAt, user }` (`Cache-Control: no-store`).
+  - `POST /api/v1/auth/register` enforces `@HustStudentCode` (`^20[1-3][0-9]{5}$`) and `HUST_POWER_ALLOWED_EMAIL_DOMAINS` (default `sis.hust.edu.vn`; `400 INVALID_HUST_EMAIL_DOMAIN`), locks all candidate rows (`ORDER BY id ASC`) to safely overwrite expired unverified rows without active tokens (returning uniform anti-enumeration `201`), persists `email_verified = FALSE` + 32-byte `SHA-256` token (`24h` TTL) in `email_verification_tokens`, dispatches `/verify-email?token=...`, and returns `201 Created` (`pendingVerification: true`) with **zero** JWTs or cookies.
+  - `POST /api/v1/auth/verify-email` (POST-only to defend against mail scanner prefetching) validates tokens under `PESSIMISTIC_WRITE`, sets `email_verified = TRUE`, and invalidates sibling active tokens (`400 EMAIL_VERIFICATION_INVALID` on invalid/used/expired). `POST /api/v1/auth/resend-verification` throttles by both IP and normalized identifier (`AuthRateLimiter`) and returns uniform anti-enumeration `200 OK`. `TokenCleanupSweeper` purges expired tokens and expired unverified student rows lacking active tokens.
+  - `POST /api/v1/auth/setup-password` (Authenticated) sets a local BCrypt password (`8..100` chars) for `LOCAL` accounts with `must_set_password = TRUE`, clears `must_set_password = FALSE`, increments `token_version`, revokes prior refresh tokens, and issues a rotated session pair; accounts with `must_set_password = FALSE` receive `403 FORBIDDEN_STUDENT_SCOPE`.
+  - `POST /api/v1/auth/forgot-password` & `POST /api/v1/auth/reset-password` (`PasswordResetController`, `PasswordResetService`, `PasswordResetMailService`, `JdkSmtpMailSender`): `forgot-password` silently ignores unverified accounts (uniform `200 OK`), persists an 8-char `15m` SHA-256 code in a short `REQUIRES_NEW` transaction *before* opening any outbound SMTP socket (revoking it in a separate `REQUIRES_NEW` transaction if SMTP fails with `503 MAIL_DELIVERY_FAILED`), returns uniform anti-enumeration `200 OK`, and strictly blocks `sandbox` / `sandboxPreviewCode` when `prod` profile is active. `reset-password` validates codes via constant-time `MessageDigest.isEqual` inside `REQUIRES_NEW` (incrementing `attempts` and locking at `5`), preserves `newPassword` whitespace, updates `BCrypt`, clears `must_set_password`, keeps `auth_provider = 'LOCAL'`, increments `token_version`, revokes all `user_refresh_tokens`, and evicts cached tokens.
   - `POST /api/v1/auth/refresh` rotates refresh tokens atomically and revokes the entire `family_id` on replay detection.
   - `POST /api/v1/auth/logout` revokes the refresh family, increments `app_users.token_version`, revokes `jti` in Caffeine, and clears both `HUST_POWER_SESSION` and `HUST_POWER_REFRESH` (`204 No Content`).
   - `GET /api/v1/auth/me` and `BearerAuthFilter` validate live DB `enabled`, `role`, and `token_version` via `appUserRepository.findAccountByUsername(...)` (unconditionally rejecting legacy `am="student_session"` tokens with `401` and rejecting deleted/orphaned `app_users` JWTs).
@@ -190,7 +197,7 @@ Read-check-then-write in Java (`findById` -> `if (available > 0)` -> `save`) is 
 
 - All request DTOs and student header/query parameters use `jakarta.validation` (`@Valid`, `@NotBlank`, `@Pattern`, `@Min`, `@Max`). Any constraint or binding failure—such as a malformed `X-Student-Code` header, missing required field, invalid `extendMinutes` (outside `30 | 60`), or out-of-range `portCount`—returns **HTTP `400 Bad Request`** (`application/problem+json` with `code: "VALIDATION_ERROR"` and an optional `violations` array).
 - All domain, security, and validation errors render as `application/problem+json` (`ProblemDetail`) with invariant machine-readable `code` fields (never exposing stack traces, SQLState, or internal file paths).
-- Spring Security emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, and `Content-Security-Policy` (synchronized `[TARGET]` across `SecurityHeaders.java`, `frontend/nginx.security-headers.conf`, and `ai-service/app/main.py` with `worker-src 'self'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`, `object-src 'none'`, and `Cache-Control: no-store` on `/api/v1/ai/chat` and `/api/v1/ai/actions/*` so the Staff Terminal camera + Web Worker QR scanner runs cleanly on same-origin contexts; `infra/nginx/vps-tls.conf` drops unknown `Host` requests via `default_server`).
+- Spring Security emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, and `Content-Security-Policy` (synchronized across `SecurityHeaders.java`, `frontend/nginx.security-headers.conf`, `infra/nginx/vps-tls.conf`, and `ai-service/app/main.py` with `img-src 'self' data: blob: https://res.cloudinary.com;`, `worker-src 'self'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`, `object-src 'none'`, and `Cache-Control: no-store` on `/api/v1/ai/chat` and `/api/v1/ai/actions/*`; `infra/nginx/vps-tls.conf` drops unknown `Host` requests via `default_server`).
 
 ### 5.4 Backend Request, Security, Rate-Limit & Cache Pipeline
 
@@ -275,10 +282,10 @@ All shift resolution and sweeper windows evaluate against `ZoneId.of("Asia/Ho_Ch
 
 > **Build-Time Licensing Note**: Checkstyle (`LGPL-2.1-or-later`) and SpotBugs (`LGPL-2.1`) run exclusively during Maven `mvn verify` and are **never packaged** inside the runtime `app.jar`.
 
-### 7.3 Testing Strategy (Real PostgreSQL, `113` UT + `66` IT & 50-Thread Concurrency)
+### 7.3 Testing Strategy (Real PostgreSQL, Unit Tests, Integration Tests & 50-Thread Concurrency)
 
-- **Unit Tests (`113` Surefire tests across `36` test Java files total)**: Deterministic `Clock.fixed` tests for the 10 shift intervals, edge transitions (`09:14:59` -> `09:15:00` -> `09:20:00`), room-code normalization, `TokenServiceTest` (RFC 7519 HS256 JWT + unpadded Base64url + `prod` secret guardrail), `GoogleOAuthServiceTest` (RS256 JWKS signature & sandbox blocking), `JdkSmtpMailSenderTest`, `PasswordResetMailServiceTest`, `PasswordResetServiceTest`, and `ProdSecurityGuardrailsTest`.
-- **API & Security Integration Tests (`66` Failsafe ITs)**: Use `@AutoConfigureRestTestClient` / `MockMvc` paired with `spring-boot-starter-security-test` verifying `/login`, `/register`, `/providers`, `/google`, `/google/authorize`, `/setup-password`, `/forgot-password`, `/reset-password`, `/refresh`, `/logout`, `/me`, `HUST_POWER_SESSION` + `HUST_POWER_REFRESH` rotation & replay family revocation, `401`, `403` RBAC/IDOR across `STUDENT`/`STAFF`/`ADMIN`, `/api/v1/admin/**`, `429` + `Retry-After`, and `ProblemDetail` (`AuthJwtAndGoogleIT`, `PasswordResetIT`, `RateLimitIT`, `FlywaySchemaAndSeedIT`, etc.).
+- **Unit Tests (Surefire)**: Deterministic `Clock.fixed` tests for the 10 shift intervals, edge transitions (`09:14:59` -> `09:15:00` -> `09:20:00`), room-code normalization, `TokenServiceTest` (RFC 7519 HS256 JWT + unpadded Base64url + `prod` secret guardrail), `JdkSmtpMailSenderTest`, `PasswordResetMailServiceTest`, `PasswordResetServiceTest`, `SweeperUnitTest`, `ProblemDetailTest`, `StaffBootstrapInitializerTest`, and `ProdSecurityGuardrailsTest`.
+- **API & Security Integration Tests (Failsafe + Testcontainers)**: Use `@AutoConfigureRestTestClient` / `MockMvc` paired with `spring-boot-starter-security-test` verifying `/login`, `/register`, `/verify-email`, `/resend-verification`, `/providers`, `/setup-password`, `/forgot-password`, `/reset-password`, `/refresh`, `/logout`, `/me`, `HUST_POWER_SESSION` + `HUST_POWER_REFRESH` rotation & replay family revocation, `401`, `403` RBAC/IDOR across `STUDENT`/`STAFF`/`ADMIN`, `404 application/problem+json` on unknown/retired auth paths, `/api/v1/admin/**`, `429` + `Retry-After`, and `ProblemDetail` (`AuthJwtAndSessionIT`, `EmailVerificationIT`, `PasswordResetIT`, `RateLimitIT`, `FlywaySchemaAndSeedIT`, `ProdFlywayCleanupIT`, etc.).
 - **Testcontainers `2.0.5` (`postgres:18.7-alpine3.24`)**: Uses `spring-boot-testcontainers`, `testcontainers-postgresql:2.0.5`, `testcontainers-junit-jupiter:2.0.5`, and non-generic `org.testcontainers.postgresql.PostgreSQLContainer` (never H2 substitutes).
 - **Concurrency Stress Proof**: 50 concurrent threads competing for the final battery (`1` HTTP `201`, `49` HTTP `409 Conflict`, stock `== 0 >= 0`), concurrent desk check-in contention, and `EXPLAIN (ANALYZE, BUFFERS)` query plan assertions.
 

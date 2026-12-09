@@ -362,6 +362,9 @@ class BackendClient:
             params={"buildingCode": building_code},
         )
 
+    async def get_lending_policy(self, language: str = "vi") -> dict[str, Any]:
+        return await self._request_dict("GET", "/api/v1/lending/policy", language=language)
+
     # ── Student APIs ──────────────────────────────────────────────────────────
 
     async def get_my_active_desk(self, raw_token: str, language: str = "vi") -> dict[str, Any] | None:
@@ -387,6 +390,7 @@ class BackendClient:
         counter_id: int,
         need_extension_cord: bool = False,
         laptop_battery_percent: int | None = None,
+        requested_loan_minutes: int | None = None,
         language: str = "vi",
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -395,6 +399,8 @@ class BackendClient:
         }
         if laptop_battery_percent is not None:
             body["laptopBatteryPercent"] = laptop_battery_percent
+        if requested_loan_minutes is not None:
+            body["requestedLoanMinutes"] = requested_loan_minutes
         return await self._request_dict(
             "POST",
             "/api/v1/holds",
@@ -616,6 +622,7 @@ class BackendClient:
         counter_id: int,
         hold_id: int | None = None,
         need_extension_cord: bool | None = None,
+        requested_loan_minutes: int | None = None,
         language: str = "vi",
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -626,6 +633,8 @@ class BackendClient:
             body["holdId"] = hold_id
         if need_extension_cord is not None:
             body["needExtensionCord"] = need_extension_cord
+        if requested_loan_minutes is not None:
+            body["requestedLoanMinutes"] = requested_loan_minutes
         return await self._request_dict(
             "POST",
             "/api/v1/staff/loans/checkout",

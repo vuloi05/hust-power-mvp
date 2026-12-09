@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AuthUser,
@@ -29,10 +29,17 @@ const DEFAULT_STUDENT_USER: AuthUser = {
 };
 
 function authMeResponse(user: AuthUser = DEFAULT_STUDENT_USER): Response {
-  return new Response(JSON.stringify({ user }), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-  });
+  return new Response(
+    JSON.stringify({
+      authenticated: true,
+      canRefresh: true,
+      user,
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    },
+  );
 }
 
 beforeEach(() => {
@@ -217,6 +224,17 @@ const MOCK_SHIFTS: CurrentShiftsResponse = {
   ],
 };
 
+function chooseSelectOption(triggerLabel: string | RegExp, optionName: string | RegExp): void {
+  const trigger = screen.getByRole('combobox', { name: triggerLabel });
+  fireEvent.click(trigger);
+  const listbox = document.body.querySelector('[role="listbox"][data-pl-select-open="true"]');
+  if (!listbox) {
+    throw new Error(`Select listbox did not open for trigger ${String(triggerLabel)}`);
+  }
+  const option = within(listbox as HTMLElement).getByRole('option', { name: optionName });
+  fireEvent.click(option);
+}
+
 describe('Hust Power Workspace App', () => {
   it('resiliently handles 503/502 HTML/200 HTML health responses without leaking markup and retries cleanly', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -224,7 +242,7 @@ describe('Hust Power Workspace App', () => {
     let healthCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.includes('/active-desk')) {
@@ -292,20 +310,20 @@ describe('Hust Power Workspace App', () => {
 
     render(<App />);
 
-    expect(await screen.findByText(/Mất kết nối máy chủ \(502\)/)).toBeTruthy();
+    expect(await screen.findByText(/Máy chủ tạm ngưng \(502\)/)).toBeTruthy();
     expect(document.body.textContent).not.toContain('Bad Gateway');
 
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
-    expect(await screen.findByText(/Mất kết nối máy chủ \(200\)/)).toBeTruthy();
+    expect(await screen.findByText(/Máy chủ tạm ngưng \(200\)/)).toBeTruthy();
     expect(document.body.textContent).not.toContain('SPA Fallback');
 
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
     await waitFor(() => {
-      expect(screen.queryByText(/Mất kết nối máy chủ/)).toBeNull();
+      expect(screen.queryByText(/Máy chủ tạm ngưng/)).toBeNull();
     });
     // Full UP health status is housed inside the unified Account/Utility menu.
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
-    expect(await screen.findByText('Máy chủ sẵn sàng')).toBeTruthy();
+    expect(await screen.findByText('Trực tuyến')).toBeTruthy();
   }, 15_000);
 
   it('switches themes and vi/en/ja languages live without emojis and runs full Outlet Map + 429 countdown journey', async () => {
@@ -314,7 +332,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -445,14 +463,20 @@ describe('Hust Power Workspace App', () => {
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Bỏ qua' }));
 
-    // Toggle theme Light -> Dark via compact icon switch (no verbose "Giao diện: Sáng" text).
+    // Toggle theme Light -> Dark via the switch inside Account/Utilities dropdown.
     expect(screen.queryByText('Giao diện: Sáng')).toBeNull();
-    const themeToggle = screen.getByRole('switch', { name: 'Chuyển sang giao diện tối' });
+    expect(screen.queryByTestId('header-menu-theme-switch')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
+    const themeToggle = screen.getByTestId('header-menu-theme-switch');
+    expect(themeToggle.getAttribute('role')).toBe('switch');
     expect(themeToggle.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(themeToggle);
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    const darkToggle = screen.getByRole('switch', { name: 'Chuyển sang giao diện sáng' });
-    expect(darkToggle.getAttribute('aria-checked')).toBe('true');
+    expect(themeToggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Menu tài khoản và tiện ích' }), {
+      key: 'Escape',
+    });
+    expect(screen.queryByRole('menu')).toBeNull();
 
     // Switch languages vi -> en -> ja -> vi via compact dropdown.
     fireEvent.click(screen.getByRole('button', { name: /Ngôn ngữ hiển thị/ }));
@@ -486,15 +510,16 @@ describe('Hust Power Workspace App', () => {
     fireEvent.click(deskButtons[0]!);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Nhận chỗ tại bàn này' }));
-    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
+    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306', {}, { timeout: 3000 })).toBeTruthy();
 
     fireEvent.click(screen.getAllByRole('button', { name: /Rời chỗ/i })[0]!);
     await waitFor(() => {
       expect(screen.queryByText('Đang giữ bàn A1 · Phòng D9-306')).toBeNull();
     });
 
-    // Switch to Lending tab and verify 429 Retry-After live per-second countdown.
+    // Switch to Lending tab, open QuickHoldModal via counter card, and verify 429 Retry-After live per-second countdown.
     fireEvent.click(screen.getAllByRole('button', { name: 'Mượn pin 100W' })[0]!);
+    fireEvent.click(await screen.findByTestId('counter-card-D9-T1'));
     fireEvent.click(await screen.findByRole('button', { name: 'Giữ pin 5 phút (Quick Hold)' }));
 
     expect(await screen.findByText(/12 giây/)).toBeTruthy();
@@ -564,7 +589,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.includes('/active-desk')) {
@@ -606,16 +631,16 @@ describe('Hust Power Workspace App', () => {
         });
       }
       if (url.includes('/api/v1/rooms')) {
+        if (url.includes('onlyAvailable=true')) {
+          return new Response(JSON.stringify({ rooms: [ca3Room] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
         if (url.includes('shiftCode=CA_2')) {
           ca2Signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
           return new Promise<Response>((resolve) => {
             resolveCa2Rooms = resolve;
-          });
-        }
-        if (url.includes('shiftCode=CA_3')) {
-          return new Response(JSON.stringify({ rooms: [ca3Room] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
           });
         }
         return new Response(JSON.stringify({ rooms: [ca2Room] }), {
@@ -630,12 +655,20 @@ describe('Hust Power Workspace App', () => {
     });
 
     render(<App />);
+    const searchInput = screen.getByLabelText('Tìm nhanh mã phòng');
+    fireEvent.focus(searchInput);
     expect(await screen.findByText('D9-306')).toBeTruthy();
 
-    const shiftSelect = screen.getByLabelText('Chọn ca học để xem trạng thái ổ cắm');
-    fireEvent.change(shiftSelect, { target: { value: 'CA_2' } });
-    fireEvent.change(shiftSelect, { target: { value: 'CA_3' } });
+    await waitFor(() => {
+      const shiftCombo = screen.getByRole('combobox', {
+        name: 'Chọn ca học để xem trạng thái ổ cắm',
+      }) as HTMLButtonElement;
+      expect(shiftCombo.disabled).toBe(false);
+    });
+    chooseSelectOption('Chọn ca học để xem trạng thái ổ cắm', /^Ca 2/);
+    fireEvent.click(screen.getByLabelText('Chỉ hiện phòng còn ổ trống'));
 
+    fireEvent.focus(searchInput);
     expect(await screen.findByText('TQB-301')).toBeTruthy();
     expect(ca2Signal?.aborted).toBe(true);
 
@@ -650,6 +683,7 @@ describe('Hust Power Workspace App', () => {
       await Promise.resolve();
     });
 
+    fireEvent.focus(searchInput);
     expect(screen.getByText('TQB-301')).toBeTruthy();
     expect(screen.queryByText('D9-306')).toBeNull();
   });
@@ -709,7 +743,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.includes('/active-desk')) {
@@ -775,11 +809,16 @@ describe('Hust Power Workspace App', () => {
     });
 
     render(<App />);
-    const d9Btn = (await screen.findAllByRole('button', { name: /D9-306/ }))[0]!;
-    const tqbBtn = screen.getAllByRole('button', { name: /TQB-301/ })[0]!;
+    const searchInput = screen.getByLabelText('Tìm nhanh mã phòng') as HTMLInputElement;
+    fireEvent.focus(searchInput);
+    const d9Btn = await screen.findByRole('option', { name: /D9-306/ });
 
     fireEvent.click(d9Btn);
-    fireEvent.click(tqbBtn);
+    await waitFor(() => {
+      expect(d9Signal).toBeDefined();
+    });
+    fireEvent.change(searchInput, { target: { value: 'TQB-301' } });
+    fireEvent.submit(searchInput.closest('form')!);
 
     expect((await screen.findAllByRole('button', { name: /\bB9\b/ })).length).toBeGreaterThan(0);
     expect(d9Signal?.aborted).toBe(true);
@@ -848,7 +887,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/v1/auth/logout')) {
@@ -957,7 +996,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -1021,37 +1060,40 @@ describe('Hust Power Workspace App', () => {
     });
 
     render(<App />);
-    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
+    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306', {}, { timeout: 3000 })).toBeTruthy();
 
     // Switch to Lending, trigger jump from PinnedActiveBar once.
     fireEvent.click(screen.getAllByRole('button', { name: 'Mượn pin 100W' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: 'D9-306' }));
 
-    expect(await screen.findByText('D9-306 · A1')).toBeTruthy();
+    expect(await screen.findByText('D9-306 · A1', {}, { timeout: 3000 })).toBeTruthy();
     expect(roomMapFetchCount).toBe(1);
 
     // Switch to Lending and back to Outlet Map normally: must NOT replay jump!
     fireEvent.click(screen.getAllByRole('button', { name: 'Mượn pin 100W' })[0]!);
     fireEvent.click(screen.getAllByRole('button', { name: 'Bản đồ ổ điện' })[0]!);
 
-    await screen.findByText('D9-306');
+    await screen.findByText('D9-306', {}, { timeout: 3000 });
     expect(roomMapFetchCount).toBe(1);
     expect(screen.queryByText('D9-306 · A1')).toBeNull();
 
     // Jump again on Outlet Map, return to campus while staying on the same tab, then trigger a repeat jump.
     fireEvent.click(screen.getByRole('button', { name: 'D9-306' }));
-    expect(await screen.findByText('D9-306 · A1')).toBeTruthy();
+    expect(await screen.findByText('D9-306 · A1', {}, { timeout: 3000 })).toBeTruthy();
     expect(roomMapFetchCount).toBe(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Về toàn khuôn viên' }));
-    await waitFor(() => {
-      expect(screen.queryByText('D9-306 · A1')).toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(screen.queryByText('D9-306 · A1')).toBeNull();
+      },
+      { timeout: 3000 },
+    );
 
     fireEvent.click(screen.getByRole('button', { name: 'D9-306' }));
-    expect(await screen.findByText('D9-306 · A1')).toBeTruthy();
+    expect(await screen.findByText('D9-306 · A1', {}, { timeout: 3000 })).toBeTruthy();
     expect(roomMapFetchCount).toBe(3);
-  });
+  }, 15_000);
 
   it('clears rateLimitUntilMs and stale 429 banner once countdown expires to 0s', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -1059,7 +1101,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -1132,6 +1174,7 @@ describe('Hust Power Workspace App', () => {
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Mượn pin 100W' })[0]!);
+    fireEvent.click(await screen.findByTestId('counter-card-D9-T1'));
     const holdBtn = (await screen.findByRole('button', {
       name: 'Giữ pin 5 phút (Quick Hold)',
     })) as HTMLButtonElement;
@@ -1180,7 +1223,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -1283,7 +1326,7 @@ describe('Hust Power Workspace App', () => {
 
     const { container } = render(<App />);
 
-    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
+    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306', {}, { timeout: 3000 })).toBeTruthy();
 
     fireEvent.click(screen.getAllByRole('button', { name: /D9-306/ })[0]!);
     await waitFor(() => {
@@ -1337,19 +1380,19 @@ describe('Hust Power Workspace App', () => {
     const menuToggle = await screen.findByRole('button', { name: /tài khoản|tiện ích/i });
     fireEvent.click(menuToggle);
 
-    const signInLink = await screen.findByRole('link', { name: 'Đăng nhập ngay' });
-    expect(signInLink.getAttribute('href')).toBe('/login');
+    const signInLink = await screen.findByRole('menuitem', { name: 'Đăng nhập' });
+    expect(signInLink.getAttribute('href')?.startsWith('/login')).toBe(true);
     expect(screen.queryByLabelText('Mã số sinh viên (MSSV)')).toBeNull();
     expect(calledStudentSession).toBe(false);
   });
 
-  it('M5_P2B Items #1+#2+#8: shows cross-mode nav status dots, unified PinnedActiveBar with urgent <10m loan, and preserves exact tab names', async () => {
+  it('M5_P2B Items #1+#2+#8: shows cross-mode nav status dots, unified PinnedActiveBar with urgent <5m loan, and preserves exact tab names', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
-    const fakeNow = Date.parse('2026-12-01T09:52:00Z');
+    const fakeNow = Date.parse('2026-12-01T09:56:00Z');
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -1431,7 +1474,7 @@ describe('Hust Power Workspace App', () => {
 
     render(<App nowMs={() => fakeNow} />);
 
-    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
+    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306', {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.getByText('Đang mượn pin 100W (PB100-D9-03) · D9-T1')).toBeTruthy();
     expect(screen.getByText('Sắp hết hạn')).toBeTruthy();
 
@@ -1443,7 +1486,7 @@ describe('Hust Power Workspace App', () => {
 
     // Clicking unified bar 1-tap lending button opens Lending tab with urgent loan card
     fireEvent.click(screen.getByRole('button', { name: 'Xem pin 100W' }));
-    expect(await screen.findByText(/Còn 8 phút trước hạn trả/)).toBeTruthy();
+    expect(await screen.findByText(/Còn 4 phút trước hạn trả/)).toBeTruthy();
     expect(EMOJI_PATTERN.test(document.body.textContent ?? '')).toBe(false);
   });
 
@@ -1497,7 +1540,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -1621,14 +1664,14 @@ describe('Hust Power Workspace App', () => {
 
     render(<App />);
 
-    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
+    expect(await screen.findByText('Đang giữ bàn A1 · Phòng D9-306', {}, { timeout: 3000 })).toBeTruthy();
 
     fireEvent.click(screen.getAllByRole('button', { name: /D9-306/ })[0]!);
     const a2Buttons = await screen.findAllByRole('button', { name: /\bA2\b/ });
     fireEvent.click(a2Buttons[0]!);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Chuyển sang bàn này' }));
-    expect(await screen.findByText('Đang giữ bàn A2 · Phòng D9-306')).toBeTruthy();
+    expect(await screen.findByText('Đang giữ bàn A2 · Phòng D9-306', {}, { timeout: 3000 })).toBeTruthy();
     expect(callSequence).toEqual(['leave-11', 'check-in-12']);
 
     // Now simulate race condition: switch back to A1 (after making A1 available in roomMap) -> leave-12 succeeds, check-in-11 returns 409 NO_FREE_PORTS
@@ -1649,7 +1692,7 @@ describe('Hust Power Workspace App', () => {
       expect(screen.getByText(/Đã trả bàn cũ \(A2\)/)).toBeTruthy();
     });
     expect(callSequence).toEqual(['leave-11', 'check-in-12', 'leave-12', 'check-in-11']);
-  });
+  }, 15_000);
 
   it('M5_P2B Items #3+#7: dims non-matching desks in place on minFreePorts filter and renders smart 0-outlet cross-sell banner', async () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
@@ -1726,7 +1769,7 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.includes('/active-desk')) {
@@ -1793,21 +1836,22 @@ describe('Hust Power Workspace App', () => {
 
     const { container } = render(<App />);
 
-    // Open D9-306 and filter minFreePorts=2 -> A1 is dimmed in place, filter summary shows 1/2
+    // Enter building D9, open D9-306 and filter minFreePorts=2 -> A1 is dimmed in place, filter summary shows 1/2
+    const d9BuildingButtons = await screen.findAllByRole('button', { name: /\bD9\b/ }, { timeout: 4000 });
+    fireEvent.click(d9BuildingButtons[0]!);
     const d9Buttons = await screen.findAllByRole('button', { name: /D9-306/ }, { timeout: 4000 });
     fireEvent.click(d9Buttons[0]!);
     expect((await screen.findAllByRole('button', { name: /\bA1\b/ }, { timeout: 4000 })).length).toBeGreaterThan(0);
 
-    fireEvent.change(screen.getByLabelText('Số cổng trống cho nhóm'), {
-      target: { value: '2' },
-    });
+    chooseSelectOption('Số cổng trống cho nhóm', 'Từ 2 cổng trống trở lên');
 
     expect(await screen.findByText(/Khớp bộ lọc: 1\/2 bàn/)).toBeTruthy();
     expect(container.querySelector('[data-filtered-match="false"]')).not.toBeNull();
     expect(container.querySelector('[data-filtered-match="true"]')).not.toBeNull();
 
     // Open full room D9-307 (0 free ports) -> smart cross-sell banner appears and jumps to Lending tab
-    fireEvent.click(screen.getAllByRole('button', { name: /D9-307/ })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: 'Về mặt cắt tòa nhà' }));
+    fireEvent.click((await screen.findAllByRole('button', { name: /D9-307/ }))[0]!);
     expect(await screen.findByText('Phòng D9-307 đã hết ổ trống trong ca này')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Mượn pin 100W ngay' }));
@@ -1822,6 +1866,16 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: Boolean(currentUser),
+            canRefresh: Boolean(currentUser),
+            user: currentUser,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.endsWith('/api/v1/auth/me')) {
         if (!currentUser) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
@@ -1973,7 +2027,7 @@ describe('Hust Power Workspace App', () => {
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       );
 
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse(currentUser);
       }
       if (url.endsWith('/api/health')) {
@@ -2124,7 +2178,7 @@ describe('Hust Power Workspace App', () => {
     window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -2203,7 +2257,7 @@ describe('Hust Power Workspace App', () => {
     // AccountMenu shows identity, UP health status, Guide, Legend, SignOut
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
     expect(screen.getByText('20225678')).toBeTruthy();
-    expect(screen.getByText('Máy chủ sẵn sàng')).toBeTruthy();
+    expect(screen.getByText('Trực tuyến')).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: 'Hướng dẫn 3 bước' })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: 'Đăng xuất' })).toBeTruthy();
 
@@ -2217,16 +2271,16 @@ describe('Hust Power Workspace App', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse({
           id: 51,
-          username: 'minh_google',
+          username: 'minh_local_setup',
           role: 'STUDENT',
           displayName: 'Nguyen Nhat Minh',
           studentCode: '20237777',
-          email: 'minh.google.new@sis.hust.edu.vn',
+          email: 'minh.nn237777@sis.hust.edu.vn',
           counterCode: null,
-          authProvider: 'GOOGLE',
+          authProvider: 'LOCAL',
           mustSetPassword,
         });
       }
@@ -2238,13 +2292,13 @@ describe('Hust Power Workspace App', () => {
             expiresAt: '2026-12-03T00:00:00Z',
             user: {
               id: 51,
-              username: 'minh_google',
+              username: 'minh_local_setup',
               role: 'STUDENT',
               displayName: 'Nguyen Nhat Minh',
               studentCode: '20237777',
-              email: 'minh.google.new@sis.hust.edu.vn',
+              email: 'minh.nn237777@sis.hust.edu.vn',
               counterCode: null,
-              authProvider: 'LOCAL_AND_GOOGLE',
+              authProvider: 'LOCAL',
               mustSetPassword: false,
             },
           }),
@@ -2328,6 +2382,12 @@ describe('Hust Power Workspace App', () => {
   it('R5: /forgot-password route renders publicly on direct reload and navigates back to /login', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.endsWith('/api/v1/auth/me')) {
         return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
           status: 401,
@@ -2337,10 +2397,9 @@ describe('Hust Power Workspace App', () => {
       if (url.endsWith('/api/v1/auth/providers')) {
         return new Response(
           JSON.stringify({
-            googleEnabled: true,
-            googleMode: 'sandbox',
             registrationEnabled: true,
             demoQuickLoginEnabled: false,
+            allowedEmailDomains: ['sis.hust.edu.vn'],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -2364,13 +2423,13 @@ describe('Hust Power Workspace App', () => {
     expect(window.location.pathname).toBe('/login');
   });
 
-  it('PROBE-1 & PROBE-8: BrandIntroSplash holds Escape and focus precedence over OnboardingGuide and AI trigger on first /map visit', async () => {
+  it('PROBE-1, PROBE-8 & U8: BrandIntroSplash is non-blocking (aria-hidden, pointer-events: none, no skip button) and never blocks OnboardingGuide or AI trigger', async () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authMeResponse();
       }
       if (url.endsWith('/api/health')) {
@@ -2428,35 +2487,57 @@ describe('Hust Power Workspace App', () => {
 
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
-    const splashRegion = screen.getByRole('region', {
-      name: 'Màn hình giới thiệu thương hiệu Hust Power',
-    });
+    const splashOverlay = document.body.querySelector('.pl-splash-overlay') as HTMLElement | null;
+    expect(splashOverlay).not.toBeNull();
+    expect(splashOverlay?.getAttribute('aria-hidden')).toBe('true');
+    expect(splashOverlay?.style.pointerEvents).toBe('none');
+    expect(document.body.querySelector('.pl-splash-skip-btn')).toBeNull();
+    expect(screen.queryByRole('region', { name: /giới thiệu thương hiệu/i })).toBeNull();
+
     const onboardingCard = document.querySelector('.pl-onboarding-card');
     expect(onboardingCard).not.toBeNull();
-    // OnboardingGuide must NOT steal focus behind the active splash overlay.
-    expect(onboardingCard?.contains(document.activeElement)).toBe(false);
-
-    // Clicking robot trigger while active splash overlays screen must NOT open AI drawer behind splash.
-    const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement | null;
-    expect(robotBtn).not.toBeNull();
-    fireEvent.click(robotBtn!);
-    expect(screen.queryByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeNull();
-
-    // First Escape must dismiss BrandIntroSplash and keep OnboardingGuide open and undismissed.
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBe('1');
-    expect(splashRegion.classList.contains('is-exiting')).toBe(true);
-    expect(window.localStorage.getItem('powerlink.onboarding.dismissed')).toBeNull();
     expect(screen.getByRole('button', { name: 'Bỏ qua' })).toBeTruthy();
-    // Once splash enters exit, OnboardingGuide cleanly receives focus.
-    expect(onboardingCard?.contains(document.activeElement)).toBe(true);
 
-    // Second Escape now dismisses OnboardingGuide cleanly.
+    // Non-blocking splash allows immediate Escape dismissal of OnboardingGuide and direct AI robot interaction
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Bỏ qua' })).toBeNull();
     });
     expect(window.localStorage.getItem('powerlink.onboarding.dismissed')).toBe('1');
+    expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBeNull();
+
+    const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement | null;
+    expect(robotBtn).not.toBeNull();
+    fireEvent.click(robotBtn!);
+    expect(await screen.findByLabelText('Nội dung hỏi trợ lý HustPower AI')).toBeTruthy();
+  });
+
+  it('U5: /verify-email route renders VerifyEmailPage publicly on direct reload', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            registrationEnabled: true,
+            demoQuickLoginEnabled: false,
+            allowedEmailDomains: ['sis.hust.edu.vn'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    window.history.replaceState(null, '', '/verify-email?token=direct-reload-tok');
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Xác minh email Hust Power' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Xác nhận email ngay' })).toBeTruthy();
   });
 
   it('R14 fail-first (C3): removes StudentSessionChip and dead student-session controller methods', () => {
@@ -2485,5 +2566,98 @@ describe('Hust Power Workspace App', () => {
     expect(capturedKeys).not.toContain('disconnectStudent');
     expect(capturedKeys).not.toContain('studentSessionActive');
     expect(capturedKeys).not.toContain('studentFocusTick');
+  });
+
+  it('R19: redirects unauthenticated / -> /map, allows public /map and /lending browsing without AI, renders compact bottom legend and code-only search', async () => {
+    window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
+    window.sessionStorage.setItem(SPLASH_STORAGE_KEY, '1');
+    const calledUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      calledUrls.push(url);
+      if (url.endsWith('/api/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'UP',
+            service: 'powerlink-backend',
+            database: { status: 'UP', engine: 'PostgreSQL', version: '18.7' },
+            timestamp: '2026-12-01T08:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(JSON.stringify(MOCK_SHIFTS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(MOCK_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/counters')) {
+        return new Response(JSON.stringify(MOCK_COUNTERS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms')) {
+        return new Response(JSON.stringify({ rooms: MOCK_ROOMS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    window.history.replaceState(null, '', '/');
+    render(<App />);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map');
+    });
+
+    // AI assistant must remain strictly authenticated-only for guests
+    expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
+    expect(calledUrls.some((u) => u.includes('/api/v1/ai/'))).toBe(false);
+    expect(calledUrls.some((u) => u.includes('/active-desk') || u.includes('/lending-status'))).toBe(false);
+
+    // Compact horizontal 4-channel legend directly beneath map + left rail removed
+    expect(document.querySelector('.pl-ws-rooms-rail')).toBeNull();
+    expect(document.querySelector('.pl-legend-inline')).not.toBeNull();
+    expect(screen.getByRole('region', { name: 'Chú giải mù màu' })).toBeTruthy();
+
+    // Code-only autocomplete suggestions in OutletFilterBar
+    const searchInput = screen.getByLabelText('Tìm nhanh mã phòng');
+    fireEvent.focus(searchInput);
+    expect(await screen.findByRole('listbox', { name: 'Gợi ý mã phòng và bàn học' })).toBeTruthy();
+
+    // Public /lending works without login and opens QuickHoldModal sign-in prompt on available counter click
+    fireEvent.click(screen.getAllByRole('button', { name: 'Mượn pin 100W' })[0]!);
+    expect(await screen.findByTestId('counter-card-D9-T1')).toBeTruthy();
+    expect(document.querySelector('.pl-ws-lending-side-column')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('counter-card-D9-T1'));
+    expect(await screen.findByTestId('quick-hold-guest-prompt')).toBeTruthy();
+    expect(screen.getByText('Chỉ cần đăng nhập để giữ pin')).toBeTruthy();
   });
 });

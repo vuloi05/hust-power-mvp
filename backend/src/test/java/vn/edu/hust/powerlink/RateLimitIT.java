@@ -39,6 +39,9 @@ import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
     "powerlink.rate-limit.password-reset-capacity=2",
     "powerlink.rate-limit.password-reset-refill-tokens=2",
     "powerlink.rate-limit.password-reset-refill-seconds=60",
+    "powerlink.rate-limit.change-password-capacity=2",
+    "powerlink.rate-limit.change-password-refill-tokens=2",
+    "powerlink.rate-limit.change-password-refill-seconds=60",
     "powerlink.rate-limit.write-capacity=2",
     "powerlink.rate-limit.write-refill-tokens=2",
     "powerlink.rate-limit.write-refill-seconds=60",
@@ -309,6 +312,31 @@ class RateLimitIT {
                 .uri("/api/v1/counters")
                 .exchange()
                 .expectStatus().isOk();
+    }
+
+    @Test
+    void enforcesChangePasswordRateLimitWith429AndRetryAfter() {
+        String studentToken = TestStudentAuthHelper.ensureStudentAndIssueToken(
+                appUserRepository, tokenService, "20235768"
+        );
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            restTestClient.post().uri("/api/v1/auth/change-password")
+                    .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("currentPassword", "WrongPass#1", "newPassword", "StrongNewPass@2026"))
+                    .exchange()
+                    .expectStatus().isUnauthorized();
+        }
+        restTestClient.post().uri("/api/v1/auth/change-password")
+                .header(HttpHeaders.AUTHORIZATION, BearerAuthFilter.BEARER_PREFIX + studentToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("currentPassword", "WrongPass#1", "newPassword", "StrongNewPass@2026"))
+                .exchange()
+                .expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS)
+                .expectHeader().value(HttpHeaders.RETRY_AFTER,
+                        v -> assertThat(Long.parseLong(v)).isGreaterThanOrEqualTo(1L))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RATE_LIMIT_EXCEEDED");
     }
 
     private static String ipv4(int o1, int o2, int o3, int o4) {

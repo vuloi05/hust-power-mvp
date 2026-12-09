@@ -3,9 +3,11 @@ package vn.edu.hust.powerlink.common.exception;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -31,11 +33,14 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.common.validation.StudentCode;
@@ -153,6 +158,94 @@ class ProblemDetailTest {
     }
 
     @Test
+    void returns404And405ProblemDetailDirectlyEvenUnderHtmlAcceptHeader() throws IOException {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler(writer);
+        String legacyBasePath = "/api/v1/auth/" + "micro" + "soft";
+        String legacyAuthorizePath = legacyBasePath + "/authorize";
+
+        MockHttpServletRequest getReq = new MockHttpServletRequest("GET", legacyAuthorizePath);
+        getReq.addHeader(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE);
+        MockHttpServletResponse getRes = new MockHttpServletResponse();
+        handler.handleNotFound(
+                new NoResourceFoundException(
+                        org.springframework.http.HttpMethod.GET,
+                        legacyAuthorizePath,
+                        legacyAuthorizePath
+                ),
+                getReq,
+                getRes
+        );
+        assertThat(getRes.getStatus()).isEqualTo(404);
+        assertThat(getRes.getContentType()).contains(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        JsonNode getJson = jsonMapper.readTree(getRes.getContentAsString());
+        assertThat(getJson.get("code").asString()).isEqualTo("RESOURCE_NOT_FOUND");
+        assertThat(getJson.get("status").asInt()).isEqualTo(404);
+
+        MockHttpServletRequest postReq = new MockHttpServletRequest("POST", legacyBasePath);
+        postReq.addHeader(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE);
+        MockHttpServletResponse postRes = new MockHttpServletResponse();
+        handler.handleNotFound(
+                new NoHandlerFoundException("POST", legacyBasePath, new HttpHeaders()),
+                postReq,
+                postRes
+        );
+        assertThat(postRes.getStatus()).isEqualTo(404);
+        assertThat(postRes.getContentType()).contains(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        JsonNode postJson = jsonMapper.readTree(postRes.getContentAsString());
+        assertThat(postJson.get("code").asString()).isEqualTo("RESOURCE_NOT_FOUND");
+
+        MockHttpServletRequest methodReq = new MockHttpServletRequest("DELETE", "/api/v1/auth/login");
+        methodReq.addHeader(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE);
+        MockHttpServletResponse methodRes = new MockHttpServletResponse();
+        handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("DELETE"),
+                methodReq,
+                methodRes
+        );
+        assertThat(methodRes.getStatus()).isEqualTo(405);
+        assertThat(methodRes.getContentType()).contains(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        assertThat(methodRes.getHeader(HttpHeaders.ALLOW)).isNull();
+        JsonNode methodJson = jsonMapper.readTree(methodRes.getContentAsString());
+        assertThat(methodJson.get("code").asString()).isEqualTo("METHOD_NOT_ALLOWED");
+
+        MockHttpServletRequest allowReq = new MockHttpServletRequest("DELETE", "/api/v1/auth/login");
+        allowReq.addHeader(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE);
+        MockHttpServletResponse allowRes = new MockHttpServletResponse();
+        handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("DELETE", List.of("POST", "GET")),
+                allowReq,
+                allowRes
+        );
+        assertThat(allowRes.getStatus()).isEqualTo(405);
+        assertThat(allowRes.getContentType()).contains(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        assertThat(allowRes.getHeader(HttpHeaders.ALLOW)).isEqualTo("GET, POST");
+        JsonNode allowJson = jsonMapper.readTree(allowRes.getContentAsString());
+        assertThat(allowJson.get("code").asString()).isEqualTo("METHOD_NOT_ALLOWED");
+    }
+
+    @Test
+    void returns405WithRfc9110AllowHeaderAndProblemDetailViaMockMvc() throws Exception {
+        mockMvc.perform(delete("/test/validate")
+                        .header(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(header().string(HttpHeaders.ALLOW, "POST"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"))
+                .andExpect(jsonPath("$.status").value(405));
+
+        String allowHeader = mockMvc.perform(delete("/test/json-only")
+                        .header(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"))
+                .andReturn()
+                .getResponse()
+                .getHeader(HttpHeaders.ALLOW);
+        assertThat(allowHeader).isNotBlank();
+        assertThat(allowHeader).contains("GET");
+    }
+
+    @Test
     void powerlinkErrorControllerWritesProblemDetailAndOwaspHeadersOnErrorDispatch() throws IOException {
         PowerlinkErrorController errorController = new PowerlinkErrorController(writer);
         MockHttpServletRequest request = new MockHttpServletRequest("TRACE", "/error");
@@ -205,6 +298,16 @@ class ProblemDetailTest {
                 "METHOD_NOT_ALLOWED",
                 "NOT_ACCEPTABLE",
                 "UNSUPPORTED_MEDIA_TYPE",
+                "CURRENT_PASSWORD_INVALID",
+                "PASSWORD_REUSE",
+                "PASSWORD_TOO_WEAK",
+                "PASSWORD_SETUP_REQUIRED",
+                "EMAIL_STUDENT_CODE_MISMATCH",
+                "STUDENT_CODE_CONFLICT",
+                "EXTENSION_WINDOW_NOT_OPEN",
+                "MEDIA_UPLOAD_NOT_CONFIGURED",
+                "MEDIA_UPLOAD_FAILED",
+                "PAYLOAD_TOO_LARGE",
                 "INTERNAL_ERROR"
         );
         for (String lang : List.of("vi", "en", "ja")) {

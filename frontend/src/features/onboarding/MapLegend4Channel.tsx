@@ -9,7 +9,7 @@ import { focusModalInitialElement, trapModalTabKey } from '../../components/Layo
 import { useI18n } from '../../i18n';
 
 export interface MapLegend4ChannelProps {
-  readonly variant?: 'dock' | 'modal';
+  readonly variant?: 'dock' | 'modal' | 'inline';
   readonly isOpen?: boolean;
   readonly onClose?: () => void;
 }
@@ -58,6 +58,27 @@ export function MapLegend4Channel({
 
   if (variant === 'modal' && !isOpen) {
     return null;
+  }
+
+  if (variant === 'inline') {
+    return (
+      <section className="pl-legend-inline" aria-label={t.nav.openLegend}>
+        <ul className="pl-legend-inline-list">
+          {t.legendItems.map((item) => (
+            <li
+              key={item.status}
+              className="pl-legend-inline-item"
+              title={item.description}
+            >
+              <span className={`pl-legend-swatch ${item.swatchClass}`}>
+                <StatusMarker status={item.status} />
+              </span>
+              <span className="pl-legend-inline-label">{item.label}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
   }
 
   const content = (

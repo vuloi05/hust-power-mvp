@@ -17,21 +17,22 @@
         |                     try_files SPA fallback + Gzip + Immutable Cache + OWASP/HSTS Headers
         |--- /api/v1/ai/* SSE proxy (proxy_buffering off) -> http://ai-service:8000/api/v1/ai/
         |                       [Python 3.12 FastAPI ai-service: Groq/OrcaRouter/OpenRouter + RBAC + RtkCompressor]
-        |--- /api/* reverse proxy -> http://backend:8080/api/
+        |--- /api/* reverse proxy (`backend_pool` keepalive 32) -> http://backend:8080/api/
         v
-[Spring Boot 4.2.0 / Java 25 LTS]
+[Spring Boot 4.2.0 / Java 25 LTS + Build-Time AppCDS (`app.jsa`)]
   |-- Java 25 Virtual Threads (JEP 491) + Bounded HikariCP (max 16)
   |-- Spring Security 7.2.0 + CORS (RFC 7519 HS256 JWT: HUST_POWER_SESSION + HUST_POWER_REFRESH)
-  |-- GoogleOAuthService (OAuth2 RS256 JWKS via RestClient + JDK Signature / non-prod Sandbox)
+  |-- EmailVerificationService (HUST学籍番号・許可ドメイン + SHA-256トークン + POST /verify-email)
   |-- PasswordResetService + PasswordResetMailService + JdkSmtpMailSender (JDK 25 Socket/TLS)
+  |-- CloudinaryAvatarService (SHA-1 signed HTTP outside @Transactional) + PasswordPolicyValidator
   |-- Bucket4j 8.23.0 + Caffeine 3.3.1 Rate Limiter (429 + Retry-After) + RefreshTokenService
-  |-- Caffeine Cache + ShallowEtagHeaderFilter (304) + Gzip
+  |-- Caffeine Cache + ShallowEtagHeaderFilter (304 on public reads) + Gzip
   |-- @Scheduled Sweepers (FOR UPDATE SKIP LOCKED) + Clock (Asia/Ho_Chi_Minh)
         |  JDBC (PostgreSQL 42.7.14, SCRAM-SHA-256, port 5432, DB hust_power)
         v
-[PostgreSQL 18.7-alpine3.24]
-  |-- Flyway 12.11.0 (schema/V1__init_schema.sql + seed/V2__seed_initial_data.sql + schema/V3__hardening_constraints.sql)
-  |-- Atomic UPDATE ... RETURNING, user_refresh_tokens, password_reset_tokens, ai_* tables, 28 Explicit Partial & INCLUDE Indexes
+[PostgreSQL 18.7-alpine3.24 - Container Tuned]
+  |-- Flyway 12.11.0 (schema/V1,V3,V5,V7,V9,V11,V13,V15,V17,V19 + seed/V2,V6,V10,V14,V18 + prod/V8)
+  |-- Atomic UPDATE ... RETURNING, user_refresh_tokens, password_reset_tokens, email_verification_tokens, ai_* tables
 ```
 
 ### 1.1 システム全体およびマイクロサービスゲートウェイ構成図
@@ -41,10 +42,10 @@ flowchart TB
   Browser["ブラウザ - React 19.3 / Vite 8.4"] -->|"HTTP :3000 または HTTPS :443"| Nginx["Nginx 1.30.8 / tls-proxy"]
   Nginx -->|"/ 静的SPA + 182 WOFF2"| Assets["静的Viteバンドル + CSP/OWASPヘッダ"]
   Nginx -->|"/api/v1/ai/* SSE proxy_buffering off"| AiSvc["FastAPI ai-service :8000 - Python 3.12"]
-  Nginx -->|"/api/* & /actuator/health"| CoreSvc["Spring Boot 4.2.0 :8080 - Java 25"]
+  Nginx -->|"/api/* (keepalive 32) & /actuator/health"| CoreSvc["Spring Boot 4.2.0 :8080 - Java 25 + AppCDS"]
   AiSvc -->|"9Router 6層動的キープール"| LLM["Groq / OrcaRouter / OpenRouter"]
   AiSvc -->|"Caller JWT 転送"| CoreSvc
-  AiSvc -->|"psycopg3 Pool"| PG[("PostgreSQL 18.7 :5432 - 20テーブル・28インデックス - schema/V1,V3 + seed/V2")]
+  AiSvc -->|"psycopg3 Pool + /health 5s TTL"| PG[("PostgreSQL 18.7 :5432 - 21テーブル - V1..V19")]
   CoreSvc -->|"HikariCP max 16 / SCRAM-SHA-256"| PG
 ```
 
@@ -52,8 +53,8 @@ flowchart TB
 
 | コンポーネント | `[EXISTS]` Round 1–2 基盤 | `[EXISTS]` Round 3–5 & デプロイ前統合実装（`M1` + `F2`–`F8` + `R5` + `Flyway 2フォルダ`） |
 | --- | --- | --- |
-| `backend/pom.xml` | `spring-boot-starter-parent:4.2.0`、Java `25`、`flyway-database-postgresql:12.11.0`、`validation`、`security`、`cache` + `caffeine:3.3.1`、`bucket4j_jdk17-*:8.23.0`、`springdoc-openapi:3.2.1`、`testcontainers-postgresql:2.0.5`、`-Xlint:all,-processing -Werror`、Checkstyle `14.5.0`、SpotBugs `4.10.5`、PMD `7.30.0`。 | 新規外部依存追加なし（RFC 7519 JWT、Google RS256 JWKS、および SMTP/TLS メール送信はすべて JDK `Mac`/`Signature`/`Socket`/`SSLSocketFactory`・Spring `RestClient`・Jackson 3 を使用）。すべてのコンパイラおよび静的解析ゲートで `0 errors, 0 warnings` を維持（メインJava `167` ファイル + テストJava `36` ファイル）。 |
-| `backend/src/...` | `vn.edu.hust.powerlink` 配下の機能スライス：`config/`・`security/`・`common/`・`topology/`・`outlet/`・`lending/`・`scheduler/`。 | `admin/`、`AppUserEntity`/`AppUserRepository`、`AuthController`、`BearerAuthFilter`、`StaffBootstrapInitializer`、`StudentIdentityResolver`、`BuildingArchitecturalCueRegistry`、`ProblemLocalization`、`TokenService`、`RefreshTokenService`、`GoogleOAuthService`、`AuthService`、`SecurityConfig` CORS、`PowerlinkSecurityProperties`、`application-prod.yml`、`mail/`（`PowerlinkMailProperties`・`MailMessage`・`MailDeliveryException`・`MailSender`・`JdkSmtpMailSender`・`PasswordResetMailService`）、`PasswordResetTokenEntity`/`Repository`、`PasswordResetService`、`PasswordResetController`（`/forgot-password`・`/reset-password`）、`PasswordResetInvalidException`、`BucketGroup.PASSWORD_RESET`、`LendingService.normalizeCheckoutLookup`（`HOLD_URI`・`LEGACY_HOLD_URI`・`PICKUP_CODE` 予約専用ガード・`STUDENT_CODE` ウォークイン）+ `LendingRepository.findStudentCodeByQrOrPickup`、および `SecurityHeaders` の `Permissions-Policy: camera=(self)` を追加。デプロイ前整理としてマイグレーションを2フォルダ偶数/奇数方式 `db/migration/schema/V1__init_schema.sql`（奇数DDL）および `db/migration/seed/V2__seed_initial_data.sql`（偶数DML）へ統合済み。 |
+| `backend/pom.xml` | `spring-boot-starter-parent:4.2.0`、Java `25`、`flyway-database-postgresql:12.11.0`、`validation`、`security`、`cache` + `caffeine:3.3.1`、`bucket4j_jdk17-*:8.23.0`、`springdoc-openapi:3.2.1`、`testcontainers-postgresql:2.0.5`、`-Xlint:all,-processing -Werror`、Checkstyle `14.5.0`、SpotBugs `4.10.5`、PMD `7.30.0`。 | 新規外部依存追加なし（RFC 7519 JWT、および SMTP/TLS メール送信はすべて JDK `Mac`/`Signature`/`Socket`/`SSLSocketFactory`・Spring `RestClient`・Jackson 3 を使用）。すべてのコンパイラおよび静的解析ゲートで `0 errors, 0 warnings` を維持。 |
+| `backend/src/...` | `vn.edu.hust.powerlink` 配下の機能スライス：`config/`・`security/`・`common/`・`topology/`・`outlet/`・`lending/`・`scheduler/`。 | `admin/`、`AppUserEntity`/`AppUserRepository`、`AuthController`、`BearerAuthFilter`、`StaffBootstrapInitializer`、`StudentIdentityResolver`、`BuildingArchitecturalCueRegistry`、`ProblemLocalization`、`HustStudentCode`/`HustStudentCodeValidator`、`TokenService`、`RefreshTokenService`、`EmailVerificationService`、`EmailVerificationTokenEntity`/`Repository`、`TokenCleanupSweeper`、`AuthService`、`SecurityConfig` CORS、`PowerlinkSecurityProperties`、`application-prod.yml`、`mail/`（`PowerlinkMailProperties`・`MailMessage`・`MailDeliveryException`・`MailSender`・`JdkSmtpMailSender`・`PasswordResetMailService`）、`PasswordResetTokenEntity`/`Repository`、`PasswordResetService`、`PasswordResetController`（`/forgot-password`・`/reset-password`）、`PasswordResetInvalidException`、`BucketGroup.PASSWORD_RESET`、`LendingService.normalizeCheckoutLookup`（`HOLD_URI`・`LEGACY_HOLD_URI`・`PICKUP_CODE` 予約専用ガード・`STUDENT_CODE` ウォークイン）+ `LendingRepository.findStudentCodeByQrOrPickup`、および `SecurityHeaders` の `Permissions-Policy: camera=(self)` を追加。Flywayマイグレーションは2フォルダ偶数/奇数方式 `db/migration/schema/`（奇数DDL `V1..V19`）および `db/migration/seed/`（偶数DML `V2..V18`）で管理。 |
 
 ### クリーンコードとレイヤリング規約（`[TARGET]`）
 
@@ -107,7 +108,7 @@ spring:
 - **2フォルダ偶数/奇数分割**:
   - `db/migration/schema/`（奇数バージョン `V1, V3, V5...`、DDL専用）：`schema/V1__init_schema.sql` に全 `20` テーブル・`CHECK` 制約・外部キー・明示的 `27` インデックス（部分/一意/`INCLUDE` カバリング）・`ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE` を統合定義し、`schema/V3__hardening_constraints.sql` で部分一意インデックス `ux_power_loans_active_battery`（計 `28` インデックス）および `5` つの時系列 `CHECK` 制約（`chk_class_shifts_time_order`・`chk_desk_sessions_time_order`・`chk_power_holds_time_order`・`chk_power_loans_time_order`・`chk_user_refresh_tokens_time_order`）を追加します。
   - `db/migration/seed/`（偶数バージョン `V2, V4, V6...`、DML専用）：`seed/V2__seed_initial_data.sql` に `14` 棟（対応棟 `4` + 周辺 `10`）、`5` `class_shifts`、`17` `rooms`、`287` `desks`（全 `CENTER_NO_OUTLET` に `extension_cord_recommended = TRUE` を付与）、`288` `outlet_ports`、`1` `desk_session`、`5` `lending_counters`（`TQB-T4 = 0/10`）、`46` `battery_units`（`AVAILABLE` 数を保つため `-07` `CHARGING` を使用）、`1` `staff_users` + `13` `app_users`（`!BOOTSTRAP_PENDING!`）、`3` `power_holds`、`4` `power_loans`、`4` `desk_reports`、`ai_config(id=1, guest_chat_enabled=FALSE)`、`rtk_stats(id=1)` を統合投入します。
-- **不変性ルール**: デプロイ前統合後、一度適用された `V<N>__*.sql` は決して編集・改名せず、今後のスキーマDDL追加は `schema/V5__performance_indexes.sql`（`[TARGET]` Round 11 で `idx_outlet_ports_desk_cover`・`idx_power_loans_active_counter_checkout`・`idx_power_holds_active_qr_lower` を追加）、今後のシード/データ投入は `seed/V4__*.sql` として追加します。
+- **不変性ルール**: デプロイ前統合後、適用済みマイグレーションは決して編集・改名せず、DDL追加は奇数バージョン（`schema/V5`・`V7`・`V9`・`V11`・`V13`・`V15`・`V17`・`V19`：`schema/V19` でレガシー外部ログイン保留テーブルと関連カラムを削除し、`chk_app_users_auth_provider` を `'LOCAL'` のみに限定）、シード／バックフィルは偶数バージョン（`seed/V6`・`V10`・`seed/V14` で既存アカウントへ `email_verified = TRUE` を設定、さらに `seed/V18` で `V19` 適用前に外部ログイン専用行を整理）として追加します。
 
 ### 3.2 過剰貸出ゼロの並行制御パターン（TOCTOU排除）
 
@@ -153,7 +154,7 @@ spring:
 | レイヤ | 技術 | 動作およびキャッシュ無効化 |
 | --- | --- | --- |
 | **インメモリキャッシュ** | `spring-boot-starter-cache` + 同期型 `CaffeineCacheManager`（`Caffeine 3.3.1`） | `application.yml` と `CacheConfig` で `buildings`・`shifts`・`rooms`・`counters` を設定（`maximumSize=1000`、`expireAfterWrite=60s`、`setAllowNullValues(false)`、`recordStats()`）。座席チェックイン・離席・報告やカウンター在庫変更時は `@CacheEvict` で対象エントリを即座に破棄。 |
-| **HTTP条件付きキャッシュ** | `ShallowEtagHeaderFilter` | GET `/api/v1/**` 参照エンドポイントに適用し、`ETag` ヘッダ発行および変更なしポーリング時の `304 Not Modified` 応答を実現。 |
+| **HTTP条件付きキャッシュ** | `ShallowEtagHeaderFilter` | GET 公開参照エンドポイント `/api/v1/**` に適用し（`Cache-Control: no-store` が付与される `/api/v1/auth/**`・`/api/v1/student/**`・`/api/v1/staff/**`・`/api/v1/admin/**` 等の動的/機密ルートは除外し、公開参照コントローラが `CacheControl.noCache().cachePrivate()` -> `Cache-Control: no-cache, private` を返却して常にオリジン再検証を強制）、`ETag` ヘッダ発行および `304 Not Modified` 応答を実現。 |
 | **レスポンス圧縮** | `server.compression.enabled=true` + Nginx `gzip on` | JSON（`application/json`、`application/problem+json`）および静的アセットを圧縮。 |
 | **N+1 クエリ根絶** | Spring Data JPA DTO射影 & `@EntityGraph` | リポジトリは専用の `record` 射影を返却し、JPAエンティティの直接シリアライズを禁止。 |
 
@@ -163,12 +164,12 @@ spring:
 
 ### 5.1 認証と3ロール分離（`Spring Security 7.2.0`）
 
-- **公開参照・認証入口エンドポイント**: `GET /api/health`、`GET /actuator/health`、`GET /api/v1/topology/**`、`GET /api/v1/rooms/**`、`GET /api/v1/counters/**`、`GET /api/v1/shifts/current`、`GET /api/v1/auth/providers`、`GET /api/v1/auth/google/authorize`、`GET /api/v1/auth/google/callback`、および `POST /api/v1/auth/{login,register,google,forgot-password,reset-password,refresh,logout,staff-login}`。
-- **RFC 7519 HS256 JWT・リフレッシュ回転・Google OAuth2・ライブDB検証（`TokenService`、`RefreshTokenService`、`GoogleOAuthService`、`AuthController`、`BearerAuthFilter`）**:
-  - `POST /api/v1/auth/login` は `app_users`（および `staff_users` フォールバック）を `BCryptPasswordEncoder(10)` で検証し、RFC 7519 3部構成 HS256 アクセスJWT（`HUST_POWER_SESSION`、`HttpOnly`、`Path=/`、TTL `15m`）とリフレッシュJWT（`HUST_POWER_REFRESH`、`HttpOnly`、`Path=/api/v1/auth`、TTL `7d`）を発行し、SHA-256ハッシュを `user_refresh_tokens` に保存して `{ token, expiresAt, user }`（`Cache-Control: no-store`）を返します。認証失敗時は `401 INVALID_CREDENTIALS` を返します。
-  - `POST /api/v1/auth/register` は重複検査（`409 DUPLICATE_USER`）とNULバイト拒否を行い、新規 `ROLE_STUDENT`（`201 Created`）を作成して即座にセッションCookieを発行します。
-  - `GET /api/v1/auth/google/authorize` & `/callback`（署名付き `HUST_POWER_OAUTH_STATE` Cookie + `RestClient` と `Signature` によるGoogle RS256 JWKS検証）および `POST /api/v1/auth/google`（IDトークンまたは non-`prod` Sandbox）がGoogle認証を実行します。初回Googleユーザーには `mustSetPassword: true` が付与され、`POST /api/v1/auth/setup-password` でローカルパスワード設定および `GOOGLE -> LOCAL_AND_GOOGLE` 昇格が完了するまで必須となります。
-  - `POST /api/v1/auth/forgot-password` & `POST /api/v1/auth/reset-password`（`PasswordResetController`・`PasswordResetService`・`PasswordResetMailService`・`JdkSmtpMailSender`）：`forgot-password` は外部SMTPソケットを開く*前*に短い `REQUIRES_NEW` トランザクションで8文字・有効期限 `15` 分のSHA-256コードを発行し（SMTP送信失敗時は別の `REQUIRES_NEW` で即座に失効し `503 MAIL_DELIVERY_FAILED` を返却）、アカウント列挙防止の一律 `200 OK` を返します（`prod` 有効時は `sandbox` / `sandboxPreviewCode` を厳禁）。`reset-password` は `REQUIRES_NEW` 内で定数時間比較 `MessageDigest.isEqual` を実行し（誤入力で `attempts` を加算し `5` 回でロック）、`newPassword` の前後空白を保持したまま `BCrypt` 更新・`must_set_password` 解除・`GOOGLE -> LOCAL_AND_GOOGLE` 昇格・`token_version` 加算・`user_refresh_tokens` およびメモリキャッシュの全トークン失効を行います。
+- **公開参照・認証入口エンドポイント**: `GET /api/health`、`GET /actuator/health`、`GET /api/v1/topology/**`、`GET /api/v1/rooms/**`、`GET /api/v1/counters/**`、`GET /api/v1/shifts/current`、`GET /api/v1/lending/policy`、`GET /api/v1/auth/session`、`GET /api/v1/auth/providers`、および `POST /api/v1/auth/{login,register,verify-email,resend-verification,forgot-password,reset-password,refresh,logout,staff-login}`。認証済みユーザー共通ルートとして `GET/PATCH /api/v1/auth/me`、`POST/DELETE /api/v1/auth/me/avatar`、および `POST /api/v1/auth/change-password` を提供します。
+- **RFC 7519 HS256 JWT・リフレッシュ回転・HUSTメール認証・ライブDB検証（`TokenService`、`RefreshTokenService`、`EmailVerificationService`、`AuthController`、`BearerAuthFilter`）**:
+  - `POST /api/v1/auth/login` は `app_users`（および `staff_users` フォールバック）を `BCryptPasswordEncoder(10)` で*先に*検証し（不一致時は `401 INVALID_CREDENTIALS`）、未認証の `ROLE_STUDENT`（`!email_verified`）には `403 EMAIL_NOT_VERIFIED` を返します。成功時は RFC 7519 3部構成 HS256 アクセスJWT（`HUST_POWER_SESSION`、`HttpOnly`、`Path=/`、TTL `15m`）とリフレッシュJWT（`HUST_POWER_REFRESH`、`HttpOnly`、`Path=/api/v1/auth`、TTL `7d`）を発行し、SHA-256ハッシュを `user_refresh_tokens` に保存して `{ token, expiresAt, user }`（`Cache-Control: no-store`）を返します。
+  - `POST /api/v1/auth/register` は `@HustStudentCode`（`^20[1-3][0-9]{5}$`）および `HUST_POWER_ALLOWED_EMAIL_DOMAINS`（既定 `sis.hust.edu.vn`、`400 INVALID_HUST_EMAIL_DOMAIN`）を検証し、`ORDER BY id ASC` で候補行をロックして有効トークンを持たない期限切れ未認証行を安全に上書きし（認証済み・特権・有効トークン残存時はアカウント列挙防止の一律 `201` 応答を返し `sandboxPreviewToken: null`）、`email_verified = FALSE` と `email_verification_tokens`（32バイト乱数の SHA-256 ハッシュ、TTL `24h`）を保存して `/verify-email?token=...` を送信し、JWT/Cookieを発行せず `201 Created`（`pendingVerification: true`）を返します。
+  - `POST /api/v1/auth/verify-email`（メールスキャナの事前取得を防ぐため POST 専用）は `PESSIMISTIC_WRITE` で1回限り検証し `email_verified = TRUE` へ更新します（無効・使用済み・期限切れ時は `400 EMAIL_VERIFICATION_INVALID`）。`POST /api/v1/auth/resend-verification` は IP と正規化識別子の両方でレート制限し（`AuthRateLimiter`）、アカウント列挙防止の一律 `200 OK` を返します。`TokenCleanupSweeper` は期限切れトークンおよび有効トークンを持たない期限切れ未認証学生行を削除します。
+  - `POST /api/v1/auth/forgot-password` & `POST /api/v1/auth/reset-password`（`PasswordResetController`・`PasswordResetService`・`PasswordResetMailService`・`JdkSmtpMailSender`）：`forgot-password` は未認証メールのアカウントを静かに無視し（一律 `200 OK`）、外部SMTPソケットを開く*前*に短い `REQUIRES_NEW` トランザクションで8文字・有効期限 `15` 分のSHA-256コードを発行し（SMTP送信失敗時は別の `REQUIRES_NEW` で即座に失効し `503 MAIL_DELIVERY_FAILED` を返却）、アカウント列挙防止の一律 `200 OK` を返します（`prod` 有効時は `sandbox` / `sandboxPreviewCode` を厳禁）。`reset-password` は `REQUIRES_NEW` 内で定数時間比較 `MessageDigest.isEqual` を実行し（誤入力で `attempts` を加算し `5` 回でロック）、`newPassword` の前後空白を保持したまま `BCrypt` 更新・`must_set_password` 解除・`token_version` 加算・`user_refresh_tokens` およびメモリキャッシュの全トークン失効を行います。
   - `POST /api/v1/auth/refresh` はリフレッシュトークンをアトミックに回転させ、リプレイ検知時に `family_id` 全体を失効させます。
   - `POST /api/v1/auth/logout` はリフレッシュファミリーを失効させ、`app_users.token_version` をインクリメントし、Caffeineで `jti` を無効化して `HUST_POWER_SESSION` と `HUST_POWER_REFRESH` の双方を削除します（`204 No Content`）。
   - `GET /api/v1/auth/me` および `BearerAuthFilter` は `appUserRepository.findAccountByUsername(...)` によりライブDBの `enabled`・`role`・`token_version` を検証します（`am="student_session"` トークンは常に `401` で拒否し、削除済み `app_users` のJWTも即時拒否します）。
@@ -190,7 +191,7 @@ spring:
 
 - すべてのリクエストDTOおよび学生ヘッダ／クエリパラメータに `jakarta.validation`（`@Valid`、`@NotBlank`、`@Pattern`、`@Min`、`@Max`）を適用します。不正な `X-Student-Code` ヘッダ、必須項目の欠落、範囲外の `extendMinutes`（`30 | 60` 以外）、範囲外の `portCount` などの制約違反またはバインディング失敗時は、すべて **HTTP `400 Bad Request`**（`application/problem+json`、`code: "VALIDATION_ERROR"`、および任意で `violations` 配列）を返します。
 - エラー応答はスタックトレース・SQLState・内部パスを一切露出せず、不変の機械可読 `code` フィールドを持つ `application/problem+json`（`ProblemDetail`）で統一します。
-- Spring Securityは `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy: camera=(self), microphone=(), geolocation=()`、および `Content-Security-Policy` を送出します（`[TARGET]` として `SecurityHeaders.java`・`frontend/nginx.security-headers.conf`・`ai-service/app/main.py` 間で `worker-src 'self'`・`base-uri 'self'`・`form-action 'self'`・`frame-ancestors 'none'`・`object-src 'none'` と `/api/v1/ai/chat`・`/api/v1/ai/actions/*` の `Cache-Control: no-store` を統一し、カメラ＋Web Worker QRスキャナが同一オリジン上で安全に動作するよう構成；`infra/nginx/vps-tls.conf` は `default_server` で不正な `Host` を遮断）。
+- Spring Securityは `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy: camera=(self), microphone=(), geolocation=()`、および `Content-Security-Policy` を送出します（`SecurityHeaders.java`・`frontend/nginx.security-headers.conf`・`ai-service/app/main.py` 間で `img-src 'self' data: blob: https://res.cloudinary.com;`・`worker-src 'self'`・`base-uri 'self'`・`form-action 'self'`・`frame-ancestors 'none'`・`object-src 'none'` と `/api/v1/ai/chat`・`/api/v1/ai/actions/*` の `Cache-Control: no-store` を統一し、カメラ＋Web Worker QRスキャナと Cloudinary アバター画像が同一基準で安全に動作するよう構成；`infra/nginx/vps-tls.conf` は `http2 on;`、`client_max_body_size 4m;` を設定し `default_server` で不正な `Host` を遮断）。
 
 ### 5.4 バックエンド リクエスト・セキュリティ・レート制限・キャッシュ処理パイプライン
 
@@ -275,10 +276,10 @@ sequenceDiagram
 
 > **ビルド時ライセンスに関する注記**: Checkstyle（`LGPL-2.1-or-later`）および SpotBugs（`LGPL-2.1`）は Maven `mvn verify` 実行時のみ動作し、実行用 `app.jar` には **一切同梱されません**。
 
-### 7.3 テスト戦略（実PostgreSQL・`113` UT + `66` IT・50スレッド並行負荷試験）
+### 7.3 テスト戦略（実PostgreSQL・単体テスト・結合テスト・50スレッド並行負荷試験）
 
-- **単体テスト（`113` 件 Surefire / テストJava `36` ファイル）**: `Clock.fixed` を用いた10シフト時間帯・境界遷移（`09:14:59` -> `09:15:00` -> `09:20:00`）・教室番号正規化、`TokenServiceTest`（RFC 7519 HS256 JWT・パディングなしBase64url・`prod` 秘密鍵検証）、`GoogleOAuthServiceTest`（RS256 JWKS署名検証・Sandbox遮断）、`JdkSmtpMailSenderTest`、`PasswordResetMailServiceTest`、`PasswordResetServiceTest`、および `ProdSecurityGuardrailsTest`。
-- **API・セキュリティ結合テスト（`66` 件 Failsafe）**: `@AutoConfigureRestTestClient` / `MockMvc` と `spring-boot-starter-security-test` を使用し、`/login`・`/register`・`/providers`・`/google`・`/google/authorize`・`/setup-password`・`/forgot-password`・`/reset-password`・`/refresh`・`/logout`・`/me`、`HUST_POWER_SESSION` + `HUST_POWER_REFRESH` ローテーションとリプレイファミリー失効、`401`、`STUDENT`/`STAFF`/`ADMIN` 間の `403` RBAC/IDOR、`/api/v1/admin/**`、`429` + `Retry-After`、`ProblemDetail` を検証（`AuthJwtAndGoogleIT`・`PasswordResetIT`・`RateLimitIT`・`FlywaySchemaAndSeedIT` 等）。
+- **単体テスト（Surefire）**: `Clock.fixed` を用いた10シフト時間帯・境界遷移（`09:14:59` -> `09:15:00` -> `09:20:00`）・教室番号正規化、`TokenServiceTest`（RFC 7519 HS256 JWT・パディングなしBase64url・`prod` 秘密鍵検証）、`JdkSmtpMailSenderTest`、`PasswordResetMailServiceTest`、`PasswordResetServiceTest`、`SweeperUnitTest`、および `ProdSecurityGuardrailsTest`。
+- **API・セキュリティ結合テスト（Failsafe + Testcontainers）**: `@AutoConfigureRestTestClient` / `MockMvc` と `spring-boot-starter-security-test` を使用し、`/login`・`/register`・`/verify-email`・`/resend-verification`・`/providers`・`/setup-password`（`LOCAL` ユーザーは `403`）・`/forgot-password`・`/reset-password`・`/refresh`・`/logout`・`/me`、`HUST_POWER_SESSION` + `HUST_POWER_REFRESH` ローテーションとリプレイファミリー失効、`401`、`STUDENT`/`STAFF`/`ADMIN` 間の `403` RBAC/IDOR、`/api/v1/admin/**`、`429` + `Retry-After`、`ProblemDetail` を検証（`AuthJwtIT`・`EmailVerificationIT`・`PasswordResetIT`・`RateLimitIT`・`FlywaySchemaAndSeedIT`・`ProdFlywayCleanupIT` 等）。
 - **Testcontainers `2.0.5`（`postgres:18.7-alpine3.24`）**: `spring-boot-testcontainers`、`testcontainers-postgresql:2.0.5`、`testcontainers-junit-jupiter:2.0.5`、および非ジェネリック型の `org.testcontainers.postgresql.PostgreSQLContainer` を使用（H2インメモリDBによる代替は禁止）。
 - **並行ストレス実証**: 残り1台のバッテリーを巡る50並列スレッド競合テスト（`1` 件 HTTP `201`、`49` 件 HTTP `409 Conflict`、最終在庫 `== 0 >= 0`）、座席チェックイン競合テスト、および `EXPLAIN (ANALYZE, BUFFERS)` による実行計画検証。
 

@@ -3,6 +3,7 @@ import {
   checkInDesk,
   getBuildings,
   getCurrentShifts,
+  getFloorMap,
   getRoomMap,
   getRooms,
   isAbortError,
@@ -14,6 +15,7 @@ import { ApiError } from '../../api/problemDetail';
 import type {
   BuildingSummary,
   CurrentShiftsResponse,
+  FloorMapResponse,
   OutletType,
   ReportableDeskStatus,
   RoomMapDetail,
@@ -29,6 +31,7 @@ import {
   SpatialStage,
   findNearestPowerLinkBuilding,
   isContextualBuildingCode,
+  normalizeDeskCode,
   normalizeRoomSearchQuery,
   type CampusBuildingItem,
   type CampusLandmarkGuidance,
@@ -39,8 +42,13 @@ import {
   type SpatialViewMode,
 } from '../spatial';
 import type { WorkspaceController } from '../workspace';
+import { useAuth } from '../auth';
 import { DeskInspectorDrawer } from './DeskInspectorDrawer';
-import { OutletFilterBar, type OutletFilterState } from './OutletFilterBar';
+import {
+  OutletFilterBar,
+  type CodeAutocompleteItem,
+  type OutletFilterState,
+} from './OutletFilterBar';
 import { ShiftStatusBar } from './ShiftStatusBar';
 
 export interface OutletMapWorkspaceProps {
@@ -202,15 +210,41 @@ function matchesDeskFilter(
   return true;
 }
 
+function parseFloorRouteFromPathname(
+  pathname: string,
+): { readonly buildingCode: string; readonly floorNumber: number } | null {
+  const match = pathname.match(/^\/map\/([^/]+)\/floor\/(\d+)\/?$/);
+  if (!match || !match[1] || !match[2]) {
+    return null;
+  }
+  const floorNumber = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(floorNumber) || floorNumber < 1) {
+    return null;
+  }
+  try {
+    return {
+      buildingCode: decodeURIComponent(match[1]),
+      floorNumber,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function OutletMapWorkspace({
   workspace,
   legendSlot,
 }: OutletMapWorkspaceProps) {
   const { language, t } = useI18n();
+  const auth = useAuth();
   const { nowMs } = useClock();
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const routeParams = useParams<{ buildingCode?: string; roomCode?: string }>();
+  const routeParams = useParams<{
+    buildingCode?: string;
+    floorNumber?: string;
+    roomCode?: string;
+  }>();
   const isMapRoute = pathname === '/map' || pathname.startsWith('/map/');
   const {
     apiClient,
@@ -242,6 +276,8 @@ export function OutletMapWorkspace({
   const [rawBuildings, setRawBuildings] = useState<readonly BuildingSummary[]>([]);
   const [rooms, setRooms] = useState<readonly RoomSummary[]>([]);
   const [buildingRooms, setBuildingRooms] = useState<readonly RoomSummary[]>([]);
+  const [floorMap, setFloorMap] = useState<FloorMapResponse | null>(null);
+  const [floorMapError, setFloorMapError] = useState<string | null>(null);
   const [roomMap, setRoomMap] = useState<RoomMapDetail | null>(null);
 
   const [filters, setFilters] = useState<OutletFilterState>(INITIAL_FILTERS);
@@ -253,6 +289,7 @@ export function OutletMapWorkspace({
     useState<CampusLandmarkGuidance | null>(null);
 
   const [isLoadingMap, setIsLoadingMap] = useState<boolean>(false);
+  const [hasLoadedRoomsOnce, setHasLoadedRoomsOnce] = useState<boolean>(false);
   const [isCheckingIn, setIsCheckingIn] = useState<boolean>(false);
   const [isSwitchingDesk, setIsSwitchingDesk] = useState<boolean>(false);
   const [activeDeskPortInfo, setActiveDeskPortInfo] = useState<{
@@ -284,6 +321,8 @@ export function OutletMapWorkspace({
   const roomsSeqRef = useRef<number>(0);
   const roomDetailAbortRef = useRef<AbortController | null>(null);
   const roomDetailSeqRef = useRef<number>(0);
+  const floorMapAbortRef = useRef<AbortController | null>(null);
+  const floorMapSeqRef = useRef<number>(0);
   const buildingRoomsAbortRef = useRef<AbortController | null>(null);
   const buildingRoomsSeqRef = useRef<number>(0);
   const roomsRef = useRef<readonly RoomSummary[]>([]);
@@ -291,10 +330,15 @@ export function OutletMapWorkspace({
   const selectedShiftCodeRef = useRef(selectedShiftCode);
   const levelRef = useRef(level);
   const selectedBuildingCodeRef = useRef(selectedBuildingCode);
+  const selectedFloorNumberRef = useRef(selectedFloorNumber);
   const roomMapRef = useRef(roomMap);
   const selectedDeskIdRef = useRef(selectedDeskId);
   const lastSyncedMapPathRef = useRef<string | null>(
-    isMapRoute && !routeParams.buildingCode && !routeParams.roomCode
+    isMapRoute &&
+      !routeParams.buildingCode &&
+      !routeParams.floorNumber &&
+      !routeParams.roomCode &&
+      pathname === '/map'
       ? pathname
       : null,
   );
@@ -336,6 +380,7 @@ export function OutletMapWorkspace({
     selectedShiftCodeRef.current = selectedShiftCode;
     levelRef.current = level;
     selectedBuildingCodeRef.current = selectedBuildingCode;
+    selectedFloorNumberRef.current = selectedFloorNumber;
     roomMapRef.current = roomMap;
     selectedDeskIdRef.current = selectedDeskId;
   }, [
@@ -344,6 +389,7 @@ export function OutletMapWorkspace({
     roomMap,
     selectedBuildingCode,
     selectedDeskId,
+    selectedFloorNumber,
     selectedShiftCode,
   ]);
 
@@ -402,6 +448,7 @@ export function OutletMapWorkspace({
       buildingsAbortRef.current?.abort();
       roomsAbortRef.current?.abort();
       roomDetailAbortRef.current?.abort();
+      floorMapAbortRef.current?.abort();
       buildingRoomsAbortRef.current?.abort();
     };
   }, [clearShiftRetryTimer]);
@@ -482,116 +529,6 @@ export function OutletMapWorkspace({
     [enrichedDesks, selectedDeskId],
   );
 
-  const loadRoomDetail = useCallback(
-    async (
-      roomCode: string,
-      shiftOverride?: string,
-      targetDeskId?: number,
-      syncUrlMode: 'none' | 'push' | 'replace' = 'none',
-    ) => {
-      roomDetailAbortRef.current?.abort();
-      const controller = new AbortController();
-      roomDetailAbortRef.current = controller;
-      const seq = ++roomDetailSeqRef.current;
-
-      setIsLoadingMap(true);
-      setReportSuccess(false);
-      try {
-        const detail = await getRoomMap(
-          roomCode,
-          sanitizeShiftCode(shiftOverride ?? selectedShiftCode),
-          apiClient,
-          controller.signal,
-        );
-        if (controller.signal.aborted || seq !== roomDetailSeqRef.current) {
-          return;
-        }
-        setRoomMap(detail);
-        setSelectedBuildingCode(detail.room.buildingCode);
-        setSelectedFloorNumber(detail.room.floorNumber);
-        setLevel('room');
-        setContextualLandmark(null);
-        if (targetDeskId !== undefined) {
-          setSelectedDeskId(targetDeskId);
-        } else {
-          setSelectedDeskId(null);
-        }
-        setReportSuccess(false);
-        if (detail.resolvedShiftCode) {
-          setResolvedShiftCode(detail.resolvedShiftCode);
-        }
-        if (detail.previewNextShift !== undefined) {
-          setPreviewNextShift(detail.previewNextShift);
-        }
-        if (syncUrlMode !== 'none') {
-          navigateMapUrl(
-            `/map/${encodeURIComponent(detail.room.buildingCode)}/${encodeURIComponent(detail.room.code)}`,
-            syncUrlMode === 'replace',
-          );
-        }
-      } catch (error) {
-        if (!isAbortError(error) && !controller.signal.aborted && seq === roomDetailSeqRef.current) {
-          handleApiError(error, 'public');
-        }
-      } finally {
-        if (seq === roomDetailSeqRef.current) {
-          setIsLoadingMap(false);
-        }
-      }
-    },
-    [apiClient, handleApiError, navigateMapUrl, selectedShiftCode],
-  );
-
-  // Load initial shifts, buildings, and rooms on mount.
-  useEffect(() => {
-    const controller = new AbortController();
-    const initialShiftsSeq = ++shiftsSeqRef.current;
-    const initialRoomsSeq = ++roomsSeqRef.current;
-
-    async function loadInitial() {
-      setIsLoadingMap(true);
-      const [shiftRes, buildingsRes, roomsRes] = await Promise.allSettled([
-        getCurrentShifts(apiClient, controller.signal),
-        getBuildings(apiClient, controller.signal),
-        getRooms({}, apiClient, controller.signal),
-      ]);
-
-      if (controller.signal.aborted || unmountAbortRef.current?.signal.aborted) {
-        return;
-      }
-
-      if (shiftsSeqRef.current === initialShiftsSeq) {
-        if (shiftRes.status === 'fulfilled') {
-          shiftRetryAttemptRef.current = 0;
-          clearShiftRetryTimer();
-          setShiftsData(shiftRes.value);
-        } else if (!isAbortError(shiftRes.reason)) {
-          scheduleShiftRefreshRetry();
-        }
-      }
-
-      if (buildingsRes.status === 'fulfilled') {
-        setRawBuildings(buildingsRes.value);
-      }
-
-      if (roomsSeqRef.current === initialRoomsSeq) {
-        if (roomsRes.status === 'fulfilled') {
-          setRooms(roomsRes.value.rooms);
-          setResolvedShiftCode(roomsRes.value.resolvedShiftCode);
-          setPreviewNextShift(roomsRes.value.previewNextShift);
-          setRoomsLoadError(null);
-        } else if (!isAbortError(roomsRes.reason)) {
-          const banner = handleApiError(roomsRes.reason, 'public');
-          setRoomsLoadError(banner?.message ?? tRef.current.problemCodes.NETWORK_ERROR);
-        }
-        setIsLoadingMap(false);
-      }
-    }
-
-    void loadInitial();
-    return () => controller.abort();
-  }, [apiClient, clearShiftRetryTimer, handleApiError, scheduleShiftRefreshRetry]);
-
   const refreshBuildings = useCallback(async () => {
     buildingsAbortRef.current?.abort();
     const controller = new AbortController();
@@ -662,11 +599,214 @@ export function OutletMapWorkspace({
         externalSignal?.removeEventListener('abort', onExternalAbort);
         if (seq === roomsSeqRef.current) {
           setIsLoadingMap(false);
+          setHasLoadedRoomsOnce(true);
         }
       }
     },
     [apiClient, handleApiError],
   );
+
+  const loadRoomDetail = useCallback(
+    async (
+      roomCode: string,
+      shiftOverride?: string,
+      targetDeskId?: number,
+      syncUrlMode: 'none' | 'push' | 'replace' = 'none',
+    ): Promise<RoomMapDetail | null> => {
+      roomDetailAbortRef.current?.abort();
+      const controller = new AbortController();
+      roomDetailAbortRef.current = controller;
+      const seq = ++roomDetailSeqRef.current;
+      floorMapAbortRef.current?.abort();
+      floorMapSeqRef.current += 1;
+
+      setIsLoadingMap(true);
+      setReportSuccess(false);
+      try {
+        const detail = await getRoomMap(
+          roomCode,
+          sanitizeShiftCode(shiftOverride ?? selectedShiftCode),
+          apiClient,
+          controller.signal,
+        );
+        if (controller.signal.aborted || seq !== roomDetailSeqRef.current) {
+          return null;
+        }
+        setRoomMap(detail);
+        setSelectedBuildingCode(detail.room.buildingCode);
+        setSelectedFloorNumber(detail.room.floorNumber);
+        setLevel('room');
+        setContextualLandmark(null);
+        const currentFilters = filtersRef.current;
+        if (currentFilters.buildingCode !== detail.room.buildingCode) {
+          const nextFilters: OutletFilterState = {
+            ...currentFilters,
+            buildingCode: detail.room.buildingCode,
+          };
+          filtersRef.current = nextFilters;
+          setFilters(nextFilters);
+          void refreshFilteredRooms(nextFilters, shiftOverride ?? selectedShiftCode);
+        }
+        if (targetDeskId !== undefined) {
+          setSelectedDeskId(targetDeskId);
+        } else {
+          setSelectedDeskId(null);
+        }
+        setReportSuccess(false);
+        if (detail.resolvedShiftCode) {
+          setResolvedShiftCode(detail.resolvedShiftCode);
+        }
+        if (detail.previewNextShift !== undefined) {
+          setPreviewNextShift(detail.previewNextShift);
+        }
+        if (syncUrlMode !== 'none') {
+          navigateMapUrl(
+            `/map/${encodeURIComponent(detail.room.buildingCode)}/${encodeURIComponent(detail.room.code)}`,
+            syncUrlMode === 'replace',
+          );
+        }
+        return detail;
+      } catch (error) {
+        if (!isAbortError(error) && !controller.signal.aborted && seq === roomDetailSeqRef.current) {
+          handleApiError(error, 'public');
+        }
+        return null;
+      } finally {
+        if (seq === roomDetailSeqRef.current) {
+          setIsLoadingMap(false);
+        }
+      }
+    },
+    [apiClient, handleApiError, navigateMapUrl, refreshFilteredRooms, selectedShiftCode],
+  );
+
+  const loadFloorMap = useCallback(
+    async (
+      buildingCode: string,
+      floorNumber: number,
+      shiftOverride?: string,
+      syncUrlMode: 'none' | 'push' | 'replace' = 'none',
+    ): Promise<FloorMapResponse | null> => {
+      roomDetailAbortRef.current?.abort();
+      roomDetailSeqRef.current += 1;
+      floorMapAbortRef.current?.abort();
+      const controller = new AbortController();
+      floorMapAbortRef.current = controller;
+      const seq = ++floorMapSeqRef.current;
+
+      setSelectedBuildingCode(buildingCode);
+      setSelectedFloorNumber(floorNumber);
+      setLevel('floor');
+      setRoomMap(null);
+      setContextualLandmark(null);
+      handleSelectDesk(null);
+      setFloorMapError(null);
+      setIsLoadingMap(true);
+      const currentFilters = filtersRef.current;
+      if (currentFilters.buildingCode !== buildingCode) {
+        const nextFilters: OutletFilterState = {
+          ...currentFilters,
+          buildingCode,
+        };
+        filtersRef.current = nextFilters;
+        setFilters(nextFilters);
+        void refreshFilteredRooms(nextFilters, shiftOverride ?? selectedShiftCode);
+      }
+      if (syncUrlMode !== 'none') {
+        navigateMapUrl(
+          `/map/${encodeURIComponent(buildingCode)}/floor/${floorNumber}`,
+          syncUrlMode === 'replace',
+        );
+      }
+
+      try {
+        const data = await getFloorMap(
+          buildingCode,
+          floorNumber,
+          sanitizeShiftCode(shiftOverride ?? selectedShiftCode),
+          apiClient,
+          controller.signal,
+        );
+        if (controller.signal.aborted || seq !== floorMapSeqRef.current) {
+          return null;
+        }
+        setFloorMap(data);
+        setFloorMapError(null);
+        return data;
+      } catch (error) {
+        if (!isAbortError(error) && !controller.signal.aborted && seq === floorMapSeqRef.current) {
+          setFloorMap(null);
+          setFloorMapError(
+            error instanceof Error ? error.message : t.spatial.blueprint.floorPlanError,
+          );
+        }
+        return null;
+      } finally {
+        if (seq === floorMapSeqRef.current) {
+          setIsLoadingMap(false);
+        }
+      }
+    },
+    [
+      apiClient,
+      handleSelectDesk,
+      navigateMapUrl,
+      refreshFilteredRooms,
+      selectedShiftCode,
+      t.spatial.blueprint.floorPlanError,
+    ],
+  );
+
+  // Load initial shifts, buildings, and rooms on mount.
+  useEffect(() => {
+    const controller = new AbortController();
+    const initialShiftsSeq = ++shiftsSeqRef.current;
+    const initialRoomsSeq = ++roomsSeqRef.current;
+
+    async function loadInitial() {
+      setIsLoadingMap(true);
+      const [shiftRes, buildingsRes, roomsRes] = await Promise.allSettled([
+        getCurrentShifts(apiClient, controller.signal),
+        getBuildings(apiClient, controller.signal),
+        getRooms({}, apiClient, controller.signal),
+      ]);
+
+      if (controller.signal.aborted || unmountAbortRef.current?.signal.aborted) {
+        return;
+      }
+
+      if (shiftsSeqRef.current === initialShiftsSeq) {
+        if (shiftRes.status === 'fulfilled') {
+          shiftRetryAttemptRef.current = 0;
+          clearShiftRetryTimer();
+          setShiftsData(shiftRes.value);
+        } else if (!isAbortError(shiftRes.reason)) {
+          scheduleShiftRefreshRetry();
+        }
+      }
+
+      if (buildingsRes.status === 'fulfilled') {
+        setRawBuildings(buildingsRes.value);
+      }
+
+      if (roomsSeqRef.current === initialRoomsSeq) {
+        if (roomsRes.status === 'fulfilled') {
+          setRooms(roomsRes.value.rooms);
+          setResolvedShiftCode(roomsRes.value.resolvedShiftCode);
+          setPreviewNextShift(roomsRes.value.previewNextShift);
+          setRoomsLoadError(null);
+        } else if (!isAbortError(roomsRes.reason)) {
+          const banner = handleApiError(roomsRes.reason, 'public');
+          setRoomsLoadError(banner?.message ?? tRef.current.problemCodes.NETWORK_ERROR);
+        }
+        setIsLoadingMap(false);
+        setHasLoadedRoomsOnce(true);
+      }
+    }
+
+    void loadInitial();
+    return () => controller.abort();
+  }, [apiClient, clearShiftRetryTimer, handleApiError, scheduleShiftRefreshRetry]);
 
   const loadBuildingOverviewRooms = useCallback(
     async (buildingCode: string, shiftCodeValue: string) => {
@@ -688,8 +828,6 @@ export function OutletMapWorkspace({
           return;
         }
         setBuildingRooms(result.rooms);
-        const firstFloor = result.rooms[0]?.floorNumber ?? 1;
-        setSelectedFloorNumber((prev) => prev ?? firstFloor);
       } catch (error) {
         if (isAbortError(error) || controller.signal.aborted || seq !== buildingRoomsSeqRef.current) {
           return;
@@ -702,12 +840,14 @@ export function OutletMapWorkspace({
   );
 
   const loadBuildingOverviewRoomsRef = useRef(loadBuildingOverviewRooms);
+  const loadFloorMapRef = useRef(loadFloorMap);
   const loadRoomDetailRef = useRef(loadRoomDetail);
 
   useEffect(() => {
     loadBuildingOverviewRoomsRef.current = loadBuildingOverviewRooms;
+    loadFloorMapRef.current = loadFloorMap;
     loadRoomDetailRef.current = loadRoomDetail;
-  }, [loadBuildingOverviewRooms, loadRoomDetail]);
+  }, [loadBuildingOverviewRooms, loadFloorMap, loadRoomDetail]);
 
   const refreshCurrentShifts = useCallback(async () => {
     clearShiftRetryTimer();
@@ -733,6 +873,7 @@ export function OutletMapWorkspace({
       const activeShiftCode = selectedShiftCodeRef.current;
       const activeLevel = levelRef.current;
       const activeRoomMap = roomMapRef.current;
+      const activeFloorNumber = selectedFloorNumberRef.current;
       const activeBuildingCode =
         selectedBuildingCodeRef.current ??
         activeRoomMap?.room.buildingCode ??
@@ -745,10 +886,15 @@ export function OutletMapWorkspace({
       ];
       if (
         activeBuildingCode &&
-        (activeLevel === 'building' || selectedBuildingCodeRef.current !== null)
+        (activeLevel === 'building' || activeLevel === 'floor' || selectedBuildingCodeRef.current !== null)
       ) {
         syncTasks.push(
           loadBuildingOverviewRoomsRef.current(activeBuildingCode, activeShiftCode),
+        );
+      }
+      if (activeLevel === 'floor' && activeBuildingCode && activeFloorNumber !== null) {
+        syncTasks.push(
+          loadFloorMapRef.current(activeBuildingCode, activeFloorNumber, activeShiftCode),
         );
       }
       if (activeLevel === 'room' && activeRoomMap) {
@@ -876,6 +1022,10 @@ export function OutletMapWorkspace({
     (buildingCode: string, syncUrl: boolean, clearSearch = false) => {
       roomDetailAbortRef.current?.abort();
       roomDetailSeqRef.current += 1;
+      floorMapAbortRef.current?.abort();
+      floorMapSeqRef.current += 1;
+      setFloorMap(null);
+      setFloorMapError(null);
 
       if (clearSearch) {
         setSearchInput('');
@@ -889,17 +1039,23 @@ export function OutletMapWorkspace({
         navigateMapUrl(`/map/${encodeURIComponent(buildingCode)}`);
       }
 
+      const currentFilters = filtersRef.current;
       if ((target && !target.powerLinkEnabled) || (isContextualBuildingCode(buildingCode) && !target)) {
         buildingRoomsAbortRef.current?.abort();
         buildingRoomsSeqRef.current += 1;
         setLevel('campus');
         setRoomMap(null);
         setContextualLandmark(buildContextualGuidance(buildingCode));
-        if (clearSearch && filters.searchQuery) {
+        if (
+          (clearSearch && currentFilters.searchQuery) ||
+          currentFilters.buildingCode !== ''
+        ) {
           const nextFilters: OutletFilterState = {
-            ...filters,
-            searchQuery: '',
+            ...currentFilters,
+            buildingCode: '',
+            ...(clearSearch ? { searchQuery: '' } : {}),
           };
+          filtersRef.current = nextFilters;
           setFilters(nextFilters);
           void refreshFilteredRooms(nextFilters, selectedShiftCode);
         }
@@ -911,10 +1067,11 @@ export function OutletMapWorkspace({
       setSelectedFloorNumber(null);
       setRoomMap(null);
       const nextFilters: OutletFilterState = {
-        ...filters,
+        ...currentFilters,
         buildingCode,
         ...(clearSearch ? { searchQuery: '' } : {}),
       };
+      filtersRef.current = nextFilters;
       setFilters(nextFilters);
       void refreshFilteredRooms(nextFilters, selectedShiftCode);
       void loadBuildingOverviewRooms(buildingCode, selectedShiftCode);
@@ -922,7 +1079,6 @@ export function OutletMapWorkspace({
     [
       buildContextualGuidance,
       buildings,
-      filters,
       handleSelectDesk,
       loadBuildingOverviewRooms,
       navigateMapUrl,
@@ -942,25 +1098,32 @@ export function OutletMapWorkspace({
     (syncUrl: boolean) => {
       roomDetailAbortRef.current?.abort();
       roomDetailSeqRef.current += 1;
+      floorMapAbortRef.current?.abort();
+      floorMapSeqRef.current += 1;
       buildingRoomsAbortRef.current?.abort();
       buildingRoomsSeqRef.current += 1;
       setLevel('campus');
+      setSelectedFloorNumber(null);
+      setFloorMap(null);
+      setFloorMapError(null);
       setRoomMap(null);
       setContextualLandmark(null);
       setSelectedBuildingCode(null);
       handleSelectDesk(null);
 
+      const currentFilters = filtersRef.current;
       if (
-        filters.buildingCode !== '' ||
-        filters.searchQuery !== '' ||
+        currentFilters.buildingCode !== '' ||
+        currentFilters.searchQuery !== '' ||
         searchInput !== ''
       ) {
         setSearchInput('');
         const nextFilters: OutletFilterState = {
-          ...filters,
+          ...currentFilters,
           buildingCode: '',
           searchQuery: '',
         };
+        filtersRef.current = nextFilters;
         setFilters(nextFilters);
         void refreshFilteredRooms(nextFilters, selectedShiftCode);
       }
@@ -970,7 +1133,6 @@ export function OutletMapWorkspace({
       }
     },
     [
-      filters,
       handleSelectDesk,
       navigateMapUrl,
       refreshFilteredRooms,
@@ -983,7 +1145,7 @@ export function OutletMapWorkspace({
     resetToCampusLevel(true);
   }, [resetToCampusLevel]);
 
-  // Sync URL (/map, /map/:buildingCode, /map/:buildingCode/:roomCode) on F5 reload or Back/Forward popstate.
+  // Sync URL (/map, /map/:buildingCode, /map/:buildingCode/floor/:floorNumber, /map/:buildingCode/:roomCode) on F5 reload or Back/Forward popstate.
   useEffect(() => {
     if (!isMapRoute) {
       return undefined;
@@ -996,8 +1158,15 @@ export function OutletMapWorkspace({
       return undefined;
     }
 
-    const paramBuilding = routeParams.buildingCode;
-    const paramRoom = routeParams.roomCode;
+    const parsedFloorFromPath = parseFloorRouteFromPathname(pathname);
+    const paramBuilding = routeParams.buildingCode ?? parsedFloorFromPath?.buildingCode;
+    const paramFloorNumber = routeParams.floorNumber
+      ? Number.parseInt(routeParams.floorNumber, 10)
+      : parsedFloorFromPath?.floorNumber;
+    const paramRoom =
+      routeParams.roomCode && routeParams.roomCode !== 'floor'
+        ? routeParams.roomCode
+        : undefined;
 
     let cancelled = false;
     async function syncFromUrl() {
@@ -1007,6 +1176,18 @@ export function OutletMapWorkspace({
       }
       // Record synced path only after surviving StrictMode/microtask cancellation so aborted runs never suppress the active sync.
       lastSyncedMapPathRef.current = pathname;
+      if (
+        paramBuilding &&
+        paramFloorNumber !== undefined &&
+        Number.isInteger(paramFloorNumber) &&
+        paramFloorNumber > 0
+      ) {
+        await loadFloorMap(paramBuilding, paramFloorNumber, selectedShiftCode, 'none');
+        if (!cancelled) {
+          void loadBuildingOverviewRooms(paramBuilding, selectedShiftCode);
+        }
+        return;
+      }
       if (paramRoom) {
         await loadRoomDetail(paramRoom, selectedShiftCode, undefined, 'none');
         if (!cancelled && paramBuilding) {
@@ -1029,33 +1210,57 @@ export function OutletMapWorkspace({
     applyBuildingSelection,
     isMapRoute,
     loadBuildingOverviewRooms,
+    loadFloorMap,
     loadRoomDetail,
     pathname,
     resetToCampusLevel,
     roomJumpTarget,
     routeParams.buildingCode,
+    routeParams.floorNumber,
     routeParams.roomCode,
     selectedShiftCode,
   ]);
 
   const handleFiltersChange = useCallback(
     (nextFilters: OutletFilterState) => {
+      const currentFilters = filtersRef.current;
+      if (level !== 'campus' && nextFilters.buildingCode !== currentFilters.buildingCode) {
+        if (nextFilters.buildingCode === '') {
+          resetToCampusLevel(true);
+        } else {
+          applyBuildingSelection(nextFilters.buildingCode, true, false);
+        }
+        return;
+      }
+      filtersRef.current = nextFilters;
       setFilters(nextFilters);
       void refreshFilteredRooms(nextFilters, selectedShiftCode);
       if (nextFilters.buildingCode && level === 'campus') {
         setSelectedBuildingCode(nextFilters.buildingCode);
         setContextualLandmark(null);
+      } else if (!nextFilters.buildingCode && level === 'campus' && !contextualLandmark) {
+        setSelectedBuildingCode(null);
       }
     },
-    [level, refreshFilteredRooms, selectedShiftCode],
+    [
+      applyBuildingSelection,
+      contextualLandmark,
+      level,
+      refreshFilteredRooms,
+      resetToCampusLevel,
+      selectedShiftCode,
+    ],
   );
 
   const handleShiftSelect = useCallback(
     (nextShiftCode: string) => {
       setSelectedShiftCode(nextShiftCode);
       void refreshFilteredRooms(filters, nextShiftCode);
-      if (selectedBuildingCode && level === 'building') {
+      if (selectedBuildingCode && (level === 'building' || level === 'floor')) {
         void loadBuildingOverviewRooms(selectedBuildingCode, nextShiftCode);
+      }
+      if (selectedBuildingCode && selectedFloorNumber !== null && level === 'floor') {
+        void loadFloorMap(selectedBuildingCode, selectedFloorNumber, nextShiftCode);
       }
       if (roomMap && level === 'room') {
         void loadRoomDetail(roomMap.room.code, nextShiftCode, selectedDeskId ?? undefined);
@@ -1065,21 +1270,46 @@ export function OutletMapWorkspace({
       filters,
       level,
       loadBuildingOverviewRooms,
+      loadFloorMap,
       loadRoomDetail,
       refreshFilteredRooms,
       roomMap,
       selectedBuildingCode,
       selectedDeskId,
+      selectedFloorNumber,
     ],
   );
 
   const handleSearchSubmit = useCallback(
     async (rawQuery: string) => {
+      const trimmedRaw = rawQuery.trim();
+      if (roomMap && trimmedRaw) {
+        const upperTrimmed = trimmedRaw.toUpperCase();
+        const normalizedDirect = normalizeDeskCode(upperTrimmed);
+        const roomPrefix = `${roomMap.room.code.toUpperCase()}-`;
+        const strippedFromRoom = upperTrimmed.startsWith(roomPrefix)
+          ? normalizeDeskCode(upperTrimmed.slice(roomPrefix.length))
+          : null;
+        const directDesk = roomMap.desks.find((d) => {
+          const normDesk = normalizeDeskCode(d.deskCode);
+          return (
+            d.deskCode.toUpperCase() === upperTrimmed ||
+            normDesk === normalizedDirect ||
+            `${roomMap.room.code}-${d.deskCode}`.toUpperCase() === upperTrimmed ||
+            (strippedFromRoom !== null && normDesk === strippedFromRoom)
+          );
+        });
+        if (directDesk) {
+          handleSelectDesk(directDesk.id);
+          return;
+        }
+      }
       const normalized = normalizeRoomSearchQuery(rawQuery);
       const nextFilters: OutletFilterState = {
         ...filters,
-        searchQuery: normalized.canonicalRoomCode || rawQuery.trim(),
+        searchQuery: normalized.canonicalRoomCode || trimmedRaw,
       };
+      filtersRef.current = nextFilters;
       setFilters(nextFilters);
 
       const searchPromise = refreshFilteredRooms(nextFilters, selectedShiftCode);
@@ -1093,9 +1323,14 @@ export function OutletMapWorkspace({
       if (guidance) {
         roomDetailAbortRef.current?.abort();
         roomDetailSeqRef.current += 1;
+        floorMapAbortRef.current?.abort();
+        floorMapSeqRef.current += 1;
         buildingRoomsAbortRef.current?.abort();
         buildingRoomsSeqRef.current += 1;
         setLevel('campus');
+        setSelectedFloorNumber(null);
+        setFloorMap(null);
+        setFloorMapError(null);
         setRoomMap(null);
         setSelectedBuildingCode(guidance.buildingCode);
         setContextualLandmark(
@@ -1112,9 +1347,14 @@ export function OutletMapWorkspace({
       if (normalized.isContextualBuilding && normalized.buildingCode) {
         roomDetailAbortRef.current?.abort();
         roomDetailSeqRef.current += 1;
+        floorMapAbortRef.current?.abort();
+        floorMapSeqRef.current += 1;
         buildingRoomsAbortRef.current?.abort();
         buildingRoomsSeqRef.current += 1;
         setLevel('campus');
+        setSelectedFloorNumber(null);
+        setFloorMap(null);
+        setFloorMapError(null);
         setRoomMap(null);
         setSelectedBuildingCode(normalized.buildingCode);
         setContextualLandmark(
@@ -1134,25 +1374,48 @@ export function OutletMapWorkspace({
           ) ?? (result.rooms.length === 1 ? result.rooms[0] : undefined);
 
         if (exactMatch) {
-          await loadRoomDetail(exactMatch.code, selectedShiftCode, undefined, 'push');
+          const detail = await loadRoomDetail(exactMatch.code, selectedShiftCode, undefined, 'push');
+          if (detail && normalized.deskCode) {
+            const targetDesk = detail.desks.find(
+              (d) => normalizeDeskCode(d.deskCode) === normalizeDeskCode(normalized.deskCode!),
+            );
+            if (targetDesk) {
+              handleSelectDesk(targetDesk.id);
+            }
+          }
           void loadBuildingOverviewRooms(exactMatch.buildingCode, selectedShiftCode);
           return;
         }
       }
 
       if (normalized.buildingCode && !normalized.isContextualBuilding) {
+        floorMapAbortRef.current?.abort();
+        floorMapSeqRef.current += 1;
+        setSelectedFloorNumber(null);
+        setFloorMap(null);
+        setFloorMapError(null);
         setSelectedBuildingCode(normalized.buildingCode);
         setContextualLandmark(null);
         setLevel('building');
+        if (nextFilters.buildingCode !== normalized.buildingCode) {
+          const syncedFilters: OutletFilterState = {
+            ...nextFilters,
+            buildingCode: normalized.buildingCode,
+          };
+          filtersRef.current = syncedFilters;
+          setFilters(syncedFilters);
+        }
         void loadBuildingOverviewRooms(normalized.buildingCode, selectedShiftCode);
       }
     },
     [
       buildContextualGuidance,
       filters,
+      handleSelectDesk,
       loadBuildingOverviewRooms,
       loadRoomDetail,
       refreshFilteredRooms,
+      roomMap,
       selectedShiftCode,
     ],
   );
@@ -1165,12 +1428,28 @@ export function OutletMapWorkspace({
     [jumpToLending, setPreferredCounterId],
   );
 
+  const effectiveBuildingCode =
+    level !== 'campus'
+      ? (selectedBuildingCode ??
+        roomMap?.room.buildingCode ??
+        floorMap?.buildingCode ??
+        (filters.buildingCode || null))
+      : null;
+
   const handleClearFilters = useCallback(() => {
     setSearchInput('');
-    setFilters(INITIAL_FILTERS);
+    const nextFilters: OutletFilterState = {
+      ...INITIAL_FILTERS,
+      buildingCode: effectiveBuildingCode ?? '',
+    };
+    filtersRef.current = nextFilters;
+    setFilters(nextFilters);
     setContextualLandmark(null);
-    void refreshFilteredRooms(INITIAL_FILTERS, selectedShiftCode);
-  }, [refreshFilteredRooms, selectedShiftCode]);
+    if (level === 'campus') {
+      setSelectedBuildingCode(null);
+    }
+    void refreshFilteredRooms(nextFilters, selectedShiftCode);
+  }, [effectiveBuildingCode, level, refreshFilteredRooms, selectedShiftCode]);
 
   const handleViewModeChange = useCallback(
     (mode: SpatialViewMode, reason: SpatialRendererReason) => {
@@ -1200,6 +1479,9 @@ export function OutletMapWorkspace({
       if (targetBuilding) {
         tasks.push(loadBuildingOverviewRooms(targetBuilding, selectedShiftCode));
       }
+      if (level === 'floor' && targetBuilding && selectedFloorNumber !== null) {
+        tasks.push(loadFloorMap(targetBuilding, selectedFloorNumber, selectedShiftCode));
+      }
       if (!options?.skipRoomMap && roomMap && level === 'room') {
         const nextDeskId =
           options?.targetDeskId !== undefined ? options.targetDeskId : selectedDeskId;
@@ -1213,12 +1495,14 @@ export function OutletMapWorkspace({
       filters,
       level,
       loadBuildingOverviewRooms,
+      loadFloorMap,
       loadRoomDetail,
       refreshBuildings,
       refreshFilteredRooms,
       roomMap,
       selectedBuildingCode,
       selectedDeskId,
+      selectedFloorNumber,
       selectedShiftCode,
     ],
   );
@@ -1440,7 +1724,7 @@ export function OutletMapWorkspace({
         });
         setReportSuccess(true);
         setActionBanner(null);
-        void syncWorkspaceAfterDeskMutation({ skipRoomMap: true });
+        await syncWorkspaceAfterDeskMutation({ skipRoomMap: true });
       } catch (error) {
         if (isAbortError(error) || signal?.aborted) {
           return;
@@ -1551,6 +1835,60 @@ export function OutletMapWorkspace({
     [handleSearchSubmit],
   );
 
+  const handleSelectFloorFromStage = useCallback(
+    (floorNum: number) => {
+      const targetBuilding =
+        selectedBuildingCode ??
+        roomMap?.room.buildingCode ??
+        (filters.buildingCode || activeBuildingCodes[0] || 'D9');
+      void loadFloorMap(targetBuilding, floorNum, selectedShiftCode, 'push');
+    },
+    [
+      activeBuildingCodes,
+      filters.buildingCode,
+      loadFloorMap,
+      roomMap,
+      selectedBuildingCode,
+      selectedShiftCode,
+    ],
+  );
+
+  const handleRetryFloorMap = useCallback(() => {
+    if (selectedBuildingCode && selectedFloorNumber !== null) {
+      void loadFloorMap(selectedBuildingCode, selectedFloorNumber, selectedShiftCode, 'none');
+    }
+  }, [loadFloorMap, selectedBuildingCode, selectedFloorNumber, selectedShiftCode]);
+
+  const codeSuggestions = useMemo<readonly CodeAutocompleteItem[]>(() => {
+    const seen = new Set<string>();
+    const items: CodeAutocompleteItem[] = [];
+    for (const r of rooms) {
+      if (!seen.has(r.code)) {
+        seen.add(r.code);
+        items.push({
+          code: r.code,
+          label: `${r.buildingCode} · ${pickLocalizedName(language, r)} (${r.freePorts ?? 0}/${r.totalPorts ?? 0})`,
+        });
+      }
+    }
+    if (roomMap) {
+      for (const desk of roomMap.desks) {
+        if (!seen.has(desk.deskCode)) {
+          seen.add(desk.deskCode);
+          items.push({
+            code: desk.deskCode,
+            label: `${roomMap.room.code}-${desk.deskCode} · ${t.outletMap.deskStatuses[desk.status]}`,
+          });
+        }
+      }
+    }
+    return items;
+  }, [language, roomMap, rooms, t.outletMap.deskStatuses]);
+
+  const isMapAuthenticated = auth.isProvided
+    ? auth.status === 'authenticated' && auth.user !== null
+    : true;
+
   const handleSelectRoomFromStage = useCallback(
     (code: string) => {
       void loadRoomDetail(code, selectedShiftCode, undefined, 'push');
@@ -1558,10 +1896,23 @@ export function OutletMapWorkspace({
     [loadRoomDetail, selectedShiftCode],
   );
 
+  const handleBackToFloor = useCallback(() => {
+    const targetBuilding = selectedBuildingCode ?? roomMap?.room.buildingCode;
+    const targetFloor = selectedFloorNumber ?? roomMap?.room.floorNumber;
+    if (targetBuilding && targetFloor !== undefined && targetFloor !== null) {
+      void loadFloorMap(targetBuilding, targetFloor, selectedShiftCode, 'push');
+    }
+  }, [loadFloorMap, roomMap, selectedBuildingCode, selectedFloorNumber, selectedShiftCode]);
+
   const handleBackToBuilding = useCallback(() => {
     roomDetailAbortRef.current?.abort();
     roomDetailSeqRef.current += 1;
+    floorMapAbortRef.current?.abort();
+    floorMapSeqRef.current += 1;
     setLevel('building');
+    setSelectedFloorNumber(null);
+    setFloorMap(null);
+    setFloorMapError(null);
     setRoomMap(null);
     handleSelectDesk(null);
     if (selectedBuildingCode) {
@@ -1588,63 +1939,12 @@ export function OutletMapWorkspace({
     jumpToLending(roomMap?.room.buildingCode ?? (selectedBuildingCode || undefined));
   }, [jumpToLending, roomMap?.room.buildingCode, selectedBuildingCode]);
 
-  const activeRoomCode = roomMap?.room.code ?? null;
-  const renderedRoomItems = useMemo(
-    () =>
-      rooms.map((room) => {
-        const isSelected = activeRoomCode === room.code;
-        const freePorts = room.freePorts ?? 0;
-        const totalPorts = room.totalPorts ?? 0;
-        return (
-          <li key={room.code}>
-            <button
-              type="button"
-              className={`pl-ws-room-card ${isSelected ? 'is-selected' : ''}`}
-              onClick={() => {
-                void loadRoomDetail(room.code, selectedShiftCode, undefined, 'push');
-                void loadBuildingOverviewRooms(room.buildingCode, selectedShiftCode);
-              }}
-            >
-              <div className="pl-ws-room-card-top">
-                <strong className="pl-tabular">{room.code}</strong>
-                <span
-                  className={`pl-chip pl-tabular ${
-                    freePorts > 0 ? 'pl-chip-up' : 'pl-chip-down'
-                  }`}
-                >
-                  {freePorts}/{totalPorts} {t.common.portsUnit}
-                </span>
-              </div>
-              <span className="pl-ws-room-name">
-                {pickLocalizedName(language, room)}
-              </span>
-              <div className="pl-ws-room-meta pl-tabular">
-                <span>{t.outletMap.roomCapacityMeta(room.capacitySeats, freePorts, totalPorts)}</span>
-                <span>{t.outletMap.noiseLevels[room.noiseLevel]}</span>
-                {room.hasNearWindow && (
-                  <span className="pl-chip">{t.outletMap.nearWindowBadge}</span>
-                )}
-              </div>
-            </button>
-          </li>
-        );
-      }),
-    [
-      activeRoomCode,
-      language,
-      loadBuildingOverviewRooms,
-      loadRoomDetail,
-      rooms,
-      selectedShiftCode,
-      t.common.portsUnit,
-      t.outletMap,
-    ],
-  );
-
   const activeDeskPortCount =
     activeDesk?.status === 'ACTIVE' && activeDeskPortInfo?.deskId === activeDesk.deskId
       ? activeDeskPortInfo.count
       : 1;
+
+  void legendSlot;
 
   return (
     <div className="pl-ws-outlet-workspace">
@@ -1659,7 +1959,9 @@ export function OutletMapWorkspace({
         />
         <OutletFilterBar
           filters={filters}
+          scopedBuildingCode={effectiveBuildingCode}
           activeBuildings={activeBuildingCodes}
+          codeSuggestions={codeSuggestions}
           searchInput={searchInput}
           onSearchInputChange={setSearchInput}
           onFiltersChange={handleFiltersChange}
@@ -1668,51 +1970,40 @@ export function OutletMapWorkspace({
         />
       </div>
 
-      <div className={`pl-ws-outlet-grid ${selectedDesk ? 'has-desk-selected' : ''}`.trim()}>
-        <aside className="pl-panel pl-ws-rooms-rail" aria-label={t.outletMap.roomsHeading(rooms.length)}>
-          <div className="pl-panel-header">
-            <h2 className="pl-panel-title">
-              <Icon name="pl-building" size={20} />
-              <span>{t.outletMap.roomsHeading(rooms.length)}</span>
-            </h2>
+      {roomsLoadError && (
+        <div className="pl-alert" role="alert">
+          <p className="pl-alert-body">{roomsLoadError}</p>
+          <button
+            type="button"
+            className="pl-btn pl-btn-primary pl-ws-compact-btn"
+            onClick={() => void refreshFilteredRooms(filters, selectedShiftCode)}
+          >
+            {t.common.retry}
+          </button>
+        </div>
+      )}
+
+      {hasLoadedRoomsOnce && !roomsLoadError && rooms.length === 0 && !isLoadingMap && (
+        <div className="pl-panel pl-ws-empty-state" role="status">
+          <h3 className="pl-ws-empty-title">{t.outletMap.emptyRoomsTitle}</h3>
+          <p className="pl-note">{t.outletMap.emptyRoomsBody}</p>
+          <div className="pl-ws-empty-actions">
+            <button type="button" className="pl-btn" onClick={handleClearFilters}>
+              {t.common.clear}
+            </button>
+            <button
+              type="button"
+              className="pl-btn pl-btn-primary"
+              onClick={() => jumpToLending(filters.buildingCode || undefined)}
+            >
+              <Icon name="pl-power-bank" size={16} />
+              <span>{t.nav.tabLending}</span>
+            </button>
           </div>
+        </div>
+      )}
 
-          {roomsLoadError ? (
-            <div className="pl-alert" role="alert">
-              <p className="pl-alert-body">{roomsLoadError}</p>
-              <button
-                type="button"
-                className="pl-btn pl-btn-primary"
-                onClick={() => void refreshFilteredRooms(filters, selectedShiftCode)}
-              >
-                {t.common.retry}
-              </button>
-            </div>
-          ) : rooms.length === 0 ? (
-            <div className="pl-ws-empty-state">
-              <h3 className="pl-ws-empty-title">{t.outletMap.emptyRoomsTitle}</h3>
-              <p className="pl-note">{t.outletMap.emptyRoomsBody}</p>
-              <div className="pl-ws-empty-actions">
-                <button type="button" className="pl-btn" onClick={handleClearFilters}>
-                  {t.common.clear}
-                </button>
-                <button
-                  type="button"
-                  className="pl-btn pl-btn-primary"
-                  onClick={() => jumpToLending(filters.buildingCode || undefined)}
-                >
-                  <Icon name="pl-power-bank" size={16} />
-                  <span>{t.nav.tabLending}</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <ul className="pl-ws-room-list">
-              {renderedRoomItems}
-            </ul>
-          )}
-        </aside>
-
+      <div className={`pl-ws-outlet-grid ${selectedDesk ? 'has-desk-selected' : ''}`.trim()}>
         <div className="pl-ws-stage-column">
           <SpatialStage
             level={level}
@@ -1722,9 +2013,12 @@ export function OutletMapWorkspace({
             selectedBuildingCode={selectedBuildingCode}
             onSelectBuilding={handleSelectBuilding}
             selectedFloorNumber={selectedFloorNumber}
-            onSelectFloor={setSelectedFloorNumber}
+            onSelectFloor={handleSelectFloorFromStage}
             buildingRooms={stageRooms}
             buildingCounters={buildingCounters}
+            floorMapRooms={floorMap?.rooms ?? []}
+            floorMapError={floorMapError}
+            onRetryFloorMap={handleRetryFloorMap}
             selectedRoom={selectedRoomForStage}
             desks={enrichedDesks}
             selectedDeskId={selectedDeskId}
@@ -1734,6 +2028,7 @@ export function OutletMapWorkspace({
             onSelectCounter={handleSelectCounter}
             onBackToCampus={handleBackToCampus}
             onBackToBuilding={handleBackToBuilding}
+            onBackToFloor={handleBackToFloor}
             onJumpToNearestActive={handleJumpToNearestActive}
             contextualLandmark={contextualLandmark}
             hasActiveDeskFilter={hasActiveDeskFilter}
@@ -1742,6 +2037,20 @@ export function OutletMapWorkspace({
             isCollapsedMobile={isCollapsedMobile}
             onToggleCollapseMobile={handleToggleCollapseMobile}
           />
+
+          {level === 'room' && viewMode === '3d' && roomMap?.room.isEstimated === true && (
+            <div className="pl-panel pl-ws-room-estimated-strip" role="note">
+              <span
+                className="pl-bp-estimated-badge"
+                data-testid="room-estimated-badge"
+              >
+                {t.outletMap.estimatedBadge}
+              </span>
+              <span className="pl-note pl-ws-compact-note">
+                {t.outletMap.estimatedNote}
+              </span>
+            </div>
+          )}
 
           {(isRoomOutOfOutlets || isDeskFilterEmpty) && roomMap && (
             <section
@@ -1859,6 +2168,7 @@ export function OutletMapWorkspace({
             activeDesk={activeDesk}
             activeDeskPortCount={activeDeskPortCount}
             shiftsData={shiftsData}
+            isAuthenticated={isMapAuthenticated}
             onClose={handleCloseInspector}
             onCheckIn={handleCheckIn}
             onSwitchDesk={handleSwitchDesk}
@@ -1872,7 +2182,6 @@ export function OutletMapWorkspace({
             reportSuccess={reportSuccess}
             rateLimitRemainingSeconds={rateLimitRemainingSeconds}
           />
-          {legendSlot}
         </div>
       </div>
     </div>

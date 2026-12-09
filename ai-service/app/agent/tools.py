@@ -6,7 +6,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
@@ -242,6 +242,15 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
                     "buildingCode": {"type": "string", "description": "Building code e.g. D9, TC, D4, TQB."},
                     "needExtensionCord": {"type": "boolean", "default": False},
                     "laptopBatteryPercent": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "requestedLoanMinutes": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 480,
+                        "description": (
+                            "Optional requested loan duration in minutes (multiple of 30, default presets "
+                            "30, 60, 90, 120 up to configured max; defaults to 120 when omitted)."
+                        ),
+                    },
                 },
             },
         },
@@ -305,7 +314,8 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
             "name": "extend_loan",
             "description": (
                 "Extend ('gia han' / 'gia hạn') the student's active 100W power-bank loan by 30 or "
-                "60 minutes. Call immediately when an ACTIVE loan exists to emit a confirmation card."
+                "60 minutes. Extension is only allowed within the final 5 minutes before dueAt; call "
+                "when an eligible ACTIVE loan is within the extension window to emit a confirmation card."
             ),
             "parameters": {
                 "type": "object",
@@ -431,6 +441,15 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
                     "counterCode": {"type": "string"},
                     "holdId": {"type": "integer", "minimum": 1},
                     "needExtensionCord": {"type": "boolean"},
+                    "requestedLoanMinutes": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 480,
+                        "description": (
+                            "Optional loan duration in minutes (multiple of 30, default presets "
+                            "30, 60, 90, 120 up to configured max)."
+                        ),
+                    },
                 },
                 "required": ["studentCodeOrQr"],
             },
@@ -1549,6 +1568,16 @@ async def execute_tool_call(
                         "laptopBatteryPercent must be an integer between 0 and 100."
                     )
 
+            raw_req_mins = args.get("requestedLoanMinutes")
+            requested_loan_minutes: int | None = None
+            if raw_req_mins is not None:
+                max_loan_mins, _ = await _resolve_lending_policy(bc, language)
+                requested_loan_minutes, req_err = _parse_requested_loan_minutes(
+                    raw_req_mins, max_minutes=max_loan_mins
+                )
+                if req_err is not None:
+                    return _validation_error_outcome(req_err)
+
             counter_obj, is_unambiguous = await _resolve_counter(
                 bc,
                 counter_id=parsed_cid,
@@ -1606,13 +1635,15 @@ async def execute_tool_call(
                     links=[{"label": "100W Lending", "to": "/lending"}],
                 )
 
-            params = {
+            params: dict[str, Any] = {
                 "counterId": resolved_id,
                 "counterCode": resolved_code,
                 "needExtensionCord": need_cord,
                 "laptopBatteryPercent": batt_pct,
             }
-            summary = _pending_summary_hold(resolved_code, need_cord, language)
+            if requested_loan_minutes is not None:
+                params["requestedLoanMinutes"] = requested_loan_minutes
+            summary = _pending_summary_hold(resolved_code, need_cord, language, requested_loan_minutes)
             return ToolOutcome(
                 output={
                     "pendingConfirmation": True,
@@ -1734,10 +1765,22 @@ async def execute_tool_call(
 
             raw_loan_id = args.get("loanId")
             loan_id: int | None = None
+            active_loan: dict[str, Any] | None = None
             if raw_loan_id is not None:
                 loan_id = _parse_positive_int(raw_loan_id)
                 if loan_id is None:
                     return _validation_error_outcome("loanId must be a positive integer.")
+                if hasattr(bc, "get_my_lending_status"):
+                    try:
+                        lending = await bc.get_my_lending_status(raw_token, language=language)
+                        candidate = lending.get("activeLoan")
+                        if (
+                            isinstance(candidate, dict)
+                            and _parse_positive_int(candidate.get("loanId")) == loan_id
+                        ):
+                            active_loan = candidate
+                    except BackendApiError:
+                        active_loan = None
             else:
                 lending = await bc.get_my_lending_status(raw_token, language=language)
                 active_loan = lending.get("activeLoan")
@@ -1753,6 +1796,15 @@ async def execute_tool_call(
                 loan_id = _parse_positive_int(active_loan.get("loanId"))
                 if loan_id is None:
                     return _validation_error_outcome("Active loanId is invalid.")
+
+            if isinstance(active_loan, dict) and isinstance(active_loan.get("dueAt"), str):
+                _, extension_window_minutes = await _resolve_lending_policy(bc, language)
+                window_err = _check_extension_window(
+                    active_loan["dueAt"],
+                    extension_window_minutes=extension_window_minutes,
+                )
+                if window_err is not None:
+                    return window_err
 
             params = {"loanId": loan_id, "extendMinutes": chosen_minutes}
             summary = _pending_summary_extend(chosen_minutes, language)
@@ -2271,6 +2323,14 @@ def _validate_staff_mutation_args(
             cleaned["holdId"] = hold_id
         if args.get("needExtensionCord") is not None and not isinstance(args.get("needExtensionCord"), bool):
             return {}, "needExtensionCord must be a boolean."
+        if args.get("requestedLoanMinutes") is not None:
+            req_mins, req_err = _parse_requested_loan_minutes(
+                args.get("requestedLoanMinutes"),
+                max_minutes=_MAX_LOAN_DURATION_UPPER_BOUND,
+            )
+            if req_err is not None or req_mins is None:
+                return {}, req_err or "Invalid requestedLoanMinutes."
+            cleaned["requestedLoanMinutes"] = req_mins
         return cleaned, None
 
     if tool_name in ("staff_return", "staff_swap"):
@@ -2491,13 +2551,28 @@ async def execute_confirmed_action(
                     language,
                     "laptopBatteryPercent",
                 )
-        result = await bc.create_hold(
-            raw_token,
-            counter_id=counter_id,
-            need_extension_cord=bool(params.get("needExtensionCord", False)),
-            laptop_battery_percent=batt_pct,
-            language=language,
-        )
+        raw_req_mins = params.get("requestedLoanMinutes")
+        requested_loan_minutes: int | None = None
+        if raw_req_mins is not None:
+            max_loan_mins, _ = await _resolve_lending_policy(bc, language)
+            requested_loan_minutes, req_err = _parse_requested_loan_minutes(
+                raw_req_mins, max_minutes=max_loan_mins
+            )
+            if req_err is not None or requested_loan_minutes is None:
+                _raise_validation_error(
+                    req_err or "Invalid requestedLoanMinutes.",
+                    language,
+                    "requestedLoanMinutes",
+                )
+        create_kwargs: dict[str, Any] = {
+            "counter_id": counter_id,
+            "need_extension_cord": bool(params.get("needExtensionCord", False)),
+            "laptop_battery_percent": batt_pct,
+            "language": language,
+        }
+        if requested_loan_minutes is not None:
+            create_kwargs["requested_loan_minutes"] = requested_loan_minutes
+        result = await bc.create_hold(raw_token, **create_kwargs)
         links.append({"label": "100W Lending", "to": "/lending"})
         msg = _confirmed_message_hold(result, language)
         return result, ["lending"], links, msg
@@ -2616,14 +2691,16 @@ async def execute_confirmed_action(
             _raise_validation_error(err, language, "studentCodeOrQr")
         if counter_id is None:
             _raise_validation_error("counterId (> 0) is required for staff_checkout.", language, "counterId")
-        result = await bc.staff_checkout(
-            raw_token,
-            student_code_or_qr=validated["studentCodeOrQr"],
-            counter_id=counter_id,
-            hold_id=validated.get("holdId"),
-            need_extension_cord=validated.get("needExtensionCord"),
-            language=language,
-        )
+        checkout_kwargs: dict[str, Any] = {
+            "student_code_or_qr": validated["studentCodeOrQr"],
+            "counter_id": counter_id,
+            "hold_id": validated.get("holdId"),
+            "need_extension_cord": validated.get("needExtensionCord"),
+            "language": language,
+        }
+        if validated.get("requestedLoanMinutes") is not None:
+            checkout_kwargs["requested_loan_minutes"] = validated["requestedLoanMinutes"]
+        result = await bc.staff_checkout(raw_token, **checkout_kwargs)
         links.append({"label": "Staff Terminal", "to": "/staff"})
         return result, ["lending"], links, "Battery checkout completed."
 
@@ -2708,15 +2785,96 @@ async def execute_confirmed_action(
     raise ValueError(f"Unsupported confirmed tool: {tool_name}")
 
 
-def _pending_summary_hold(counter_code: str, need_cord: bool, lang: str) -> str:
+def _pending_summary_hold(
+    counter_code: str,
+    need_cord: bool,
+    lang: str,
+    requested_loan_minutes: int | None = None,
+) -> str:
     if lang == "en":
         cord = " + extension cord" if need_cord else ""
-        return f"Hold a 100W power bank{cord} at counter {counter_code} for 5 minutes"
+        dur = f" ({requested_loan_minutes}m loan)" if requested_loan_minutes is not None else ""
+        return f"Hold a 100W power bank{cord} at counter {counter_code} for 5 minutes{dur}"
     if lang == "ja":
         cord = "（延長コード付き）" if need_cord else ""
-        return f"カウンター {counter_code} で100Wバッテリー{cord}を5分間予約"
+        dur = f"（貸出 {requested_loan_minutes} 分）" if requested_loan_minutes is not None else ""
+        return f"カウンター {counter_code} で100Wバッテリー{cord}を5分間予約{dur}"
     cord = " + dây nối dài" if need_cord else ""
-    return f"Giữ chỗ pin 100W{cord} tại quầy {counter_code} trong 5 phút"
+    dur = f" (mượn {requested_loan_minutes} phút)" if requested_loan_minutes is not None else ""
+    return f"Giữ chỗ pin 100W{cord} tại quầy {counter_code} trong 5 phút{dur}"
+
+
+_DEFAULT_MAX_LOAN_DURATION_MINUTES = 120
+_DEFAULT_EXTENSION_WINDOW_MINUTES = 5
+_MIN_LOAN_DURATION_MINUTES = 30
+_MAX_LOAN_DURATION_UPPER_BOUND = 480
+
+
+async def _resolve_lending_policy(bc: BackendClient, language: str) -> tuple[int, int]:
+    max_duration = _DEFAULT_MAX_LOAN_DURATION_MINUTES
+    ext_window = _DEFAULT_EXTENSION_WINDOW_MINUTES
+    if hasattr(bc, "get_lending_policy"):
+        try:
+            policy = await bc.get_lending_policy(language=language)
+            if isinstance(policy, dict):
+                raw_max = _parse_positive_int(policy.get("maxLoanDurationMinutes"))
+                if raw_max is not None and 60 <= raw_max <= _MAX_LOAN_DURATION_UPPER_BOUND:
+                    max_duration = raw_max
+                raw_ext = _parse_positive_int(policy.get("extensionWindowMinutes"))
+                if raw_ext is not None and 1 <= raw_ext <= 30:
+                    ext_window = raw_ext
+        except BackendApiError:
+            pass
+    return max_duration, ext_window
+
+
+def _parse_requested_loan_minutes(raw_value: Any, *, max_minutes: int) -> tuple[int | None, str | None]:
+    if raw_value is None:
+        return None, None
+    parsed = _parse_positive_int(raw_value)
+    if (
+        parsed is None
+        or parsed < _MIN_LOAN_DURATION_MINUTES
+        or parsed > max_minutes
+        or parsed % _MIN_LOAN_DURATION_MINUTES != 0
+    ):
+        return (
+            None,
+            f"requestedLoanMinutes must be a multiple of 30 between 30 and {max_minutes}.",
+        )
+    return parsed, None
+
+
+def _check_extension_window(
+    due_at_raw: str,
+    *,
+    extension_window_minutes: int,
+    now: datetime | None = None,
+) -> ToolOutcome | None:
+    try:
+        due_at = datetime.fromisoformat(due_at_raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if due_at.tzinfo is None:
+        due_at = due_at.replace(tzinfo=UTC)
+    current = now or datetime.now(UTC)
+    remaining = due_at - current
+    if remaining > timedelta(minutes=extension_window_minutes):
+        return ToolOutcome(
+            output={
+                "error": True,
+                "code": "EXTENSION_WINDOW_NOT_OPEN",
+                "extensionWindowMinutes": extension_window_minutes,
+                "dueAt": due_at_raw,
+                "detail": (
+                    f"Loan extension opens only when <= {extension_window_minutes} minutes remain "
+                    "before dueAt."
+                ),
+            },
+            is_error=True,
+            links=[{"label": "100W Lending", "to": "/lending"}],
+        )
+    return None
 
 
 def _pending_summary_checkin(room_code: str | None, desk_code: str, lang: str) -> str:

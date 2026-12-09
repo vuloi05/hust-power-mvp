@@ -14,6 +14,8 @@
   padding: var(--pl-space-5);
   background-color: var(--pl-bg-canvas);
   color: var(--pl-text-primary);
+  pointer-events: none;
+  user-select: none;
   opacity: 1;
   transition:
     opacity var(--pl-splash-exit-ms) var(--pl-ease-standard),
@@ -41,28 +43,6 @@
       color-mix(in srgb, var(--pl-brand-accent) 9%, transparent) 0%,
       transparent 72%
     );
-}
-
-.pl-splash-skip-btn {
-  position: absolute;
-  top: calc(var(--pl-space-4) + env(safe-area-inset-top, 0px));
-  right: calc(var(--pl-space-4) + env(safe-area-inset-right, 0px));
-  z-index: 2;
-  min-width: var(--pl-control-h);
-  min-height: var(--pl-control-h);
-  padding: var(--pl-space-2) var(--pl-space-3);
-  border-radius: var(--pl-radius-pill);
-  border-color: var(--pl-border-control);
-  background-color: var(--pl-bg-surface);
-  color: var(--pl-text-primary);
-  box-shadow: var(--pl-shadow-sm);
-}
-
-.pl-splash-skip-btn:hover {
-  background-color: var(--pl-brand-subtle);
-  border-color: var(--pl-brand-primary);
-  color: var(--pl-brand-subtle-fg);
-  box-shadow: var(--pl-shadow-hover);
 }
 
 .pl-splash-stage {
@@ -220,11 +200,6 @@
   .pl-splash-emblem-stage {
     width: 112px;
     height: 112px;
-  }
-
-  .pl-splash-skip-btn {
-    top: var(--pl-space-3);
-    right: var(--pl-space-3);
   }
 }
 

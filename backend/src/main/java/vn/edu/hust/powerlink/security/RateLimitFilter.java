@@ -32,12 +32,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
     private static final String AUTH_PREFIX = "/api/v1/auth";
     private static final String AUTH_ME_PATH = "/api/v1/auth/me";
+    private static final String AUTH_SESSION_PATH = "/api/v1/auth/session";
     private static final String AUTH_PROVIDERS_PATH = "/api/v1/auth/providers";
     private static final String LOGIN_PATH = "/api/v1/auth/login";
     private static final String STAFF_LOGIN_PATH = "/api/v1/auth/staff-login";
     private static final String FORGOT_PASSWORD_PATH = "/api/v1/auth/forgot-password";
     private static final String RESET_PASSWORD_PATH = "/api/v1/auth/reset-password";
+    private static final String RESEND_VERIFICATION_PATH = "/api/v1/auth/resend-verification";
+    private static final String CHANGE_PASSWORD_PATH = "/api/v1/auth/change-password";
     private static final String STAFF_LOAN_LOOKUP_PATH = "/api/v1/staff/loans/lookup";
+    private static final String STUDENT_LENDING_EVENTS_PATH = "/api/v1/me/lending/events";
     private static final String KEY_IP_SEP = ":ip:";
     private static final String KEY_STU_SEP = ":stu:";
     private static final String KEY_USR_SEP = ":usr:";
@@ -76,6 +80,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return true;
         }
         String uri = request.getRequestURI();
+        if (STUDENT_LENDING_EVENTS_PATH.equals(uri) && HttpMethod.GET.matches(request.getMethod())) {
+            // SSE stream capacity and abuse bounds are enforced per student by StudentLendingEventBroker.
+            return true;
+        }
         return uri == null
                 || "/api/health".equals(uri)
                 || "/actuator/health".equals(uri)
@@ -93,7 +101,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
         String method = request.getMethod();
 
         if (uri != null && uri.startsWith(AUTH_PREFIX)
-                && !AUTH_ME_PATH.equals(uri) && !AUTH_PROVIDERS_PATH.equals(uri)) {
+                && !(AUTH_ME_PATH.equals(uri) && HttpMethod.GET.matches(method))
+                && !(AUTH_SESSION_PATH.equals(uri)
+                        && (HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method)))
+                && !AUTH_PROVIDERS_PATH.equals(uri)) {
             BucketGroup authGroup = resolveAuthBucketGroup(uri);
             ConsumptionProbe authProbe = consume(authGroup.name() + KEY_IP_SEP + clientIp, authGroup);
             if (!authProbe.isConsumed()) {
@@ -257,6 +268,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
                     properties.effectivePasswordResetRefillTokens(),
                     properties.effectivePasswordResetRefillSeconds()
             );
+            case CHANGE_PASSWORD -> buildConfig(
+                    properties.effectiveChangePasswordCapacity(),
+                    properties.effectiveChangePasswordRefillTokens(),
+                    properties.effectiveChangePasswordRefillSeconds()
+            );
             case WRITE -> buildConfig(
                     properties.writeCapacity(),
                     properties.writeRefillTokens(),
@@ -299,8 +315,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (LOGIN_PATH.equals(uri) || uri.startsWith(STAFF_LOGIN_PATH)) {
             return BucketGroup.STAFF_LOGIN;
         }
-        if (FORGOT_PASSWORD_PATH.equals(uri) || RESET_PASSWORD_PATH.equals(uri)) {
+        if (FORGOT_PASSWORD_PATH.equals(uri)
+                || RESET_PASSWORD_PATH.equals(uri)
+                || RESEND_VERIFICATION_PATH.equals(uri)) {
             return BucketGroup.PASSWORD_RESET;
+        }
+        if (CHANGE_PASSWORD_PATH.equals(uri)) {
+            return BucketGroup.CHANGE_PASSWORD;
         }
         return BucketGroup.AUTH;
     }
@@ -312,6 +333,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         AUTH,
         STAFF_LOGIN,
         PASSWORD_RESET,
+        CHANGE_PASSWORD,
         WRITE,
         WRITE_IP,
         STAFF_WRITE,

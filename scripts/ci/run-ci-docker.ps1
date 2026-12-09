@@ -14,7 +14,8 @@ Get-ChildItem Env: | Where-Object {
 $isNativeLinux = $false
 if ($IsLinux) {
     $procVersion = if (Test-Path '/proc/version') { Get-Content '/proc/version' -Raw } else { '' }
-    if ($procVersion -notmatch 'microsoft|wsl') {
+    $isWsl = (Test-Path '/proc/sys/fs/binfmt_misc/WSLInterop') -or (-not [string]::IsNullOrEmpty($env:WSL_DISTRO_NAME)) -or ($procVersion -match 'wsl')
+    if (-not $isWsl) {
         $isNativeLinux = $true
     }
 }

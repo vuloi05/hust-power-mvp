@@ -60,6 +60,36 @@ public class AuthRateLimiter {
         );
     }
 
+    public void checkChangePasswordIdentifier(String identifier) {
+        consume(
+                "chgpwd",
+                identifier,
+                properties.effectiveChangePasswordCapacity(),
+                properties.effectiveChangePasswordRefillTokens(),
+                properties.effectiveChangePasswordRefillSeconds()
+        );
+    }
+
+    public void checkAvatarUploadIdentifier(String identifier) {
+        consume(
+                "avatar",
+                identifier,
+                properties.effectiveChangePasswordCapacity(),
+                properties.effectiveChangePasswordRefillTokens(),
+                properties.effectiveChangePasswordRefillSeconds()
+        );
+    }
+
+    public void checkEmailVerificationIdentifier(String identifier) {
+        consume(
+                "verify",
+                identifier,
+                properties.effectiveEmailVerificationCapacity(),
+                properties.effectiveEmailVerificationRefillTokens(),
+                properties.effectiveEmailVerificationRefillSeconds()
+        );
+    }
+
     private void consume(
             String scope,
             String rawIdentifier,

@@ -13,8 +13,6 @@ import java.time.Instant;
 public class AppUserEntity {
 
     public static final String PROVIDER_LOCAL = "LOCAL";
-    public static final String PROVIDER_GOOGLE = "GOOGLE";
-    public static final String PROVIDER_LOCAL_AND_GOOGLE = "LOCAL_AND_GOOGLE";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -38,11 +36,14 @@ public class AppUserEntity {
     @Column(name = "email", length = 160)
     private String email;
 
+    @Column(name = "email_verified", nullable = false)
+    private boolean emailVerified;
+
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
+
     @Column(name = "auth_provider", nullable = false, length = 32)
     private String authProvider = PROVIDER_LOCAL;
-
-    @Column(name = "google_sub", length = 128)
-    private String googleSub;
 
     @Column(name = "must_set_password", nullable = false)
     private boolean mustSetPassword;
@@ -52,6 +53,9 @@ public class AppUserEntity {
 
     @Column(name = "avatar_url", length = 500)
     private String avatarUrl;
+
+    @Column(name = "avatar_public_id", length = 255)
+    private String avatarPublicId;
 
     @Column(name = "assigned_counter_id")
     private Long assignedCounterId;
@@ -104,6 +108,10 @@ public class AppUserEntity {
         return username;
     }
 
+    public void setUsername(String username) {
+        this.username = username;
+    }
+
     public String getPasswordHash() {
         return passwordHash;
     }
@@ -144,20 +152,28 @@ public class AppUserEntity {
         this.email = email;
     }
 
+    public boolean isEmailVerified() {
+        return emailVerified;
+    }
+
+    public void setEmailVerified(boolean emailVerified) {
+        this.emailVerified = emailVerified;
+    }
+
+    public Instant getEmailVerifiedAt() {
+        return emailVerifiedAt;
+    }
+
+    public void setEmailVerifiedAt(Instant emailVerifiedAt) {
+        this.emailVerifiedAt = emailVerifiedAt;
+    }
+
     public String getAuthProvider() {
         return authProvider;
     }
 
     public void setAuthProvider(String authProvider) {
         this.authProvider = authProvider;
-    }
-
-    public String getGoogleSub() {
-        return googleSub;
-    }
-
-    public void setGoogleSub(String googleSub) {
-        this.googleSub = googleSub;
     }
 
     public boolean isMustSetPassword() {
@@ -182,6 +198,14 @@ public class AppUserEntity {
 
     public void setAvatarUrl(String avatarUrl) {
         this.avatarUrl = avatarUrl;
+    }
+
+    public String getAvatarPublicId() {
+        return avatarPublicId;
+    }
+
+    public void setAvatarPublicId(String avatarPublicId) {
+        this.avatarPublicId = avatarPublicId;
     }
 
     public Long getAssignedCounterId() {

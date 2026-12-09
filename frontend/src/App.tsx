@@ -19,11 +19,14 @@ import type { AdminSection } from './features/admin/AdminLayout';
 import { AiRobotTrigger } from './features/ai-assistant/AiRobotTrigger';
 import {
   AuthProvider,
+  ChangePasswordModal,
   ForbiddenPage,
   ForgotPasswordPage,
   LoginPage,
   NotFoundPage,
   PasswordSetupModal,
+  ProfileModal,
+  VerifyEmailPage,
   getRoleHomeRoute,
   useAuth,
 } from './features/auth';
@@ -134,7 +137,7 @@ function RootRedirect() {
     return <Navigate to={getRoleHomeRoute(auth.user.role)} replace />;
   }
 
-  return <Navigate to="/login" replace />;
+  return <Navigate to="/map" replace />;
 }
 
 interface WorkspaceShellProps {
@@ -155,10 +158,16 @@ function WorkspaceShell({
   const { t } = useI18n();
   const auth = useAuth();
 
-  const [isGuideOpen, setIsGuideOpen] = useState<boolean>(
-    () => auth.user?.role === 'STUDENT' && !readOnboardingDismissed(),
+  const [guideDismissedSession, setGuideDismissedSession] = useState<boolean>(() =>
+    readOnboardingDismissed(),
   );
+  const [guideForceOpen, setGuideForceOpen] = useState<boolean>(false);
+  const isGuideOpen =
+    guideForceOpen ||
+    (auth.status === 'authenticated' && auth.user?.role === 'STUDENT' && !guideDismissedSession);
   const [isLegendModalOpen, setIsLegendModalOpen] = useState<boolean>(false);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
+  const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState<boolean>(false);
   const isGuideModalOpen = isGuideOpen && !auth.user?.mustSetPassword;
 
   // Distinguish OnboardingGuide's 180ms AnimatePresence exit snapshot from an active modal
@@ -174,7 +183,8 @@ function WorkspaceShell({
   }, [isGuideModalOpen]);
 
   const handleCloseGuide = useCallback((markDismissed: boolean) => {
-    setIsGuideOpen(false);
+    setGuideForceOpen(false);
+    setGuideDismissedSession(true);
     if (markDismissed) {
       writeOnboardingDismissed(true);
     }
@@ -219,12 +229,28 @@ function WorkspaceShell({
         isSigningOut={auth.isSigningOut}
         onOpenGuide={() => {
           onCloseAiAssistant();
-          setIsGuideOpen(true);
+          setGuideForceOpen(true);
         }}
         onOpenLegend={() => {
           onCloseAiAssistant();
           setIsLegendModalOpen(true);
         }}
+        onOpenProfile={
+          auth.status === 'authenticated' && auth.user
+            ? () => {
+                onCloseAiAssistant();
+                setIsProfileModalOpen(true);
+              }
+            : undefined
+        }
+        onOpenChangePassword={
+          auth.status === 'authenticated' && auth.user
+            ? () => {
+                onCloseAiAssistant();
+                setIsChangePasswordModalOpen(true);
+              }
+            : undefined
+        }
         onOpenAiAssistant={onOpenAiAssistant}
         isAiAssistantOpen={isAiOpen}
       />
@@ -292,6 +318,16 @@ function WorkspaceShell({
         isOpen={isLegendModalOpen}
         onClose={() => setIsLegendModalOpen(false)}
       />
+
+      <ProfileModal
+        isOpen={isProfileModalOpen}
+        onClose={() => setIsProfileModalOpen(false)}
+      />
+
+      <ChangePasswordModal
+        isOpen={isChangePasswordModalOpen}
+        onClose={() => setIsChangePasswordModalOpen(false)}
+      />
     </div>
   );
 }
@@ -304,6 +340,7 @@ interface WorkspaceRouteRule {
 const WORKSPACE_ROUTE_RULES: readonly WorkspaceRouteRule[] = [
   { pattern: '/map', allowedRoles: ['STUDENT', 'ADMIN'] },
   { pattern: '/map/:buildingCode', allowedRoles: ['STUDENT', 'ADMIN'] },
+  { pattern: '/map/:buildingCode/floor/:floorNumber', allowedRoles: ['STUDENT', 'ADMIN'] },
   { pattern: '/map/:buildingCode/:roomCode', allowedRoles: ['STUDENT', 'ADMIN'] },
   { pattern: '/lending', allowedRoles: ['STUDENT', 'ADMIN'] },
   { pattern: '/staff', allowedRoles: ['STAFF', 'ADMIN'] },
@@ -329,6 +366,13 @@ function isWorkspacePath(pathname: string, userRole?: UserRole | null): boolean 
 }
 
 function resolveAiUiContext(pathname: string): AiChatContext {
+  const floorMatch = matchRoutePattern('/map/:buildingCode/floor/:floorNumber', pathname);
+  if (floorMatch) {
+    return {
+      currentRoute: pathname,
+      buildingCode: floorMatch.buildingCode,
+    };
+  }
   const roomMatch = matchRoutePattern('/map/:buildingCode/:roomCode', pathname);
   if (roomMatch) {
     return {
@@ -361,7 +405,9 @@ function HustPowerRouterApp() {
     auth.status === 'authenticated' && auth.user?.mustSetPassword === true;
 
   useEffect(() => {
-    if (auth.status === 'unauthenticated') {
+    const isPublicRoute =
+      pathname === '/map' || pathname.startsWith('/map/') || pathname === '/lending';
+    if (auth.status === 'unauthenticated' && !isPublicRoute) {
       return;
     }
     if (pathname === '/map' || pathname.startsWith('/map/')) {
@@ -458,7 +504,9 @@ function HustPowerRouterApp() {
 
   const aiUiContext = useMemo(() => resolveAiUiContext(pathname), [pathname]);
   const canUseAiAssistant = inAuthorizedWorkspace && !isPasswordSetupActive;
-  const hasMobileNav = inAuthorizedWorkspace;
+  const isPublicBrowsePath =
+    pathname === '/map' || pathname.startsWith('/map/') || pathname === '/lending';
+  const hasMobileNav = inAuthorizedWorkspace || isPublicBrowsePath;
   const statusSummary = deriveCrossModeStatusSummary(
     workspace.activeDesk,
     workspace.lendingStatus.activeHold,
@@ -471,25 +519,16 @@ function HustPowerRouterApp() {
     (statusSummary.deskActive || statusSummary.lendingKind !== 'none');
 
   const renderMapRoute = () => (
-    <RoleGuard allowedRoles={['STUDENT', 'ADMIN']}>
-      <WorkspaceShell
-        workspace={workspace}
-        onOpenAiAssistant={canUseAiAssistant ? handleOpenAiFromHeader : undefined}
-        onCloseAiAssistant={handleCloseAi}
-        isAiOpen={isAiOpen}
-      >
-        <Suspense fallback={<RouteLoadingFallback />}>
-          <LazyOutletMapWorkspace
-            workspace={workspace}
-            legendSlot={
-              <div className="pl-ws-desktop-legend-dock">
-                <MapLegend4Channel variant="dock" />
-              </div>
-            }
-          />
-        </Suspense>
-      </WorkspaceShell>
-    </RoleGuard>
+    <WorkspaceShell
+      workspace={workspace}
+      onOpenAiAssistant={canUseAiAssistant ? handleOpenAiFromHeader : undefined}
+      onCloseAiAssistant={handleCloseAi}
+      isAiOpen={isAiOpen}
+    >
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <LazyOutletMapWorkspace workspace={workspace} />
+      </Suspense>
+    </WorkspaceShell>
   );
 
   const renderAdminRoute = (section: AdminSection) => (
@@ -521,24 +560,29 @@ function HustPowerRouterApp() {
         <ForgotPasswordPage theme={workspace.theme} onToggleTheme={workspace.toggleTheme} />
       ),
     },
+    {
+      path: '/verify-email',
+      element: (
+        <VerifyEmailPage theme={workspace.theme} onToggleTheme={workspace.toggleTheme} />
+      ),
+    },
     { path: '/map', element: renderMapRoute() },
     { path: '/map/:buildingCode', element: renderMapRoute() },
+    { path: '/map/:buildingCode/floor/:floorNumber', element: renderMapRoute() },
     { path: '/map/:buildingCode/:roomCode', element: renderMapRoute() },
     {
       path: '/lending',
       element: (
-        <RoleGuard allowedRoles={['STUDENT', 'ADMIN']}>
-          <WorkspaceShell
-            workspace={workspace}
-            onOpenAiAssistant={canUseAiAssistant ? handleOpenAiFromHeader : undefined}
-            onCloseAiAssistant={handleCloseAi}
-            isAiOpen={isAiOpen}
-          >
-            <Suspense fallback={<RouteLoadingFallback />}>
-              <LazyLendingWorkspace workspace={workspace} />
-            </Suspense>
-          </WorkspaceShell>
-        </RoleGuard>
+        <WorkspaceShell
+          workspace={workspace}
+          onOpenAiAssistant={canUseAiAssistant ? handleOpenAiFromHeader : undefined}
+          onCloseAiAssistant={handleCloseAi}
+          isAiOpen={isAiOpen}
+        >
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <LazyLendingWorkspace workspace={workspace} />
+          </Suspense>
+        </WorkspaceShell>
       ),
     },
     {

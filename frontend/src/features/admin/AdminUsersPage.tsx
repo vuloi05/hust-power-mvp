@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -25,6 +26,7 @@ import type {
 } from '../../api/types';
 import { Icon } from '../../components/Icon';
 import { focusModalInitialElement, trapModalTabKey } from '../../components/Layout';
+import { Select, type SelectOption } from '../../components/Select';
 import { formatLocaleTimestamp, translateProblemError, useI18n } from '../../i18n';
 import { useAuth } from '../auth';
 
@@ -117,6 +119,12 @@ export function AdminUsersPage({
 
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
+        if (
+          typeof document !== 'undefined' &&
+          document.querySelector('[data-pl-select-open="true"]') !== null
+        ) {
+          return;
+        }
         event.stopPropagation();
         event.stopImmediatePropagation();
         if (!isBusy && !busyRef.current) {
@@ -168,6 +176,26 @@ export function AdminUsersPage({
     void loadUsers();
     return () => controller.abort();
   }, [apiClient, onUnauthorized, reloadSeq, t]);
+
+  const roleOptions = useMemo<readonly SelectOption<UserRole>[]>(
+    () => [
+      { value: 'STUDENT', label: t.nav.roleLabels.STUDENT },
+      { value: 'STAFF', label: t.nav.roleLabels.STAFF },
+      { value: 'ADMIN', label: t.nav.roleLabels.ADMIN },
+    ],
+    [t.nav.roleLabels.ADMIN, t.nav.roleLabels.STAFF, t.nav.roleLabels.STUDENT],
+  );
+
+  const counterOptions = useMemo<readonly SelectOption<string>[]>(
+    () => [
+      { value: '', label: '--' },
+      ...counters.map((counter) => ({
+        value: String(counter.id),
+        label: counter.code,
+      })),
+    ],
+    [counters],
+  );
 
   const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -450,16 +478,14 @@ export function AdminUsersPage({
               <label htmlFor={createRoleId} className="pl-ws-label">
                 {t.admin.users.roleLabel}
               </label>
-              <select
+              <Select
                 id={createRoleId}
                 className="pl-ws-select"
+                ariaLabel={t.admin.users.roleLabel}
+                options={roleOptions}
                 value={createRole}
-                onChange={(e) => setCreateRole(e.target.value as UserRole)}
-              >
-                <option value="STUDENT">{t.nav.roleLabels.STUDENT}</option>
-                <option value="STAFF">{t.nav.roleLabels.STAFF}</option>
-                <option value="ADMIN">{t.nav.roleLabels.ADMIN}</option>
-              </select>
+                onChange={(nextRole) => setCreateRole(nextRole)}
+              />
             </div>
 
             {createRole === 'STUDENT' && (
@@ -483,19 +509,14 @@ export function AdminUsersPage({
                 <label htmlFor={createCounterSelectId} className="pl-ws-label">
                   {t.admin.users.counterLabel}
                 </label>
-                <select
+                <Select
                   id={createCounterSelectId}
                   className="pl-ws-select"
+                  ariaLabel={t.admin.users.counterLabel}
+                  options={counterOptions}
                   value={createCounterId}
-                  onChange={(e) => setCreateCounterId(e.target.value)}
-                >
-                  <option value="">--</option>
-                  {counters.map((counter) => (
-                    <option key={counter.id} value={counter.id}>
-                      {counter.code}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(nextCounterId) => setCreateCounterId(nextCounterId)}
+                />
               </div>
             )}
           </div>
@@ -600,21 +621,19 @@ export function AdminUsersPage({
                 <label htmlFor={editRoleId} className="pl-ws-label">
                   {t.admin.users.roleLabel}
                 </label>
-                <select
+                <Select
                   id={editRoleId}
                   className="pl-ws-select"
+                  ariaLabel={t.admin.users.roleLabel}
+                  options={roleOptions}
                   value={editDraft.role}
                   disabled={currentUser?.username === editDraft.username}
-                  onChange={(e) =>
+                  onChange={(nextRole) =>
                     setEditDraft((prev) =>
-                      prev ? { ...prev, role: e.target.value as UserRole } : null,
+                      prev ? { ...prev, role: nextRole } : null,
                     )
                   }
-                >
-                  <option value="STUDENT">{t.nav.roleLabels.STUDENT}</option>
-                  <option value="STAFF">{t.nav.roleLabels.STAFF}</option>
-                  <option value="ADMIN">{t.nav.roleLabels.ADMIN}</option>
-                </select>
+                />
               </div>
 
               {editDraft.role === 'STUDENT' && (
@@ -642,23 +661,18 @@ export function AdminUsersPage({
                   <label htmlFor={editCounterSelectId} className="pl-ws-label">
                     {t.admin.users.counterLabel}
                   </label>
-                  <select
+                  <Select
                     id={editCounterSelectId}
                     className="pl-ws-select"
+                    ariaLabel={t.admin.users.counterLabel}
+                    options={counterOptions}
                     value={editDraft.counterId}
-                    onChange={(e) =>
+                    onChange={(nextCounterId) =>
                       setEditDraft((prev) =>
-                        prev ? { ...prev, counterId: e.target.value } : null,
+                        prev ? { ...prev, counterId: nextCounterId } : null,
                       )
                     }
-                  >
-                    <option value="">--</option>
-                    {counters.map((counter) => (
-                      <option key={counter.id} value={counter.id}>
-                        {counter.code}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
               )}
             </div>

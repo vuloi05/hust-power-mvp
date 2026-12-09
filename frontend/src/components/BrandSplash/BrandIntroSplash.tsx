@@ -12,7 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useClock, type NowMsProvider } from '../../config/clock';
 import { useI18n } from '../../i18n';
-import { HustPowerLogo, Icon } from '../Icon';
+import { HustPowerLogo } from '../Icon';
 import './brandIntroSplash.css';
 
 export const SPLASH_STORAGE_KEY = 'hust_power.intro_splash.seen';
@@ -22,11 +22,9 @@ export const REDUCED_MOTION_HOLD_MS = 900;
 export const NATURAL_EXIT_MS = 320;
 export const USER_EXIT_MS = 160;
 
+// Non-blocking decorative splash never traps focus or blocks keyboard/screen-reader users.
 export function hasActiveBrandSplash(): boolean {
-  if (typeof document === 'undefined') {
-    return false;
-  }
-  return document.querySelector('.pl-splash-overlay:not(.is-exiting)') !== null;
+  return false;
 }
 
 type SplashOverlayCssVars = CSSProperties & {
@@ -96,9 +94,11 @@ export function BrandIntroSplash({
 
   const reducedMotion = motionReduced || mediaReduced;
 
+  const [seenAtMount] = useState<boolean>(() => readSplashSeen());
+  const hasNotifiedCompleteRef = useRef<boolean>(false);
   const [suppressed, setSuppressed] = useState<boolean>(disabled);
   const [phase, setPhase] = useState<'active' | 'exiting' | 'gone'>(() =>
-    disabled || readSplashSeen() ? 'gone' : 'active',
+    disabled || seenAtMount || reducedMotion ? 'gone' : 'active',
   );
   const [exitDurationMs, setExitDurationMs] = useState<number>(NATURAL_EXIT_MS);
 
@@ -111,7 +111,11 @@ export function BrandIntroSplash({
     }
   }
 
-  const isSplashActive = phase === 'active' && !disabled && !suppressed;
+  if (reducedMotion && phase !== 'gone') {
+    setPhase('gone');
+  }
+
+  const isSplashActive = phase === 'active' && !disabled && !suppressed && !reducedMotion;
   const wasSplashActiveRef = useRef<boolean>(isSplashActive);
   const mountStartMsRef = useRef<number | null>(null);
   const exitTimerRef = useRef<number | null>(null);
@@ -138,8 +142,12 @@ export function BrandIntroSplash({
   }, []);
 
   const completeDismissal = useCallback(() => {
+    phaseRef.current = 'gone';
     setPhase('gone');
-    onComplete?.();
+    if (!hasNotifiedCompleteRef.current) {
+      hasNotifiedCompleteRef.current = true;
+      onComplete?.();
+    }
   }, [onComplete]);
 
   const startExit = useCallback(
@@ -155,32 +163,52 @@ export function BrandIntroSplash({
         window.clearTimeout(exitTimerRef.current);
       }
       if (exitMs <= 0) {
-        phaseRef.current = 'gone';
         completeDismissal();
         return;
       }
       exitTimerRef.current = window.setTimeout(() => {
         exitTimerRef.current = null;
-        phaseRef.current = 'gone';
         completeDismissal();
       }, exitMs);
     },
     [completeDismissal],
   );
 
+  // Under prefers-reduced-motion: reduce, never render the splash; mark seen and complete immediately.
   useEffect(() => {
-    if (disabled || suppressed || phase !== 'active' || typeof window === 'undefined') {
+    if (!reducedMotion || disabled || suppressed || seenAtMount) {
+      return;
+    }
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+    phaseRef.current = 'gone';
+    writeSplashSeen();
+    if (!hasNotifiedCompleteRef.current) {
+      hasNotifiedCompleteRef.current = true;
+      onComplete?.();
+    }
+  }, [disabled, onComplete, reducedMotion, seenAtMount, suppressed]);
+
+  useEffect(() => {
+    if (
+      disabled ||
+      suppressed ||
+      reducedMotion ||
+      phase !== 'active' ||
+      typeof window === 'undefined'
+    ) {
       return undefined;
     }
 
     const startMs = mountStartMsRef.current ?? effectiveNowMs();
     mountStartMsRef.current = startMs;
-    const targetHoldMs = reducedMotion ? REDUCED_MOTION_HOLD_MS : holdDurationMs;
     const elapsedMs = Math.max(0, effectiveNowMs() - startMs);
-    const remainingMs = Math.max(0, targetHoldMs - elapsedMs);
+    const remainingMs = Math.max(0, holdDurationMs - elapsedMs);
 
     const holdTimer = window.setTimeout(() => {
-      startExit(reducedMotion ? 0 : NATURAL_EXIT_MS);
+      startExit(NATURAL_EXIT_MS);
     }, remainingMs);
 
     return () => {
@@ -204,29 +232,13 @@ export function BrandIntroSplash({
     };
   }, []);
 
-  useEffect(() => {
-    if (phase !== 'active' || typeof window === 'undefined') {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented) {
-        return;
-      }
-      event.preventDefault();
-      startExit(reducedMotion ? 0 : USER_EXIT_MS);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [phase, reducedMotion, startExit]);
-
-  if (phase === 'gone' || disabled || suppressed) {
+  if (phase === 'gone' || disabled || suppressed || reducedMotion) {
     return null;
   }
 
   const overlayStyle: SplashOverlayCssVars = {
-    '--pl-splash-exit-ms': `${reducedMotion ? 0 : exitDurationMs}ms`,
+    '--pl-splash-exit-ms': `${exitDurationMs}ms`,
+    pointerEvents: 'none',
   };
 
   const brandWords = t.appName.split(' ');
@@ -236,59 +248,40 @@ export function BrandIntroSplash({
     <div
       className={`pl-splash-overlay ${phase === 'exiting' ? 'is-exiting' : ''}`.trim()}
       style={overlayStyle}
-      role="region"
-      aria-label={t.splash.regionAria}
+      aria-hidden="true"
     >
-      <div className="pl-splash-ambient-aura" aria-hidden="true" />
+      <div className="pl-splash-ambient-aura" />
 
       <div className="pl-splash-stage">
         <m.div
           className="pl-splash-emblem-stage"
-          initial={reducedMotion ? { opacity: 1, scale: 1, y: 0 } : { opacity: 0.4, scale: 0.88, y: 18 }}
+          initial={{ opacity: 0.4, scale: 0.88, y: 18 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          transition={
-            reducedMotion
-              ? { duration: 0 }
-              : { type: 'spring', stiffness: 220, damping: 24, delay: 0.05 }
-          }
+          transition={{ type: 'spring', stiffness: 220, damping: 24, delay: 0.05 }}
         >
           <m.div
             className="pl-splash-ignition-glow"
-            aria-hidden="true"
-            initial={reducedMotion ? { opacity: 0.55, scale: 1 } : { opacity: 0, scale: 0.72 }}
-            animate={
-              reducedMotion
-                ? { opacity: 0.55, scale: 1 }
-                : { opacity: [0, 0.9, 0.55], scale: [0.72, 1.15, 1] }
-            }
-            transition={
-              reducedMotion
-                ? { duration: 0 }
-                : { duration: 1.05, delay: 0.25, ease: [0.22, 1, 0.36, 1] }
-            }
+            initial={{ opacity: 0, scale: 0.72 }}
+            animate={{ opacity: [0, 0.9, 0.55], scale: [0.72, 1.15, 1] }}
+            transition={{ duration: 1.05, delay: 0.25, ease: [0.22, 1, 0.36, 1] }}
           />
           <HustPowerLogo
             variant="splash"
             size={128}
-            animated={!reducedMotion}
+            animated
             className="pl-splash-logo-svg"
           />
         </m.div>
 
         <div className="pl-splash-wordmark-group">
-          <h2 className="pl-splash-wordmark" aria-label={t.appName}>
+          <div className="pl-splash-wordmark">
             {brandWords.map((word, wordIdx) => {
               const chars = Array.from(word);
               return (
                 <Fragment key={`${word}-${wordIdx}`}>
-                  {wordIdx > 0 && (
-                    <span className="pl-splash-word-space" aria-hidden="true">
-                      {' '}
-                    </span>
-                  )}
+                  {wordIdx > 0 && <span className="pl-splash-word-space">{' '}</span>}
                   <span
                     className={`pl-splash-word ${wordIdx === 1 ? 'pl-splash-word--accent' : ''}`.trim()}
-                    aria-hidden="true"
                   >
                     {chars.map((char, localIdx) => {
                       const charDelay = 0.75 + charRunningIdx * 0.036;
@@ -297,22 +290,14 @@ export function BrandIntroSplash({
                         <span key={`${wordIdx}-${localIdx}`} className="pl-splash-char-mask">
                           <m.span
                             className="pl-splash-char"
-                            initial={
-                              reducedMotion
-                                ? { y: '0%', opacity: 1, scale: 1 }
-                                : { y: '108%', opacity: 0, scale: 0.9 }
-                            }
+                            initial={{ y: '108%', opacity: 0, scale: 0.9 }}
                             animate={{ y: '0%', opacity: 1, scale: 1 }}
-                            transition={
-                              reducedMotion
-                                ? { duration: 0 }
-                                : {
-                                    type: 'spring',
-                                    stiffness: 360,
-                                    damping: 26,
-                                    delay: charDelay,
-                                  }
-                            }
+                            transition={{
+                              type: 'spring',
+                              stiffness: 360,
+                              damping: 26,
+                              delay: charDelay,
+                            }}
                           >
                             {char}
                           </m.span>
@@ -323,48 +308,27 @@ export function BrandIntroSplash({
                 </Fragment>
               );
             })}
-          </h2>
+          </div>
 
           <m.div
             className="pl-splash-energy-sweep"
-            aria-hidden="true"
-            initial={reducedMotion ? { scaleX: 1, opacity: 1 } : { scaleX: 0, opacity: 0 }}
+            initial={{ scaleX: 0, opacity: 0 }}
             animate={{ scaleX: 1, opacity: 1 }}
-            transition={
-              reducedMotion
-                ? { duration: 0 }
-                : { duration: 0.56, delay: 1.12, ease: [0.22, 1, 0.36, 1] }
-            }
+            transition={{ duration: 0.56, delay: 1.12, ease: [0.22, 1, 0.36, 1] }}
           >
-            {!reducedMotion && <span className="pl-splash-energy-spark" />}
+            <span className="pl-splash-energy-spark" />
           </m.div>
 
           <m.p
             className="pl-splash-subtitle"
-            initial={reducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: 10 }}
+            initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={
-              reducedMotion
-                ? { duration: 0 }
-                : { duration: 0.45, delay: 1.32, ease: [0.22, 1, 0.36, 1] }
-            }
+            transition={{ duration: 0.45, delay: 1.32, ease: [0.22, 1, 0.36, 1] }}
           >
             {t.splash.subtitle}
           </m.p>
         </div>
       </div>
-
-      {/* Render Skip button after stage so el.querySelector('svg') selects HustPowerLogo (>=32x32) rather than 16px chevron. */}
-      <button
-        type="button"
-        className="pl-btn pl-splash-skip-btn"
-        aria-label={t.splash.skipButton}
-        title={t.splash.skipButton}
-        onClick={() => startExit(reducedMotion ? 0 : USER_EXIT_MS)}
-      >
-        <span>{t.splash.skipButton}</span>
-        <Icon name="pl-chevron-right" size={16} />
-      </button>
     </div>
   );
 

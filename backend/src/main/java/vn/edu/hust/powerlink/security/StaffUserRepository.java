@@ -1,13 +1,19 @@
 package vn.edu.hust.powerlink.security;
 
+import jakarta.persistence.LockModeType;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface StaffUserRepository extends JpaRepository<StaffUserEntity, Long> {
 
     Optional<StaffUserEntity> findByUsername(String username);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM StaffUserEntity s WHERE s.username = :username")
+    Optional<StaffUserEntity> findByUsernameForUpdate(@Param("username") String username);
 
     @Query(value = """
             SELECT s.username AS username,

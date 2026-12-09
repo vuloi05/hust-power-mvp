@@ -14,6 +14,7 @@ public record AdminUserView(
         String authProvider,
         boolean mustSetPassword,
         boolean enabled,
-        Instant createdAt
+        Instant createdAt,
+        String avatarUrl
 ) {
 }

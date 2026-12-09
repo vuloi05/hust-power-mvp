@@ -12,4 +12,3 @@ export {
 } from './QrMatrixSvg';
 export type { QrMatrixSvgProps, QrSvgModel } from './QrMatrixSvg';
 export { HustPowerLogo, type HustPowerLogoProps } from './HustPowerLogo';
-export { GoogleBrandMark, type GoogleBrandMarkProps } from './GoogleBrandMark';

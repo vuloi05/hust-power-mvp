@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { TestTracker } from "../../cleanup.js";
-import { HttpClient } from "../../client.js";
+import { generateSyntheticStudentCode, HttpClient } from "../../client.js";
 import { loadConfig } from "../../config.js";
 import {
   createAuthenticatedStudent,
@@ -213,39 +213,31 @@ await describe("Tier 2 Feature #12 — Gate Mathematical Invariants & State Pres
     );
   });
 
-  await it("never leaks passwordHash, googleSub, or internal JWT secret material across auth or admin responses", async () => {
+  await it("never leaks passwordHash, BCrypt hashes, or internal JWT secret material across auth or admin responses", async () => {
     const adminToken = await obtainAdminToken(client);
-    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const [providersRes, usersRes, regRes, googleRes] = await Promise.all([
+    const syntheticCode = generateSyntheticStudentCode("INV");
+    const [providersRes, usersRes, regRes] = await Promise.all([
       client.getAuthProviders(),
       client.adminGetUsers(adminToken),
       client.register({
-        studentCode: `INV_${suffix.slice(0, 12)}`,
+        studentCode: syntheticCode,
         displayName: "Invariant Check Student",
-        email: `inv.${suffix}@sis.hust.edu.vn`,
+        email: `${syntheticCode.toLowerCase()}@sis.hust.edu.vn`,
         password: "ValidPassword!123",
-      }),
-      client.googleAuth({
-        sandboxEmail: `gg.inv.${suffix}@sis.hust.edu.vn`,
-        sandboxName: "Google Invariant",
-        sandboxSub: `sub-secret-marker-${suffix}`,
       }),
     ]);
 
     assert.equal(providersRes.status, 200);
     assert.equal(usersRes.status, 200);
     assert.equal(regRes.status, 201);
-    const expectedGoogleStatus = providersRes.json?.googleMode === "sandbox" ? 200 : 403;
-    assert.equal(googleRes.status, expectedGoogleStatus);
 
     for (const [label, raw] of [
+      ["providers", providersRes.rawText],
       ["adminGetUsers", usersRes.rawText],
       ["register", regRes.rawText],
-      ["google", googleRes.rawText],
     ] as const) {
       assert.equal(raw.includes("passwordHash"), false, `${label} leaked passwordHash`);
       assert.equal(raw.includes("$2a$"), false, `${label} leaked BCrypt hash`);
-      assert.equal(raw.includes("googleSub"), false, `${label} leaked googleSub`);
       assert.equal(raw.includes("jwtSecret"), false, `${label} leaked jwtSecret`);
     }
   });

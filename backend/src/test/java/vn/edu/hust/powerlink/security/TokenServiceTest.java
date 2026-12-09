@@ -279,6 +279,11 @@ class TokenServiceTest {
         }
 
         @Override
+        public boolean isEmailVerified() {
+            return true;
+        }
+
+        @Override
         public String getAuthProvider() {
             return AppUserEntity.PROVIDER_LOCAL;
         }
@@ -300,6 +305,11 @@ class TokenServiceTest {
 
         @Override
         public String getCounterCode() {
+            return null;
+        }
+
+        @Override
+        public String getAvatarUrl() {
             return null;
         }
 

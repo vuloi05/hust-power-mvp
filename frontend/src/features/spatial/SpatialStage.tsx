@@ -13,6 +13,7 @@ import {
 import { Icon } from '../../components/Icon/Icon';
 import { ErrorBoundary } from '../../components/Layout/ErrorBoundary';
 import { pickLocalizedName, useI18n } from '../../i18n';
+import { MapLegend4Channel } from '../onboarding/MapLegend4Channel';
 import type { CameraControlSignal } from './SpatialCanvas3D';
 import { SpatialFallback2D3D } from './SpatialFallback2D3D';
 import type {
@@ -50,6 +51,9 @@ export const SpatialStage = memo(function SpatialStage({
   onSelectFloor,
   buildingRooms,
   buildingCounters,
+  floorMapRooms = [],
+  floorMapError = null,
+  onRetryFloorMap,
   selectedRoom,
   desks,
   selectedDeskId,
@@ -59,6 +63,7 @@ export const SpatialStage = memo(function SpatialStage({
   onSelectCounter,
   onBackToCampus,
   onBackToBuilding,
+  onBackToFloor,
   onJumpToNearestActive,
   contextualLandmark,
   hasActiveDeskFilter = false,
@@ -66,6 +71,7 @@ export const SpatialStage = memo(function SpatialStage({
   isLoading = false,
   isCollapsedMobile = false,
   onToggleCollapseMobile,
+  focusStageSeq = 0,
   className,
 }: SpatialStageProps) {
   const { language, t } = useI18n();
@@ -95,6 +101,7 @@ export const SpatialStage = memo(function SpatialStage({
   const stageRef = useRef<HTMLElement | null>(null);
   const stageOwnedFocusRef = useRef(false);
   const prevLevelRef = useRef<SpatialLevel>(level);
+  const prevFocusStageSeqRef = useRef<number>(focusStageSeq);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -145,16 +152,28 @@ export const SpatialStage = memo(function SpatialStage({
 
   useEffect(() => {
     const prevLevel = prevLevelRef.current;
+    const focusRequested = focusStageSeq !== prevFocusStageSeqRef.current;
     prevLevelRef.current = level;
-    if (prevLevel === level || isInspectorOpen || typeof document === 'undefined') {
+    prevFocusStageSeqRef.current = focusStageSeq;
+    if (
+      (!focusRequested && prevLevel === level) ||
+      isInspectorOpen ||
+      typeof document === 'undefined'
+    ) {
       return;
     }
     const stageEl = stageRef.current;
-    if (!stageEl || !stageOwnedFocusRef.current) {
+    if (!stageEl) {
+      return;
+    }
+    if (focusRequested) {
+      stageOwnedFocusRef.current = true;
+    } else if (!stageOwnedFocusRef.current) {
       return;
     }
     const activeEl = document.activeElement;
     if (
+      !focusRequested &&
       activeEl instanceof Node &&
       activeEl !== document.body &&
       activeEl !== document.documentElement &&
@@ -170,7 +189,7 @@ export const SpatialStage = memo(function SpatialStage({
     } else {
       stageEl.focus({ preventScroll: true });
     }
-  }, [isInspectorOpen, level]);
+  }, [focusStageSeq, isInspectorOpen, level]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || level === 'campus' || isInspectorOpen) {
@@ -192,6 +211,12 @@ export const SpatialStage = memo(function SpatialStage({
         return;
       }
       if (level === 'room') {
+        if (onBackToFloor) {
+          onBackToFloor();
+        } else {
+          onBackToBuilding();
+        }
+      } else if (level === 'floor') {
         onBackToBuilding();
       } else if (level === 'building') {
         onBackToCampus();
@@ -201,7 +226,7 @@ export const SpatialStage = memo(function SpatialStage({
     return () => {
       window.removeEventListener('keydown', handleWindowKeyDown);
     };
-  }, [isInspectorOpen, level, onBackToBuilding, onBackToCampus]);
+  }, [isInspectorOpen, level, onBackToBuilding, onBackToCampus, onBackToFloor]);
 
   const [webglProbe] = useState<WebGLProbeResult>(() => probeWebGLSupport());
   const [webglContextLost, setWebglContextLost] = useState(false);
@@ -227,6 +252,15 @@ export const SpatialStage = memo(function SpatialStage({
     zoomFactor: 1,
   });
 
+  const stageResetKey = `${level}|${selectedBuildingCode ?? ''}|${selectedFloorNumber ?? ''}|${selectedRoom?.code ?? ''}`;
+  const [prevStageResetKey, setPrevStageResetKey] = useState(stageResetKey);
+  if (prevStageResetKey !== stageResetKey) {
+    setPrevStageResetKey(stageResetKey);
+    if (zoomScale !== 1) {
+      setZoomScale(1);
+    }
+  }
+
   // Derive effective view mode synchronously so WebGL failure never renders a blank frame.
   let forcedFallbackReason: SpatialRendererReason | null = null;
   if (viewMode === '3d') {
@@ -241,6 +275,25 @@ export const SpatialStage = memo(function SpatialStage({
 
   const effectiveViewMode: SpatialViewMode = forcedFallbackReason ? '2d' : viewMode;
   const lastNotifiedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl || typeof ResizeObserver !== 'function' || effectiveViewMode === '3d') {
+      return undefined;
+    }
+    let lastWidth = stageEl.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = stageEl.clientWidth;
+      if (nextWidth > 0 && nextWidth !== lastWidth) {
+        lastWidth = nextWidth;
+        setZoomScale(1);
+      }
+    });
+    observer.observe(stageEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, [effectiveViewMode]);
 
   useEffect(() => {
     if (!forcedFallbackReason) {
@@ -321,7 +374,16 @@ export const SpatialStage = memo(function SpatialStage({
 
   const fallbackMode: 'isometric' | '2d' =
     effectiveViewMode === 'isometric' ? 'isometric' : '2d';
-  const stageRegionLabel = `${t.campus.campusTitle} — ${t.spatial.levels[level]}`;
+  const rawLevelLabel = (t.spatial.levels as Record<SpatialLevel, string | undefined>)[level];
+  const levelLabel =
+    rawLevelLabel ??
+    (level === 'floor'
+      ? t.spatial.blueprint.floorPlanHeading(
+          selectedBuildingCode ?? 'D9',
+          selectedFloorNumber ?? 1,
+        )
+      : t.spatial.levels.building);
+  const stageRegionLabel = `${t.campus.campusTitle} — ${levelLabel}`;
   const collapseLabel =
     effectiveViewMode === '2d'
       ? isCollapsedMobile
@@ -343,6 +405,10 @@ export const SpatialStage = memo(function SpatialStage({
       onSelectFloor={onSelectFloor}
       buildingRooms={buildingRooms}
       buildingCounters={buildingCounters}
+      floorMapRooms={floorMapRooms}
+      isFloorMapLoading={isLoading}
+      floorMapError={floorMapError}
+      onRetryFloorMap={onRetryFloorMap}
       selectedRoom={selectedRoom}
       desks={desks}
       selectedDeskId={selectedDeskId}
@@ -354,12 +420,18 @@ export const SpatialStage = memo(function SpatialStage({
     />
   );
 
+  const canvasLoadingFallback = (
+    <div className="pl-spatial-canvas-host" role="status" aria-label={extraCopy.loadingStage}>
+      <div className="pl-spatial-canvas-loading">{extraCopy.loadingStage}</div>
+    </div>
+  );
+
   return (
     <section
       ref={stageRef}
       tabIndex={-1}
       className={`pl-spatial-stage ${className ?? ''}`.trim()}
-      aria-label={t.spatial.levels[level]}
+      aria-label={levelLabel}
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
     >
       <div className="pl-spatial-toolbar">
@@ -379,20 +451,49 @@ export const SpatialStage = memo(function SpatialStage({
               <span>{t.spatial.controls.backToCampus}</span>
             </button>
           )}
-          {level === 'room' && (
-            <button
-              type="button"
-              className="pl-spatial-crumb-btn"
-              aria-label={t.spatial.controls.backToBuilding}
-              title={t.spatial.controls.backToBuilding}
-              onClick={onBackToBuilding}
-            >
-              <Icon name="pl-building" size={16} />
-              <span>{t.spatial.controls.backToBuilding}</span>
-            </button>
+          {(level === 'floor' || level === 'room') && (
+            <>
+              <span className="pl-spatial-crumb-sep" aria-hidden="true">
+                /
+              </span>
+              <button
+                type="button"
+                className="pl-spatial-crumb-btn"
+                aria-label={t.spatial.controls.backToBuilding}
+                title={t.spatial.controls.backToBuilding}
+                onClick={onBackToBuilding}
+              >
+                <Icon name="pl-building" size={16} />
+                <span>{selectedBuildingCode ?? t.spatial.controls.backToBuilding}</span>
+              </button>
+            </>
+          )}
+          {level === 'room' && selectedFloorNumber !== null && (
+            <>
+              <span className="pl-spatial-crumb-sep" aria-hidden="true">
+                /
+              </span>
+              <button
+                type="button"
+                className="pl-spatial-crumb-btn"
+                aria-label={t.spatial.controls.floorOption(selectedFloorNumber)}
+                title={t.spatial.controls.floorOption(selectedFloorNumber)}
+                onClick={onBackToFloor ?? onBackToBuilding}
+              >
+                <Icon name="pl-layers" size={16} />
+                <span className="pl-tabular">
+                  {t.spatial.controls.floorOption(selectedFloorNumber)}
+                </span>
+              </button>
+            </>
           )}
           <span className="pl-spatial-level-pill">
-            {t.spatial.levels[level]}
+            {levelLabel}
+            {level === 'floor' && selectedFloorNumber !== null
+              ? ` · ${t.spatial.controls.floorOption(selectedFloorNumber)}`
+              : level === 'room' && selectedRoom
+                ? ` · ${selectedRoom.code}`
+                : ''}
           </span>
           {isLoading && (
             <span className="pl-chip pl-chip-loading" role="status">
@@ -402,6 +503,34 @@ export const SpatialStage = memo(function SpatialStage({
         </nav>
 
         <div className="pl-spatial-toolbar-actions">
+          {(level === 'building' || level === 'floor') && (
+            <div
+              className="pl-spatial-floor-toolbar"
+              role="group"
+              aria-label={t.spatial.controls.floorSelectLabel}
+            >
+              {(() => {
+                const activeBuilding = buildings.find(
+                  (item) => item.code === selectedBuildingCode,
+                );
+                const totalFloors = Math.max(1, activeBuilding?.floors ?? 5);
+                return Array.from({ length: totalFloors }, (_, idx) => idx + 1).map((floorNum) => (
+                  <button
+                    key={`toolbar-floor-${floorNum}`}
+                    type="button"
+                    className="pl-spatial-floor-btn"
+                    aria-pressed={floorNum === selectedFloorNumber}
+                    onClick={() => onSelectFloor(floorNum)}
+                  >
+                    <span className="pl-tabular">
+                      {t.spatial.controls.floorOption(floorNum)}
+                    </span>
+                  </button>
+                ));
+              })()}
+            </div>
+          )}
+
           <div
             className="pl-spatial-segmented"
             role="group"
@@ -496,13 +625,35 @@ export const SpatialStage = memo(function SpatialStage({
 
       {!isCollapsedMobile && (
         <>
-          {effectiveViewMode === '3d' ? (
+          {level === 'floor' && effectiveViewMode === '3d' && floorMapError ? (
+            <div className="pl-alert" role="alert">
+              <p className="pl-alert-body">{floorMapError}</p>
+              {onRetryFloorMap && (
+                <div>
+                  <button
+                    type="button"
+                    className="pl-btn pl-btn-primary pl-ws-compact-btn"
+                    onClick={onRetryFloorMap}
+                  >
+                    {t.common.retry}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : effectiveViewMode === '3d' ? (
             <ErrorBoundary
-              resetKeys={[viewMode, level, selectedBuildingCode, selectedRoom?.code, retrySeq]}
+              resetKeys={[
+                viewMode,
+                level,
+                selectedBuildingCode,
+                selectedFloorNumber,
+                selectedRoom?.code,
+                retrySeq,
+              ]}
               onError={handleWebGLError}
               fallback={fallbackNode}
             >
-              <Suspense fallback={fallbackNode}>
+              <Suspense fallback={canvasLoadingFallback}>
                 <LazySpatialCanvas3D
                   key={`3d-${retrySeq}`}
                   level={level}
@@ -513,6 +664,7 @@ export const SpatialStage = memo(function SpatialStage({
                   onSelectFloor={onSelectFloor}
                   buildingRooms={buildingRooms}
                   buildingCounters={buildingCounters}
+                  floorMapRooms={floorMapRooms}
                   selectedRoom={selectedRoom}
                   desks={desks}
                   selectedDeskId={selectedDeskId}
@@ -536,139 +688,15 @@ export const SpatialStage = memo(function SpatialStage({
             fallbackNode
           )}
 
-          {level === 'campus' && buildings.length > 0 && (
-            <div
-              className="pl-spatial-campus-strip"
-              role="group"
-              aria-label={extraCopy.controls.campusQuickSelectLabel}
-            >
-              {buildings.map((building) => {
-                const isSelected = building.code === selectedBuildingCode;
-                return (
-                  <button
-                    key={building.code}
-                    type="button"
-                    className={`pl-spatial-building-chip ${
-                      building.powerLinkEnabled
-                        ? 'pl-spatial-building-chip--active'
-                        : 'pl-spatial-building-chip--contextual'
-                    }`}
-                    aria-pressed={isSelected}
-                    onClick={() => onSelectBuilding(building.code)}
-                  >
-                    <span>{building.code}</span>
-                    {building.powerLinkEnabled && (
-                      <span>({building.availablePortsCount})</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {effectiveViewMode === '3d' && level === 'building' && (
-            <div
-              className="pl-spatial-campus-strip"
-              role="group"
-              aria-label={extraCopy.controls.buildingQuickSelectLabel}
-            >
-              <div className="pl-spatial-strip-group">
-                {(() => {
-                  const activeBuilding = buildings.find(
-                    (item) => item.code === selectedBuildingCode,
-                  );
-                  const totalFloors = Math.max(1, activeBuilding?.floors ?? 5);
-                  const floorsDesc = Array.from(
-                    { length: totalFloors },
-                    (_, idx) => totalFloors - idx,
-                  );
-                  return floorsDesc.map((floorNum) => (
-                    <button
-                      key={`floor-${floorNum}`}
-                      type="button"
-                      className="pl-spatial-floor-btn"
-                      aria-pressed={floorNum === selectedFloorNumber}
-                      onClick={() => onSelectFloor(floorNum)}
-                    >
-                      <span className="pl-tabular">
-                        {t.spatial.controls.floorOption(floorNum)}
-                      </span>
-                    </button>
-                  ));
-                })()}
-              </div>
-              {buildingRooms.length > 0 && (
-                <div className="pl-spatial-strip-group">
-                  {buildingRooms.map((room) => (
-                    <button
-                      key={room.code}
-                      type="button"
-                      className="pl-spatial-room-btn"
-                      aria-pressed={selectedRoom?.code === room.code}
-                      onClick={() => onSelectRoom(room.code)}
-                    >
-                      <span>{room.code}</span>
-                      <span>
-                        {room.freePorts ?? 0}/{room.totalPorts ?? 0} {t.common.portsUnit}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
           {level === 'room' && selectedRoom && hasActiveDeskFilter && desks.length > 0 && (
             <p className="pl-spatial-filter-summary pl-tabular" role="status">
               {extraCopy.level3.filterMatchSummary(matchedDesksCount, desks.length)}
             </p>
           )}
-
-          {effectiveViewMode === '3d' && level === 'room' && desks.length > 0 && (
-            <div
-              className="pl-spatial-campus-strip"
-              role="group"
-              aria-label={extraCopy.controls.roomQuickSelectLabel}
-            >
-              {desks.map((desk) => {
-                const isSelected =
-                  desk.id === selectedDeskId || desk.isSelected === true;
-                const isFilteredOut = desk.matchesFilter === false;
-                const statusLabel = t.outletMap.deskStatuses[desk.status];
-                const zoneLabel = t.outletMap.deskZones[desk.zone];
-                return (
-                  <button
-                    key={desk.id}
-                    type="button"
-                    className={`pl-spatial-building-chip ${
-                      desk.status === 'AVAILABLE'
-                        ? 'pl-spatial-building-chip--active'
-                        : 'pl-spatial-building-chip--contextual'
-                    } ${isFilteredOut ? 'pl-spatial-building-chip--dimmed' : ''}`.trim()}
-                    aria-pressed={isSelected}
-                    aria-label={extraCopy.level3.deskAria(
-                      desk.deskCode,
-                      statusLabel,
-                      zoneLabel,
-                      desk.freePorts,
-                      desk.totalPorts,
-                      isFilteredOut,
-                    )}
-                    data-desk-status={desk.status}
-                    data-filtered-match={isFilteredOut ? 'false' : 'true'}
-                    onClick={() => onSelectDesk(desk.id)}
-                  >
-                    <span>{desk.deskCode}</span>
-                    <span>
-                      ({desk.freePorts}/{desk.totalPorts})
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </>
       )}
+
+      <MapLegend4Channel variant="inline" />
 
       <AnimatePresence>
         {contextualLandmark && (
@@ -741,10 +769,6 @@ export const SpatialStage = memo(function SpatialStage({
           </m.aside>
         )}
       </AnimatePresence>
-
-      <p className="pl-spatial-footer-hint">
-        {extraCopy.controls.keyboardHint} · {extraCopy.controls.zoomModifierHint}
-      </p>
     </section>
   );
 });

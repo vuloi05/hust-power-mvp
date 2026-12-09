@@ -27,12 +27,6 @@
   --pl-brand-subtle-fg: #871324;
   --pl-focus-ring: #005fcc;
 
-  /* Official Google Brand Identity Palette */
-  --pl-brand-google-blue: #4285f4;
-  --pl-brand-google-green: #34a853;
-  --pl-brand-google-yellow: #fbbc05;
-  --pl-brand-google-red: #ea4335;
-
   /* Status: Outlet Available */
   --pl-status-outlet-available-fg: #046c4e;
   --pl-status-outlet-available-bg: #e3f7f0;
@@ -88,7 +82,7 @@
   /* Self-Hosted Trilingual Typography */
   --pl-font-display: "Be Vietnam Pro", "Noto Sans JP Variable", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Segoe UI", system-ui, sans-serif;
   --pl-font-body: "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Segoe UI", system-ui, sans-serif;
-  --pl-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --pl-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Noto Sans JP Variable", "Hiragino Sans", "Yu Gothic UI", "Meiryo", monospace;
 
   --pl-text-xs: 12px;
   --pl-text-sm: 14px;
@@ -126,7 +120,19 @@
   --pl-shadow-none: none;
   --pl-shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
   --pl-shadow-md: 0 6px 20px rgba(17, 24, 39, 0.08);
+  --pl-shadow-lg: 0 14px 36px rgba(17, 24, 39, 0.14);
   --pl-shadow-hover: 0 8px 24px rgba(17, 24, 39, 0.10);
+
+  /* Unified Dropdown & Menu Surface */
+  --pl-menu-bg: var(--pl-bg-surface);
+  --pl-menu-border: var(--pl-border-subtle);
+  --pl-menu-radius: var(--pl-radius-card);
+  --pl-menu-shadow: var(--pl-shadow-md);
+  --pl-menu-pad: var(--pl-space-2);
+  --pl-menu-item-radius: var(--pl-radius-md);
+  --pl-menu-item-hover-bg: var(--pl-bg-subtle);
+  --pl-menu-item-active-bg: var(--pl-brand-subtle);
+  --pl-menu-item-active-fg: var(--pl-brand-subtle-fg);
 
   /* Tiered Motion, Breakpoints & Touch */
   --pl-duration-fast: 120ms;
@@ -167,12 +173,6 @@
   --pl-brand-subtle: #3a161e;
   --pl-brand-subtle-fg: #fca5b0;
   --pl-focus-ring: #60a5fa;
-
-  /* Official Google Brand Identity Palette */
-  --pl-brand-google-blue: #4285f4;
-  --pl-brand-google-green: #34a853;
-  --pl-brand-google-yellow: #fbbc05;
-  --pl-brand-google-red: #ea4335;
 
   --pl-status-outlet-available-fg: #34d399;
   --pl-status-outlet-available-bg: #0c2e24;
@@ -223,7 +223,19 @@
   --pl-shadow-none: none;
   --pl-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --pl-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.50);
+  --pl-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.62);
   --pl-shadow-hover: 0 10px 28px rgba(0, 0, 0, 0.55);
+
+  /* Unified Dropdown & Menu Surface (re-declared for dark subtree isolation) */
+  --pl-menu-bg: var(--pl-bg-surface);
+  --pl-menu-border: var(--pl-border-subtle);
+  --pl-menu-radius: var(--pl-radius-card);
+  --pl-menu-shadow: var(--pl-shadow-md);
+  --pl-menu-pad: var(--pl-space-2);
+  --pl-menu-item-radius: var(--pl-radius-md);
+  --pl-menu-item-hover-bg: var(--pl-bg-subtle);
+  --pl-menu-item-active-bg: var(--pl-brand-subtle);
+  --pl-menu-item-active-fg: var(--pl-brand-subtle-fg);
 }
 
 @media (pointer: fine) and (min-width: 768px) {

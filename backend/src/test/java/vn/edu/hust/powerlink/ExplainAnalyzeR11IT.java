@@ -256,7 +256,7 @@ class ExplainAnalyzeR11IT {
             log.info("R11 EXPLAIN findRoomSummaries:\n{}", roomSummaryPlan);
             assertThat(roomSummaryPlan)
                     .contains("HashAggregate")
-                    .contains("rows=5.00");
+                    .contains("rows=37.00");
 
             jdbcTemplate.execute("SET LOCAL enable_seqscan = off");
 

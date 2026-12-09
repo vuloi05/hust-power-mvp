@@ -1,0 +1,176 @@
+/* Compact Active Hold Card & High-Contrast Focus-Trapped QR Popup Modal
+ * Strictly uses --pl-* tokens from tokens.css (zero raw hex literals, zero caro/grid backgrounds).
+ */
+
+.pl-ws-hold-compact-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-3);
+  border-radius: var(--pl-radius-md);
+  border: 1px solid var(--pl-border-subtle);
+  background-color: var(--pl-bg-subtle);
+}
+
+.pl-ws-active-hold-card.is-urgent .pl-ws-hold-compact-summary {
+  background-color: var(--pl-bg-surface);
+  border-color: var(--pl-status-maintenance-border);
+}
+
+.pl-ws-hold-compact-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-2);
+}
+
+.pl-ws-hold-compact-code {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pl-ws-hold-compact-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pl-space-1);
+}
+
+.pl-ws-hold-card-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--pl-space-2);
+}
+
+.pl-ws-hold-card-actions .pl-btn {
+  min-height: var(--pl-touch-min);
+  width: 100%;
+}
+
+@media (min-width: 480px) {
+  .pl-ws-hold-card-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (pointer: fine) and (min-width: 768px) {
+  .pl-ws-hold-card-actions .pl-btn {
+    min-height: var(--pl-control-h);
+  }
+}
+
+/* Hold QR Popup Modal */
+.pl-hold-qr-modal-card {
+  width: min(460px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-3);
+}
+
+.pl-hold-qr-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pl-space-3);
+}
+
+.pl-hold-qr-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pl-space-3);
+  border-radius: var(--pl-radius-card);
+  border: 2px solid var(--pl-qr-border);
+  background-color: var(--pl-qr-bg);
+  box-shadow: var(--pl-shadow-sm);
+  max-width: 100%;
+}
+
+.pl-hold-qr-frame .pl-qr-matrix {
+  border: 0;
+  max-width: 100%;
+  height: auto;
+}
+
+.pl-hold-qr-details {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pl-space-2);
+  text-align: center;
+}
+
+.pl-hold-qr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pl-space-2);
+}
+
+.pl-hold-qr-brightness-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-2) var(--pl-space-3);
+  border-radius: var(--pl-radius-md);
+  border: 1px solid var(--pl-status-powerbank-ready-border);
+  background-color: var(--pl-status-powerbank-ready-bg);
+  color: var(--pl-status-powerbank-ready-fg);
+  font-size: var(--pl-text-xs);
+  line-height: 1.45;
+  font-weight: 600;
+}
+
+.pl-hold-qr-brightness-hint > svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.pl-hold-qr-export-status {
+  margin: 0;
+  padding: var(--pl-space-2) var(--pl-space-3);
+  border-radius: var(--pl-radius-md);
+  font-size: var(--pl-text-xs);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.pl-hold-qr-export-status.is-success {
+  border: 1px solid var(--pl-status-outlet-available-border);
+  background-color: var(--pl-status-outlet-available-bg);
+  color: var(--pl-status-outlet-available-fg);
+}
+
+.pl-hold-qr-export-status.is-error {
+  border: 1px solid var(--pl-status-maintenance-border);
+  background-color: var(--pl-status-maintenance-bg);
+  color: var(--pl-status-maintenance-fg);
+}
+
+.pl-hold-qr-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--pl-space-2);
+}
+
+.pl-hold-qr-actions .pl-btn {
+  min-height: var(--pl-touch-min);
+  width: 100%;
+}
+
+@media (min-width: 480px) {
+  .pl-hold-qr-actions {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (pointer: fine) and (min-width: 768px) {
+  .pl-hold-qr-actions .pl-btn {
+    min-height: var(--pl-control-h);
+  }
+}

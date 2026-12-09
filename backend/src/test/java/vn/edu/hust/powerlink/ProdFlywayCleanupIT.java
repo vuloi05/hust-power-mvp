@@ -29,7 +29,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "powerlink.security.auth-secret=prod-cleanup-it-secret-key-at-least-32-chars!!",
     "powerlink.security.admin-bootstrap-password=ProdCleanupAdmin#2026",
     "powerlink.security.staff-bootstrap-password=ProdCleanupStaff#2026",
-    "powerlink.security.google-mode=disabled",
     "powerlink.security.demo-seed-auth-enabled=false",
     "powerlink.security.cookie-secure=true",
     "powerlink.mail.mode=disabled",
@@ -54,9 +53,39 @@ class ProdFlywayCleanupIT {
         List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
                 "SELECT version, script, success FROM flyway_schema_history ORDER BY installed_rank"
         );
-        assertThat(historyRows).hasSize(9);
+        assertThat(historyRows).hasSize(18);
         assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
-                .containsExactly("1", "2", "3", "5", "6", "7", "8", "9", "10");
+                .containsExactly(
+                        "1", "2", "3", "5", "6", "7", "8", "9", "10", "11",
+                        "13", "14", "15", "17", "18", "19", "21", "22"
+                );
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM app_users WHERE email_verified = FALSE",
+                Integer.class
+        )).isZero();
+        Boolean authProviderConstraintValidated = jdbcTemplate.queryForObject(
+                """
+                SELECT c.convalidated
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'public'
+                  AND t.relname = 'app_users'
+                  AND c.conname = 'chk_app_users_auth_provider'
+                """,
+                Boolean.class
+        );
+        assertThat(authProviderConstraintValidated).isTrue();
+
+        Map<String, Object> settings = jdbcTemplate.queryForMap(
+                "SELECT allow_walk_in_unregistered_checkout, max_loan_duration_minutes, "
+                        + "loan_reminder_minutes, extension_window_minutes "
+                        + "FROM lending_settings WHERE id = 1"
+        );
+        assertThat(settings.get("allow_walk_in_unregistered_checkout")).isEqualTo(Boolean.FALSE);
+        assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
+        assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
+        assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
 
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_holds", Integer.class)).isZero();
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_loans", Integer.class)).isZero();
@@ -98,6 +127,29 @@ class ProdFlywayCleanupIT {
                 String.class
         );
         assertThat(adminEmail).isEqualTo("admin@hustpower.id.vn");
+
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM rooms", Integer.class)).isEqualTo(127);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms WHERE is_estimated = FALSE", Integer.class
+        )).isEqualTo(17);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms WHERE is_estimated = TRUE", Integer.class
+        )).isEqualTo(110);
+
+        Integer deskPortMismatches = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*)
+                FROM desks d
+                LEFT JOIN (
+                    SELECT desk_id,
+                           COUNT(*) AS total_cnt,
+                           COUNT(*) FILTER (WHERE status = 'AVAILABLE') AS free_cnt
+                    FROM outlet_ports
+                    GROUP BY desk_id
+                ) op ON op.desk_id = d.id
+                WHERE d.total_ports <> COALESCE(op.total_cnt, 0)
+                   OR d.free_ports <> COALESCE(op.free_cnt, 0)
+                """, Integer.class);
+        assertThat(deskPortMismatches).isZero();
     }
 
     @Test
@@ -116,7 +168,8 @@ class ProdFlywayCleanupIT {
                 .load();
         preUpgrade.migrate();
 
-        // Simulate an already-running prod DB: real Google user + PL-TC-T1-07 already returned as CHARGING.
+        // Simulate an already-running prod DB: real Google users (LOCAL_AND_GOOGLE & GOOGLE)
+        // + PL-TC-T1-07 already returned as CHARGING.
         jdbcTemplate.update(
                 """
                 INSERT INTO prod_upgrade_it.app_users (
@@ -126,6 +179,10 @@ class ProdFlywayCleanupIT {
                     'G_realprod01', '$2a$10$7EqJtq98hPqEX7fNZaFWoOHiH6f5V0h7sE5qO9f9l8m8M8y3L9F0G',
                     'ROLE_STUDENT', 'Real Prod Student', 'G_realprod01',
                     'real.student@sis.hust.edu.vn', TRUE, 'LOCAL_AND_GOOGLE', FALSE, 1
+                ), (
+                    'G_realprod02', NULL,
+                    'ROLE_STUDENT', 'Real Prod Google Only', 'G_realprod02',
+                    'real.googleonly@sis.hust.edu.vn', TRUE, 'GOOGLE', TRUE, 1
                 )
                 """
         );
@@ -159,11 +216,23 @@ class ProdFlywayCleanupIT {
                 .load();
         prodUpgrade.migrate();
 
-        Boolean realUserEnabled = jdbcTemplate.queryForObject(
-                "SELECT enabled FROM prod_upgrade_it.app_users WHERE username = 'G_realprod01'",
-                Boolean.class
+        Map<String, Object> realProd1 = jdbcTemplate.queryForMap(
+                "SELECT enabled, auth_provider, must_set_password, email_verified "
+                        + "FROM prod_upgrade_it.app_users WHERE username = 'G_realprod01'"
         );
-        assertThat(realUserEnabled).isTrue();
+        assertThat(realProd1.get("enabled")).isEqualTo(Boolean.TRUE);
+        assertThat(realProd1.get("auth_provider")).isEqualTo("LOCAL");
+        assertThat(realProd1.get("must_set_password")).isEqualTo(Boolean.FALSE);
+        assertThat(realProd1.get("email_verified")).isEqualTo(Boolean.TRUE);
+
+        Map<String, Object> realProd2 = jdbcTemplate.queryForMap(
+                "SELECT enabled, auth_provider, must_set_password, email_verified "
+                        + "FROM prod_upgrade_it.app_users WHERE username = 'G_realprod02'"
+        );
+        assertThat(realProd2.get("enabled")).isEqualTo(Boolean.TRUE);
+        assertThat(realProd2.get("auth_provider")).isEqualTo("LOCAL");
+        assertThat(realProd2.get("must_set_password")).isEqualTo(Boolean.TRUE);
+        assertThat(realProd2.get("email_verified")).isEqualTo(Boolean.TRUE);
 
         // Already-returned TC-T1 loan must NOT double-increment TC-T1 available_batteries (stays 5/8).
         Integer tcAvail = jdbcTemplate.queryForObject(
@@ -202,6 +271,20 @@ class ProdFlywayCleanupIT {
                 "SELECT available_batteries FROM prod_upgrade_it.lending_counters WHERE code = 'TQB-T4'",
                 Integer.class
         )).isZero();
+        Boolean upgradedConstraintValidated = jdbcTemplate.queryForObject(
+                """
+                SELECT c.convalidated
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = ?
+                  AND t.relname = 'app_users'
+                  AND c.conname = 'chk_app_users_auth_provider'
+                """,
+                Boolean.class,
+                upgradeSchema
+        );
+        assertThat(upgradedConstraintValidated).isTrue();
 
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");

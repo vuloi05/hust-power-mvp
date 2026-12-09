@@ -11,6 +11,8 @@ import vn.edu.hust.powerlink.common.exception.ResourceNotFoundException;
 import vn.edu.hust.powerlink.common.util.CampusDistanceCalculator;
 import vn.edu.hust.powerlink.common.util.RoomCodeNormalizer;
 import vn.edu.hust.powerlink.common.validation.InputGuards;
+import vn.edu.hust.powerlink.topology.BuildingEntity;
+import vn.edu.hust.powerlink.topology.BuildingTopologyService;
 import vn.edu.hust.powerlink.topology.ContextualRoomGuidanceResponse;
 import vn.edu.hust.powerlink.topology.OutletType;
 import vn.edu.hust.powerlink.topology.RoomQueryService;
@@ -28,15 +30,21 @@ public class RoomMapService {
     private final DeskMutationRepository deskMutationRepository;
     private final ShiftService shiftService;
     private final RoomQueryService roomQueryService;
+    private final RoomMapCacheReader roomMapCacheReader;
+    private final BuildingTopologyService buildingTopologyService;
 
     public RoomMapService(
             DeskMutationRepository deskMutationRepository,
             ShiftService shiftService,
-            RoomQueryService roomQueryService
+            RoomQueryService roomQueryService,
+            RoomMapCacheReader roomMapCacheReader,
+            BuildingTopologyService buildingTopologyService
     ) {
         this.deskMutationRepository = deskMutationRepository;
         this.shiftService = shiftService;
         this.roomQueryService = roomQueryService;
+        this.roomMapCacheReader = roomMapCacheReader;
+        this.buildingTopologyService = buildingTopologyService;
     }
 
     public RoomMapDetailResponse getRoomMap(String rawRoomCode, String requestedShiftCode) {
@@ -52,27 +60,25 @@ public class RoomMapService {
 
         ShiftResolution shiftResolution = shiftService.resolveTargetShift(requestedShiftCode);
 
-        DeskMutationRepository.RoomContext roomContext = deskMutationRepository
-                .findRoomContextByCode(normalizedCode)
+        DeskMutationRepository.RoomContext roomContext = roomMapCacheReader
+                .findRoomContextCached(normalizedCode)
                 .orElseThrow(() -> buildNotFoundException(normalizedCode));
 
-        List<DeskMutationRepository.DeskRow> desks = deskMutationRepository
-                .findDesksByRoomId(roomContext.roomId());
+        List<DeskMutationRepository.DeskWithHolderRow> desks = deskMutationRepository
+                .findDesksWithHoldersByRoomId(roomContext.roomId());
         Map<Long, List<OutletPortDto>> portsByDesk = deskMutationRepository
                 .findPortsByRoomId(roomContext.roomId());
-        Map<Long, String> activeHoldersByDesk = deskMutationRepository
-                .findActiveHoldersByRoomId(roomContext.roomId());
 
         List<DeskNodeDto> deskNodes = desks.stream()
-                .map(desk -> toDeskNode(
-                        desk,
-                        portsByDesk.getOrDefault(desk.id(), List.of()),
-                        activeHoldersByDesk.get(desk.id())
+                .map(row -> toDeskNode(
+                        row.desk(),
+                        portsByDesk.getOrDefault(row.desk().id(), List.of()),
+                        row.activeHolderCode()
                 ))
                 .toList();
 
-        List<DeskMutationRepository.NearbyRoomCandidate> candidates = deskMutationRepository
-                .findNearbyAvailableRooms(roomContext.roomId());
+        List<DeskMutationRepository.NearbyRoomCandidate> candidates = roomMapCacheReader
+                .findNearbyAvailableRoomsCached(roomContext.roomId());
         List<RoomSummaryResponse> nearbyRooms = rankNearbyAvailableRooms(
                 roomContext.detail().buildingCode(),
                 roomContext.detail().floorNumber(),
@@ -88,6 +94,90 @@ public class RoomMapService {
                 shiftResolution.shiftCode().name(),
                 shiftResolution.previewNextShift()
         );
+    }
+
+    public FloorMapResponse getFloorMap(
+            String rawBuildingCode,
+            int floorNumber,
+            String requestedShiftCode
+    ) {
+        InputGuards.rejectNullBytes("buildingCode", rawBuildingCode);
+        InputGuards.rejectNullBytes("shiftCode", requestedShiftCode);
+        String normalizedBuilding = RoomCodeNormalizer.normalizeBuildingCode(rawBuildingCode);
+        if (normalizedBuilding.isEmpty()) {
+            throw new BadRequestException(
+                    "Building code must not be blank.",
+                    List.of(new FieldViolation("buildingCode", "must not be blank"))
+            );
+        }
+
+        ShiftResolution shiftResolution = shiftService.resolveTargetShift(requestedShiftCode);
+        BuildingEntity building = resolveBuildingOrThrow(normalizedBuilding);
+        if (floorNumber < 1 || floorNumber > building.getFloorCount()) {
+            throw new ResourceNotFoundException(
+                    "Floor " + floorNumber + " not found in building " + building.getCode() + "."
+            );
+        }
+
+        List<DeskMutationRepository.RoomContext> floorRooms = roomMapCacheReader
+                .findFloorRoomsCached(building.getId(), floorNumber);
+        if (floorRooms.isEmpty()) {
+            return new FloorMapResponse(
+                    building.getCode(),
+                    floorNumber,
+                    shiftResolution.shiftCode().name(),
+                    shiftResolution.previewNextShift(),
+                    List.of()
+            );
+        }
+
+        List<Long> roomIds = floorRooms.stream()
+                .map(ctx -> ctx.roomId())
+                .toList();
+        Map<Long, List<DeskMutationRepository.DeskWithHolderRow>> desksByRoom =
+                deskMutationRepository.findDesksWithHoldersByRoomIds(roomIds);
+        Map<Long, List<OutletPortDto>> portsByDesk =
+                deskMutationRepository.findPortsByRoomIds(roomIds);
+
+        List<RoomMapDetailResponse> roomDetails = floorRooms.stream()
+                .map(roomContext -> {
+                    List<DeskNodeDto> deskNodes = desksByRoom
+                            .getOrDefault(roomContext.roomId(), List.of())
+                            .stream()
+                            .map(row -> toDeskNode(
+                                    row.desk(),
+                                    portsByDesk.getOrDefault(row.desk().id(), List.of()),
+                                    row.activeHolderCode()
+                            ))
+                            .toList();
+                    return new RoomMapDetailResponse(
+                            roomContext.detail(),
+                            deskNodes,
+                            List.of(),
+                            shiftResolution.shiftCode().name(),
+                            shiftResolution.previewNextShift()
+                    );
+                })
+                .toList();
+
+        return new FloorMapResponse(
+                building.getCode(),
+                floorNumber,
+                shiftResolution.shiftCode().name(),
+                shiftResolution.previewNextShift(),
+                roomDetails
+        );
+    }
+
+    private BuildingEntity resolveBuildingOrThrow(String normalizedBuilding) {
+        BuildingEntity building = buildingTopologyService.findAllBuildings().stream()
+                .filter(candidate -> normalizedBuilding.equals(candidate.getCode()))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Building not found: " + normalizedBuilding));
+        if (!building.isPowerlinkEnabled()) {
+            throw buildNotFoundException(normalizedBuilding);
+        }
+        return building;
     }
 
     public static DeskNodeDto toDeskNode(

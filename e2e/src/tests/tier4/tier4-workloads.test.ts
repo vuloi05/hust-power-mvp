@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
 import { TestTracker } from "../../cleanup.js";
-import { runCdpRoutesAudit } from "../../cdp-browser.js";
+import {
+  runCdpRoutesAudit,
+  verifyCdpNoMaxAgeRevalidation,
+  withIsolatedCdpPage,
+} from "../../cdp-browser.js";
 import {
   extractRefreshCookie,
   extractRooms,
@@ -22,6 +26,7 @@ import {
   buildLegacyPasswords,
   createAuthenticatedStudent,
   loginWithCookie,
+  registerAndVerifyStudent,
   resolveEnvExamplePath,
   updateSharedAdminToken,
 } from "../tier1/_helpers.js";
@@ -261,15 +266,28 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.equal(staffLoansRes.status, 200);
       assert.ok(staffLoansRes.json?.some((l) => l.loanId === loan.loanId));
 
-      const extendRes = await client.extendLoan(
+      const earlyExtendRes = await client.extendLoan(
         loan.loanId,
         { studentCode, extendMinutes: 30 },
         { bearerToken: token },
       );
-      assert.equal(extendRes.status, 200);
-      const extended = assertPresent(extendRes.json, "Extended loan missing");
-      assert.equal(extended.extensionCount, 1);
-      assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 1_800_000) <= 2000);
+      assert.equal(earlyExtendRes.status, 409);
+      assert.equal(earlyExtendRes.problem?.code, "EXTENSION_WINDOW_NOT_OPEN");
+
+      if (config.mockMode) {
+        const extendRes = await client.extendLoan(
+          loan.loanId,
+          { studentCode, extendMinutes: 30 },
+          {
+            bearerToken: token,
+            headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+          },
+        );
+        assert.equal(extendRes.status, 200);
+        const extended = assertPresent(extendRes.json, "Extended loan missing");
+        assert.equal(extended.extensionCount, 1);
+        assert.ok(Math.abs(Date.parse(extended.dueAt) - Date.parse(loan.dueAt) - 1_800_000) <= 2000);
+      }
 
       const swapRes = await client.staffSwap(tqbT3StaffToken, loan.loanId, {
         counterId: tqbT3Before.id,
@@ -1111,22 +1129,20 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
     assert.equal(generateSyntheticStudentCode("T4Z").length >= 6, true);
   });
 
-  await it("T4-08: Fresh HUST student Quick Register -> JWT -> 17-room discovery -> check-in -> hold -> checkout -> extend -> refresh -> return", async () => {
+  await it("T4-08: Fresh HUST student Register + Email Verify -> JWT -> 17-room discovery -> check-in -> hold -> checkout -> extend -> refresh -> return", async () => {
     const tracker = new TestTracker();
     const studentCode = generateSyntheticStudentCode("T408R");
-    const regRes = await client.register({
-      studentCode,
-      displayName: "T408 Fresh Student",
-      email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
-      password: "WorkloadPass!2026",
-    });
-    assert.equal(regRes.status, 201);
-    const token1 = assertPresent(regRes.json?.token, "T4-08 register JWT missing");
-    assertValidJwt(token1, "access", "ROLE_STUDENT");
-    const refreshCookie1 = assertPresent(
-      extractRefreshCookie(regRes.headers),
-      "T4-08 register refresh cookie missing",
+    const { token: token1, refreshCookie: refreshCookie1 } = await registerAndVerifyStudent(
+      client,
+      {
+        studentCode,
+        displayName: "T408 Fresh Student",
+        email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+        password: "WorkloadPass!2026",
+      },
     );
+    assertValidJwt(token1, "access", "ROLE_STUDENT");
+    assert.ok(refreshCookie1.length > 0, "T4-08 register/login refresh cookie missing");
 
     const roomsRes = await client.getRooms();
     assert.equal(roomsRes.status, 200);
@@ -1174,69 +1190,90 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       const token2 = assertPresent(refreshRes.json?.token, "T4-08 rotated JWT missing");
       assertValidJwt(token2, "access", "ROLE_STUDENT");
 
-      const extend = await client.studentExtendLoan(
+      const earlyExtend = await client.studentExtendLoan(
         checkout.json.loanId,
         { extendMinutes: 30 },
         { bearerToken: token2 },
       );
-      assert.equal(extend.status, 200);
-      assert.equal(extend.json?.extensionCount, 1);
+      assert.equal(earlyExtend.status, 409);
+      assert.equal(earlyExtend.problem?.code, "EXTENSION_WINDOW_NOT_OPEN");
+
+      if (config.mockMode) {
+        const extend = await client.studentExtendLoan(
+          checkout.json.loanId,
+          { extendMinutes: 30 },
+          {
+            bearerToken: token2,
+            headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+          },
+        );
+        assert.equal(extend.status, 200);
+        assert.equal(extend.json?.extensionCount, 1);
+      }
     } finally {
       await assertCleanTrackerCleanup(tracker, client, staffToken);
     }
   });
 
-  await it("T4-09: Google Sign-In first-time mustSetPassword popup -> setup-password -> logout revocation -> re-login with new password", async () => {
-    const providers = await client.getAuthProviders();
-    assert.equal(providers.status, 200);
-    if (providers.json?.googleMode !== "sandbox") {
-      return;
+  await it("T4-09: LOCAL register + verify-email -> forgot/reset password -> logout revocation -> re-login", async () => {
+    const stuCode = generateSyntheticStudentCode("T409");
+    const email = `t409.local.${stuCode.slice(2)}@sis.hust.edu.vn`;
+    const initialPassword = "T409InitialPass!2026";
+
+    const verified = await registerAndVerifyStudent(client, {
+      studentCode: stuCode,
+      displayName: "T409 Local Student",
+      email,
+      password: initialPassword,
+    });
+    assert.equal(verified.user.mustSetPassword, false);
+    assert.equal(verified.user.authProvider, "LOCAL");
+    assertPresent(verified.token, "T4-09 LOCAL JWT missing");
+
+    const forgotRes = await client.forgotPassword({ identifier: email });
+    assert.equal(forgotRes.status, 200);
+    if (forgotRes.json?.deliveryMode === "sandbox" && forgotRes.json.sandboxPreviewCode) {
+      const newPassword = "T409Password!2026";
+      const resetRes = await client.resetPassword({
+        identifier: stuCode,
+        code: forgotRes.json.sandboxPreviewCode,
+        newPassword,
+      });
+      assert.equal(resetRes.status, 200);
+
+      const rotatedLogin = await client.login({
+        username: stuCode,
+        password: newPassword,
+      });
+      assert.equal(rotatedLogin.status, 200);
+      assert.equal(rotatedLogin.json?.user.mustSetPassword, false);
+      assert.equal(rotatedLogin.json?.user.authProvider, "LOCAL");
+
+      const rotatedSessionCookie = assertPresent(
+        extractSessionCookie(rotatedLogin.headers),
+        "T4-09 rotated session cookie missing",
+      );
+      const rotatedRefreshCookie = assertPresent(
+        extractRefreshCookie(rotatedLogin.headers),
+        "T4-09 rotated refresh cookie missing",
+      );
+
+      const logoutRes = await client.logout({
+        cookie: `${rotatedSessionCookie}; ${rotatedRefreshCookie}`,
+      });
+      assert.equal(logoutRes.status, 204);
+
+      assert.equal((await client.getMe({ cookie: rotatedSessionCookie })).status, 401);
+      assert.equal((await client.refreshSession(undefined, { cookie: rotatedRefreshCookie })).status, 401);
+
+      const relogin = await client.login({
+        username: stuCode,
+        password: newPassword,
+      });
+      assert.equal(relogin.status, 200);
+      assert.equal(relogin.json?.user.mustSetPassword, false);
+      assertValidJwt(relogin.json?.token ?? "", "access", "ROLE_STUDENT");
     }
-
-    const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const sandboxEmail = `t409.google.${suffix}@sis.hust.edu.vn`;
-    const sandboxSub = `t409-sub-${suffix}`;
-
-    const firstGoogle = await client.googleAuth({
-      sandboxEmail,
-      sandboxName: "T409 Google Student",
-      sandboxSub,
-    });
-    assert.equal(firstGoogle.status, 200);
-    assert.equal(firstGoogle.json?.user.mustSetPassword, true);
-    assert.equal(firstGoogle.json?.user.authProvider, "GOOGLE");
-    const firstToken = assertPresent(firstGoogle.json?.token, "T4-09 initial Google JWT missing");
-
-    const newPassword = "T409Password!2026";
-    const setupRes = await client.setupPassword({ newPassword }, { bearerToken: firstToken });
-    assert.equal(setupRes.status, 200);
-    assert.equal(setupRes.json?.user.mustSetPassword, false);
-    assert.equal(setupRes.json?.user.authProvider, "LOCAL_AND_GOOGLE");
-
-    const rotatedSessionCookie = assertPresent(
-      extractSessionCookie(setupRes.headers),
-      "T4-09 rotated session cookie missing",
-    );
-    const rotatedRefreshCookie = assertPresent(
-      extractRefreshCookie(setupRes.headers),
-      "T4-09 rotated refresh cookie missing",
-    );
-
-    const logoutRes = await client.logout({
-      cookie: `${rotatedSessionCookie}; ${rotatedRefreshCookie}`,
-    });
-    assert.equal(logoutRes.status, 204);
-
-    assert.equal((await client.getMe({ cookie: rotatedSessionCookie })).status, 401);
-    assert.equal((await client.refreshSession(undefined, { cookie: rotatedRefreshCookie })).status, 401);
-
-    const relogin = await client.login({
-      username: setupRes.json?.user.username ?? "",
-      password: newPassword,
-    });
-    assert.equal(relogin.status, 200);
-    assert.equal(relogin.json?.user.mustSetPassword, false);
-    assertValidJwt(relogin.json?.token ?? "", "access", "ROLE_STUDENT");
   });
 
   await it("T4-10: 5-counter staff operations + VPS CORS/.env.example/OWASP readiness + primary student seeded history", async () => {
@@ -1344,7 +1381,10 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       );
       assert.equal(extendChat.status, 200);
       const extendAction = assertPresent(extendChat.json?.pendingAction, "T4-11 extend pendingAction");
-      const confirmExtend = await client.aiConfirmAction(extendAction.actionId, { bearerToken: token });
+      const confirmExtend = await client.aiConfirmAction(extendAction.actionId, {
+        bearerToken: token,
+        headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+      });
       assert.equal(confirmExtend.status, 200);
       assert.ok(confirmExtend.json?.stateChanged.includes("lending"));
 
@@ -1649,6 +1689,30 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
         `Expected .pl-auth-shell controls >= 44px on ${gm.route} @ ${gm.viewport}, got ${String(gm.minAuthControlHeightPx)}px`,
       );
     }
+
+    // Verify guest /map and /lending produce 0 console/HTTP errors and consecutive GET /api/v1/counters revalidates with origin (no max-age=15 cache hit).
+    await withIsolatedCdpPage(config.requestTimeoutMs, async ({ session }) => {
+      await session.send("Page.addScriptToEvaluateOnNewDocument", {
+        source:
+          "sessionStorage.setItem('hust_power.intro_splash.seen','1');localStorage.setItem('powerlink.onboarding.dismissed','1');",
+      });
+      const loadLending = session.waitForEvent("Page.loadEventFired", config.requestTimeoutMs);
+      await session.send("Page.navigate", { url: `${config.baseUrl}/lending` }, config.requestTimeoutMs);
+      await loadLending;
+      const reval = await verifyCdpNoMaxAgeRevalidation(
+        session,
+        "/api/v1/counters",
+        config.requestTimeoutMs,
+      );
+      assert.equal(reval.servedFromCacheCount, 0);
+      assert.equal(reval.firstCacheControl.toLowerCase().includes("no-cache"), true);
+      assert.equal(reval.firstCacheControl.toLowerCase().includes("max-age=15"), false);
+      assert.equal(
+        session.getErrors().length,
+        0,
+        `Guest /lending CDP errors: ${session.getErrors().join(" | ")}`,
+      );
+    });
   });
 
   await it("T4-16: Unified Password Login & Legacy Decommission Audit across Student, 5 Staff, Admin & AI", async () => {

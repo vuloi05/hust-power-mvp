@@ -2,7 +2,7 @@ export type SupportedLocale = "vi" | "en" | "ja";
 
 export type UserRole = "STUDENT" | "STAFF" | "ADMIN";
 
-export type AuthProvider = "LOCAL" | "GOOGLE" | "LOCAL_AND_GOOGLE";
+export type AuthProvider = "LOCAL";
 
 export type JwtTokenType = "access" | "refresh";
 
@@ -94,10 +94,20 @@ export interface AuthUserView {
   displayName: string;
   studentCode: string | null;
   email: string | null;
+  avatarUrl?: string | null;
   counterId: number | null;
   counterCode: string | null;
   authProvider: AuthProvider;
   mustSetPassword: boolean;
+}
+
+export interface UpdateProfileRequest {
+  displayName: string;
+}
+
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
 }
 
 export interface LoginRequest {
@@ -121,18 +131,42 @@ export interface RegisterRequest {
   password: string;
 }
 
-export interface AuthProvidersResponse {
-  googleEnabled: boolean;
-  googleMode: "oauth2" | "sandbox" | "disabled";
-  registrationEnabled: boolean;
-  demoQuickLoginEnabled: boolean;
+export interface RegisterResponse {
+  pendingVerification: boolean;
+  studentCode: string;
+  emailMasked: string;
+  deliveryMode: MailDeliveryMode;
+  sandboxPreviewToken: string | null;
+  expiresInHours: number;
+  message: string;
 }
 
-export interface GoogleAuthRequest {
-  idToken?: string;
-  sandboxEmail?: string;
-  sandboxName?: string;
-  sandboxSub?: string;
+export interface VerifyEmailRequest {
+  token: string;
+}
+
+export interface VerifyEmailResponse {
+  verified: boolean;
+  message: string;
+}
+
+export interface ResendVerificationRequest {
+  identifier: string;
+}
+
+export interface ResendVerificationResponse {
+  accepted: boolean;
+  expiresInHours: number;
+  deliveryMode: MailDeliveryMode;
+  sandboxPreviewToken: string | null;
+  message: string;
+}
+
+export interface AuthProvidersResponse {
+  registrationEnabled: boolean;
+  demoQuickLoginEnabled: boolean;
+  avatarUploadEnabled?: boolean;
+  allowedEmailDomains?: string[];
 }
 
 export interface SetupPasswordRequest {
@@ -170,6 +204,12 @@ export interface RefreshRequest {
 
 export interface MeResponse {
   user: AuthUserView;
+}
+
+export interface SessionProbeResponse {
+  authenticated: boolean;
+  canRefresh: boolean;
+  user: AuthUserView | null;
 }
 
 export interface StudentSessionRequest {
@@ -333,6 +373,14 @@ export interface RoomMapDetail {
   nearbyAvailableRooms: RoomSummary[];
 }
 
+export interface FloorMapResponse {
+  buildingCode: string;
+  floorNumber: number;
+  resolvedShiftCode: ShiftCode;
+  previewNextShift: boolean;
+  rooms: RoomMapDetail[];
+}
+
 export interface DeskCheckInRequest {
   studentCode?: string;
   shiftCode?: string;
@@ -394,11 +442,20 @@ export interface CounterSummary {
   nearestAvailableCounter: SuggestedAlternative | null;
 }
 
+export interface LendingPolicyResponse {
+  allowedDurationsMinutes: number[];
+  defaultDurationMinutes: number;
+  maxLoanDurationMinutes: number;
+  extensionWindowMinutes: number;
+  loanReminderMinutes: number;
+}
+
 export interface HoldRequest {
   counterId: number;
   studentCode?: string;
   needExtensionCord: boolean;
   laptopBatteryPercent?: number;
+  requestedLoanMinutes?: number;
 }
 
 export interface HoldResponse {
@@ -408,6 +465,7 @@ export interface HoldResponse {
   counterCode: string;
   status: HoldStatus;
   needExtensionCord: boolean;
+  requestedLoanMinutes?: number;
   heldAt: string;
   expiresAt: string;
 }
@@ -419,6 +477,7 @@ export interface LoanResponse {
   batterySerial: string;
   batteryChargePercent: number;
   hasExtensionCord: boolean;
+  requestedLoanMinutes?: number;
   status: LoanStatus;
   checkedOutAt: string;
   dueAt: string;
@@ -444,6 +503,7 @@ export interface StaffCheckoutRequest {
   counterId: number;
   holdId?: number;
   needExtensionCord?: boolean;
+  requestedLoanMinutes?: number;
 }
 
 export type BatteryUnitStatus = "AVAILABLE" | "LOANED" | "CHARGING" | "MAINTENANCE" | "DAMAGED";
@@ -471,6 +531,7 @@ export interface StaffHoldView {
   qrPayload: string;
   needExtensionCord: boolean;
   laptopBatteryPercent: number | null;
+  requestedLoanMinutes?: number;
   status: HoldStatus;
   heldAt: string;
   expiresAt: string;
@@ -498,17 +559,26 @@ export interface BatteryUnitDto {
 export interface StaffLendingSettingsView {
   allowWalkInUnregisteredCheckout: boolean;
   maxRestockDelta: number;
+  maxLoanDurationMinutes?: number;
+  loanReminderMinutes?: number;
+  extensionWindowMinutes?: number;
 }
 
 export interface AdminLendingSettingsView {
   allowWalkInUnregisteredCheckout: boolean;
   maxRestockDelta: number;
+  maxLoanDurationMinutes?: number;
+  loanReminderMinutes?: number;
+  extensionWindowMinutes?: number;
   updatedBy: string | null;
   updatedAt: string | null;
 }
 
 export interface AdminLendingSettingsPatchRequest {
-  allowWalkInUnregisteredCheckout: boolean;
+  allowWalkInUnregisteredCheckout?: boolean;
+  maxLoanDurationMinutes?: number;
+  loanReminderMinutes?: number;
+  extensionWindowMinutes?: number;
 }
 
 export interface StaffRestockRequest {
@@ -578,6 +648,7 @@ export interface AdminUserView {
   role: UserRole;
   displayName: string;
   studentCode: string | null;
+  avatarUrl?: string | null;
   counterId: number | null;
   counterCode: string | null;
   enabled: boolean;

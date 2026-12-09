@@ -1,6 +1,14 @@
-import type { ThreeEvent } from '@react-three/fiber';
-import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
+import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import * as THREE from 'three';
+import { useI18n } from '../../i18n';
 import {
   getBuildingArchitecturalPalette,
   rgbColor,
@@ -13,7 +21,9 @@ import type {
 } from './contracts';
 import {
   createCampusSignTexture,
+  createFloorSignTexture,
   createSpatialTextureBundle,
+  mountCanvasTextureWithFontRefresh,
 } from './spatialTextures';
 
 export interface BuildingCutaway3DProps {
@@ -24,6 +34,7 @@ export interface BuildingCutaway3DProps {
   readonly buildingCounters: readonly CounterFloorItem[];
   readonly onSelectRoom: (roomCode: string) => void;
   readonly onSelectCounter?: (counterId: number) => void;
+  readonly floorLabel?: (floorNumber: number) => string;
   readonly palette: SpatialThemePalette;
   readonly onInvalidate?: () => void;
 }
@@ -38,6 +49,7 @@ export interface CutawayFloorDimensions {
 const FLOOR_SPACING_Y = 2.4;
 const FLOOR_CUTAWAY_GAP = 1.1;
 const DOCK_SLOT_COUNT = 5;
+const FLOOR_BADGE_INITIAL_ROTATION = [-0.22, 0.60, 0.12] as const;
 const MINI_DESK_OFFSETS: readonly (readonly [number, number])[] = [
   [-0.24, -0.22],
   [0.24, -0.22],
@@ -82,6 +94,136 @@ export function computeCutawayFloorDimensions(
   };
 }
 
+export interface CutawayRoomLayoutItem {
+  readonly room: RoomFloorItem;
+  readonly x: number;
+  readonly z: number;
+  readonly width: number;
+  readonly depth: number;
+  readonly row: number;
+  readonly col: number;
+}
+
+export function computeCutawayFloorRoomPlacements(
+  roomsOnFloor: readonly RoomFloorItem[],
+  dimsWidth: number,
+  dimsDepth: number,
+): readonly CutawayRoomLayoutItem[] {
+  const count = roomsOnFloor.length;
+  if (count === 0) {
+    return [];
+  }
+  const rows = count <= 5 ? 1 : 2;
+  const cols = rows === 1 ? count : Math.ceil(count / 2);
+  const gapX = rows === 1 ? 0.36 : 0.24;
+  const usableW = Math.max(4, dimsWidth - (rows === 1 ? 3.8 : 3.0));
+  const roomW = Math.min(3.4, Math.max(1.05, (usableW - Math.max(0, cols - 1) * gapX) / cols));
+  const roomD =
+    rows === 1
+      ? Math.max(2.0, dimsDepth * 0.42)
+      : Math.max(1.3, Math.min(2.35, (dimsDepth - 2.4) * 0.44));
+
+  return roomsOnFloor.map((room, idx) => {
+    const row = rows === 1 ? 0 : Math.floor(idx / cols);
+    const col = rows === 1 ? idx : idx % cols;
+    const rowCols = rows === 1 ? count : row === 0 ? cols : count - cols;
+    const rowSpan = rowCols * roomW + Math.max(0, rowCols - 1) * gapX;
+    const xCenterOffset = rows === 1 ? 0.5 : 0;
+    const x = -rowSpan * 0.5 + roomW * 0.5 + col * (roomW + gapX) + xCenterOffset;
+    const z =
+      rows === 1
+        ? -dimsDepth * 0.13
+        : row === 0
+          ? -(roomD * 0.55 + 0.42)
+          : roomD * 0.55 - 0.12;
+
+    return {
+      room,
+      x: round2(x),
+      z: round2(z),
+      width: round2(roomW),
+      depth: round2(roomD),
+      row,
+      col,
+    };
+  });
+}
+
+function CutawayFloorMiniDesks({
+  placements,
+  baseGeo,
+  baseMat,
+  topGeo,
+  topMat,
+}: {
+  readonly placements: readonly CutawayRoomLayoutItem[];
+  readonly baseGeo: THREE.BufferGeometry;
+  readonly baseMat: THREE.Material;
+  readonly topGeo: THREE.BufferGeometry;
+  readonly topMat: THREE.Material;
+}) {
+  const baseInstRef = useRef<THREE.InstancedMesh>(null);
+  const topInstRef = useRef<THREE.InstancedMesh>(null);
+  const totalInstances = placements.length * MINI_DESK_OFFSETS.length;
+
+  useLayoutEffect(() => {
+    const baseMesh = baseInstRef.current;
+    const topMesh = topInstRef.current;
+    if (!baseMesh || !topMesh || totalInstances === 0) {
+      return;
+    }
+    const matrix = new THREE.Matrix4();
+    const scaleX = placements[0] ? Math.min(1, placements[0].width / 2.2) : 1;
+    const scaleZ = placements[0] ? Math.min(1, placements[0].depth / 2.2) : 1;
+    let instanceIdx = 0;
+    for (const item of placements) {
+      for (const [dxFactor, dzFactor] of MINI_DESK_OFFSETS) {
+        const wx = item.x + item.width * dxFactor;
+        const wz = item.z + item.depth * dzFactor;
+        matrix.makeScale(scaleX, 1, scaleZ);
+        matrix.setPosition(wx, 0.34, wz);
+        if (typeof baseMesh.setMatrixAt === 'function') {
+          baseMesh.setMatrixAt(instanceIdx, matrix);
+        }
+        matrix.setPosition(wx, 0.47, wz);
+        if (typeof topMesh.setMatrixAt === 'function') {
+          topMesh.setMatrixAt(instanceIdx, matrix);
+        }
+        instanceIdx += 1;
+      }
+    }
+    if (baseMesh.instanceMatrix) {
+      baseMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (topMesh.instanceMatrix) {
+      topMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (typeof baseMesh.computeBoundingSphere === 'function') {
+      baseMesh.computeBoundingSphere();
+    }
+    if (typeof topMesh.computeBoundingSphere === 'function') {
+      topMesh.computeBoundingSphere();
+    }
+  }, [placements, totalInstances]);
+
+  if (totalInstances === 0) {
+    return null;
+  }
+
+  return (
+    <group name="cutaway-mini-desks-instanced">
+      <instancedMesh
+        ref={baseInstRef}
+        args={[baseGeo, baseMat, totalInstances]}
+      />
+      <instancedMesh
+        ref={topInstRef}
+        args={[topGeo, topMat, totalInstances]}
+      />
+    </group>
+  );
+}
+
 function getPodiumTransitionFloor(buildingCode: string): number | null {
   const code = buildingCode.trim().toUpperCase();
   if (code === 'TQB') {
@@ -98,20 +240,27 @@ function CutawaySignPlate({
   subtitle,
   position,
   rotation = [0, 0, 0],
+  scale = [1, 1, 1],
   bgColor,
   fgColor,
   borderColor,
   geometry,
+  isFloorBadge = false,
+  faceCamera = false,
 }: {
   readonly title: string;
   readonly subtitle: string | null;
   readonly position: readonly [number, number, number];
   readonly rotation?: readonly [number, number, number];
+  readonly scale?: readonly [number, number, number];
   readonly bgColor: THREE.Color;
   readonly fgColor: THREE.Color;
   readonly borderColor: THREE.Color;
   readonly geometry: THREE.PlaneGeometry;
+  readonly isFloorBadge?: boolean;
+  readonly faceCamera?: boolean;
 }) {
+  const meshRef = useRef<THREE.Mesh>(null);
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
   const invalidate = useContext(BuildingInvalidateContext);
   const bgStyle = bgColor.getStyle();
@@ -123,23 +272,37 @@ function CutawaySignPlate({
     if (!mat) {
       return undefined;
     }
-    const tex = createCampusSignTexture(title, subtitle, bgStyle, fgStyle, borderStyle);
-    if (!tex) {
-      return undefined;
+    return mountCanvasTextureWithFontRefresh(
+      mat,
+      () =>
+        isFloorBadge
+          ? createFloorSignTexture(title, bgStyle, fgStyle, borderStyle)
+          : createCampusSignTexture(title, subtitle, bgStyle, fgStyle, borderStyle),
+      invalidate,
+    );
+  }, [bgStyle, borderStyle, fgStyle, invalidate, isFloorBadge, subtitle, title]);
+
+  useFrame(({ camera }) => {
+    if (faceCamera && meshRef.current?.quaternion && camera?.quaternion) {
+      meshRef.current.quaternion.copy(camera.quaternion);
     }
-    mat.map = tex;
-    mat.needsUpdate = true;
-    invalidate?.();
-    return () => {
-      mat.map = null;
-      mat.needsUpdate = true;
-      tex.dispose();
-    };
-  }, [bgStyle, borderStyle, fgStyle, invalidate, subtitle, title]);
+  });
 
   return (
-    <mesh position={position} rotation={rotation} geometry={geometry}>
-      <meshBasicMaterial ref={matRef} transparent opacity={0.96} side={THREE.DoubleSide} />
+    <mesh
+      ref={meshRef}
+      position={position}
+      rotation={rotation}
+      scale={scale}
+      geometry={geometry}
+    >
+      <meshBasicMaterial
+        ref={matRef}
+        transparent={!isFloorBadge}
+        alphaTest={isFloorBadge ? 0.5 : 0}
+        opacity={isFloorBadge ? 1.0 : 0.96}
+        side={THREE.DoubleSide}
+      />
     </mesh>
   );
 }
@@ -152,9 +315,12 @@ export function BuildingCutaway3D({
   buildingCounters,
   onSelectRoom,
   onSelectCounter,
+  floorLabel,
   palette,
   onInvalidate,
 }: BuildingCutaway3DProps) {
+  const { t } = useI18n();
+  const resolveFloorLabel = floorLabel ?? t.spatial.controls.floorChipLabel;
   const buildingCode = building?.code ?? 'D9';
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
@@ -192,7 +358,7 @@ export function BuildingCutaway3D({
 
   const resources = useMemo(() => {
     const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const floorLabelGeo = new THREE.PlaneGeometry(2.4, 0.92);
+    const floorLabelGeo = new THREE.PlaneGeometry(3.2, 1.6);
     const counterLabelGeo = new THREE.PlaneGeometry(2.15, 0.7);
     const roomLabelGeo = new THREE.PlaneGeometry(2.05, 0.64);
     const counterBaseGeo = new THREE.BoxGeometry(2.85, 0.84, 1.28);
@@ -724,14 +890,16 @@ export function BuildingCutaway3D({
 
               {/* Floor Label Tag */}
               <CutawaySignPlate
-                title={`T${floorNum}`}
+                title={resolveFloorLabel(floorNum)}
                 subtitle={null}
-                position={[dims.width * 0.5 + 1.35, 0.54, dims.depth * 0.34]}
-                rotation={[0, -0.32, 0]}
+                position={[dims.width * 0.5 + 1.85, 0.85, dims.depth * 0.34]}
+                rotation={FLOOR_BADGE_INITIAL_ROTATION}
                 bgColor={isSelectedFloor ? palette.brandPrimary : palette.bgSurface}
                 fgColor={isSelectedFloor ? palette.textInverse : palette.textPrimary}
-                borderColor={isSelectedFloor ? palette.brandPrimary : palette.borderControl}
+                borderColor={isSelectedFloor ? palette.textInverse : palette.borderStrong}
                 geometry={resources.floorLabelGeo}
+                isFloorBadge
+                faceCamera
               />
 
               {/* 100W Power Bank Lending Counters with Glowing Charging Dock Slots */}
@@ -852,93 +1020,91 @@ export function BuildingCutaway3D({
                 );
               })}
 
-              {/* Surveyed Classrooms & Study Halls with Partitions & Mini Desk Rows */}
-              {roomsOnFloor.map((room, idx) => {
-                const count = Math.max(1, roomsOnFloor.length);
-                const span = Math.max(4, dims.width - 4.2);
-                const step = count === 1 ? 0 : span / (count - 1);
-                const roomX = count === 1 ? 0.5 : -span * 0.5 + idx * step + 0.5;
-                const roomW = Math.min(3.4, Math.max(2.0, span / count - 0.5));
-                const roomD = Math.max(2.2, dims.depth * 0.42);
-                const hasFreePorts = (room.freePorts ?? 0) > 0;
-                const statusColor = hasFreePorts
-                  ? palette.outletAvailable
-                  : palette.outletInUse;
-
-                const handleRoomClick = (event: ThreeEvent<MouseEvent>): void => {
-                  event.stopPropagation();
-                  onSelectRoom(room.code);
-                };
-
-                return (
-                  <group
-                    key={room.code}
-                    position={[roomX, 0.2, -dims.depth * 0.13]}
-                    onClick={handleRoomClick}
-                  >
-                    {/* Translucent classroom bay enclosure */}
-                    <mesh
-                      position={[0, 0.62, 0]}
-                      scale={[roomW, 1.15, roomD]}
-                      geometry={resources.unitBoxGeo}
-                      material={
-                        hasFreePorts
-                          ? resources.roomFreeGlassMat
-                          : resources.roomBusyGlassMat
-                      }
-                      castShadow
-                    />
-                    {/* Interior architectural partition side strips */}
-                    <mesh
-                      position={[-roomW * 0.48, 0.42, 0]}
-                      scale={[0.08, 0.78, roomD]}
-                      geometry={resources.unitBoxGeo}
-                      material={resources.wallMat}
-                    />
-                    <mesh
-                      position={[roomW * 0.48, 0.42, 0]}
-                      scale={[0.08, 0.78, roomD]}
-                      geometry={resources.unitBoxGeo}
-                      material={resources.wallMat}
-                    />
-                    {/* Miniature interior study desk rows */}
-                    {MINI_DESK_OFFSETS.map(([dxFactor, dzFactor], deskIdx) => (
-                      <group
-                        key={`mini-desk-${room.code}-${deskIdx}`}
-                        position={[roomW * dxFactor, 0.14, roomD * dzFactor]}
-                      >
-                        <mesh
-                          geometry={resources.miniDeskBaseGeo}
-                          material={resources.parapetMat}
-                        />
-                        <mesh
-                          position={[0, 0.13, 0]}
-                          geometry={resources.miniDeskTopGeo}
-                          material={resources.woodMat}
-                        />
-                      </group>
-                    ))}
-                    {/* Status door lintel */}
-                    <mesh
-                      position={[0, 1.24, 0]}
-                      scale={[roomW * 0.92, 0.14, roomD * 0.92]}
-                      geometry={resources.unitBoxGeo}
-                      material={
-                        hasFreePorts ? resources.statusFreeMat : resources.statusBusyMat
-                      }
-                    />
-                    <CutawaySignPlate
-                      title={room.code}
-                      subtitle={`${room.freePorts ?? 0}/${room.totalPorts ?? 0}`}
-                      position={[0, 1.66, roomD * 0.54]}
-                      bgColor={palette.bgSurface}
-                      fgColor={palette.textPrimary}
-                      borderColor={statusColor}
-                      geometry={resources.roomLabelGeo}
-                    />
-                  </group>
+              {/* Surveyed Classrooms & Study Halls with 2-Row Clustering & Instanced Mini-Desks */}
+              {(() => {
+                const floorRoomPlacements = computeCutawayFloorRoomPlacements(
+                  roomsOnFloor,
+                  dims.width,
+                  dims.depth,
                 );
-              })}
+                return (
+                  <>
+                    {floorRoomPlacements.map(({ room, x: roomX, z: roomZ, width: roomW, depth: roomD }) => {
+                      const hasFreePorts = (room.freePorts ?? 0) > 0;
+                      const statusColor = hasFreePorts
+                        ? palette.outletAvailable
+                        : palette.outletInUse;
+                      const plaqueScale = Math.min(1, Math.max(0.58, roomW / 2.05));
+
+                      const handleRoomClick = (event: ThreeEvent<MouseEvent>): void => {
+                        event.stopPropagation();
+                        onSelectRoom(room.code);
+                      };
+
+                      return (
+                        <group
+                          key={room.code}
+                          name={`cutaway-room-${room.code}`}
+                          position={[roomX, 0.2, roomZ]}
+                          onClick={handleRoomClick}
+                        >
+                          {/* Translucent classroom bay enclosure */}
+                          <mesh
+                            position={[0, 0.62, 0]}
+                            scale={[roomW, 1.15, roomD]}
+                            geometry={resources.unitBoxGeo}
+                            material={
+                              hasFreePorts
+                                ? resources.roomFreeGlassMat
+                                : resources.roomBusyGlassMat
+                            }
+                            castShadow
+                          />
+                          {/* Interior architectural partition side strips */}
+                          <mesh
+                            position={[-roomW * 0.48, 0.42, 0]}
+                            scale={[0.08, 0.78, roomD]}
+                            geometry={resources.unitBoxGeo}
+                            material={resources.wallMat}
+                          />
+                          <mesh
+                            position={[roomW * 0.48, 0.42, 0]}
+                            scale={[0.08, 0.78, roomD]}
+                            geometry={resources.unitBoxGeo}
+                            material={resources.wallMat}
+                          />
+                          {/* Status door lintel */}
+                          <mesh
+                            position={[0, 1.24, 0]}
+                            scale={[roomW * 0.92, 0.14, roomD * 0.92]}
+                            geometry={resources.unitBoxGeo}
+                            material={
+                              hasFreePorts ? resources.statusFreeMat : resources.statusBusyMat
+                            }
+                          />
+                          <CutawaySignPlate
+                            title={room.code}
+                            subtitle={`${room.freePorts ?? 0}/${room.totalPorts ?? 0}`}
+                            position={[0, 1.66, roomD * 0.54]}
+                            scale={[plaqueScale, plaqueScale, 1]}
+                            bgColor={palette.bgSurface}
+                            fgColor={palette.textPrimary}
+                            borderColor={statusColor}
+                            geometry={resources.roomLabelGeo}
+                          />
+                        </group>
+                      );
+                    })}
+                    <CutawayFloorMiniDesks
+                      placements={floorRoomPlacements}
+                      baseGeo={resources.miniDeskBaseGeo}
+                      baseMat={resources.parapetMat}
+                      topGeo={resources.miniDeskTopGeo}
+                      topMat={resources.woodMat}
+                    />
+                  </>
+                );
+              })()}
             </group>
           );
         })}

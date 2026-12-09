@@ -61,13 +61,14 @@
 
 **Status Mapping & Invariant Machine-Readable `code` Values**:
 
-- **`400 Bad Request`**: `VALIDATION_ERROR` (with `violations` array for `@Valid` DTO, parameter, and `X-Student-Code` header constraint failures), `INVALID_RESET_CODE` (invalid, expired, or 5-attempt-exhausted password reset code).
-- **`401 Unauthorized`**: `INVALID_CREDENTIALS` (bad username/password or disabled account), `UNAUTHORIZED_STAFF` (missing/expired/revoked session cookie or Bearer token).
-- **`403 Forbidden`**: `FORBIDDEN_STUDENT_SCOPE` (IDOR student scope mismatch or insufficient role: e.g., `STUDENT` hitting `/api/v1/staff/**` or `/api/v1/admin/**`, `STAFF` hitting `/api/v1/admin/**`), `FORBIDDEN_COUNTER_SCOPE` (`ROLE_STAFF` attempting to access or mutate a counter other than `assignedCounterId`), `FORBIDDEN_WALK_IN_DISABLED` (unregistered student walk-in checkout rejected when `allowWalkInUnregisteredCheckout` is `false`).
-- **`404 Not Found`**: `RESOURCE_NOT_FOUND` (unknown desk, room, hold, loan, user, report, or counter ID).
-- **`409 Conflict`**: `OUT_OF_STOCK`, `NO_FREE_PORTS`, `ACTIVE_LIMIT_REACHED`, `HOLD_EXPIRED`, `CONFLICT_WRONG_COUNTER` (converting a `power_holds` reservation created at a different counter), `DUPLICATE_USER`, `INVALID_STATE_TRANSITION` (including last-admin or self-disable protection).
+- **`400 Bad Request`**: `VALIDATION_ERROR` (with `violations` array for `@Valid` DTO, parameter, and `X-Student-Code` header constraint failures), `INVALID_HUST_EMAIL_DOMAIN` (registration email outside allow-listed HUST student domains), `EMAIL_STUDENT_CODE_MISMATCH` (email base local part before optional `+tag` does not contain the 6-digit student code suffix), `EMAIL_VERIFICATION_INVALID` (invalid, already used, or expired email verification token), `INVALID_RESET_CODE` (invalid, expired, or 5-attempt-exhausted password reset code), `PASSWORD_REUSE` (new password matches current password), `PASSWORD_TOO_WEAK` (exceeds 72 UTF-8 bytes, NIST blocklist, or contains `username`/`studentCode`).
+- **`401 Unauthorized`**: `INVALID_CREDENTIALS` (bad username/password or disabled account), `CURRENT_PASSWORD_INVALID` (wrong `currentPassword` on `/api/v1/auth/change-password`), `UNAUTHORIZED_STAFF` (missing/expired/revoked session cookie or Bearer token).
+- **`403 Forbidden`**: `EMAIL_NOT_VERIFIED` (`ROLE_STUDENT` account verified password successfully but has not yet verified its school email), `FORBIDDEN_STUDENT_SCOPE` (IDOR student scope mismatch or insufficient role: e.g., `STUDENT` hitting `/api/v1/staff/**` or `/api/v1/admin/**`, `STAFF` hitting `/api/v1/admin/**`, or `/setup-password` when `mustSetPassword` is `false`), `FORBIDDEN_COUNTER_SCOPE` (`ROLE_STAFF` attempting to access or mutate a counter other than `assignedCounterId`), `FORBIDDEN_WALK_IN_DISABLED` (unregistered student walk-in checkout rejected when `allowWalkInUnregisteredCheckout` is `false`).
+- **`404 Not Found`**: `RESOURCE_NOT_FOUND` (unknown desk, room, hold, loan, user, report, counter ID, or retired auth route regardless of `Accept` header).
+- **`409 Conflict`**: `OUT_OF_STOCK`, `NO_FREE_PORTS`, `ACTIVE_LIMIT_REACHED`, `HOLD_EXPIRED`, `EXTENSION_WINDOW_NOT_OPEN` (extension attempted with `> extensionWindowMinutes` remaining before `dueAt`), `PASSWORD_SETUP_REQUIRED` (account with `must_set_password = TRUE` attempting `/change-password` before setting a local password via `/setup-password` or `/forgot-password`), `CONFLICT_WRONG_COUNTER` (converting a `power_holds` reservation created at a different counter), `DUPLICATE_USER` (`/api/v1/admin/users` duplicate username/studentCode), `INVALID_STATE_TRANSITION` (including last-admin or self-disable protection).
+- **`413 Payload Too Large`**: `PAYLOAD_TOO_LARGE` (multipart upload exceeds `2 MB` file / `4 MB` request limits).
 - **`429 Too Many Requests`**: `RATE_LIMIT_EXCEEDED` (includes `Retry-After` and `X-RateLimit-Remaining`).
-- **`503 Service Unavailable`**: Database or readiness probe failure (`GET /api/health`, `GET /actuator/health`), or `MAIL_DELIVERY_FAILED` when outbound SMTP dispatch fails on `/api/v1/auth/forgot-password`.
+- **`503 Service Unavailable`**: Database or readiness probe failure (`GET /api/health`, `GET /actuator/health`), `MAIL_DELIVERY_FAILED` when outbound SMTP dispatch fails on `/api/v1/auth/forgot-password`, `MEDIA_UPLOAD_NOT_CONFIGURED` (Cloudinary env vars unconfigured), or `MEDIA_UPLOAD_FAILED` (Cloudinary upstream/network error).
 
 ---
 
@@ -88,9 +89,9 @@
 
 - **`GET /actuator/health`** -> Spring Boot Actuator health probe (`show-details: never`, `show-components: always`).
 
-### 2.2 Unified JWT Auth, Quick Register, Google Sign-In, Password Reset, Refresh & Legacy Endpoints (`Round 3`–`Round 5`)
+### 2.2 Unified JWT Auth, Verified HUST Sign-Up, Password Reset & Refresh (`Round 3`–`Round 24`)
 
-All session-issuing Auth responses return `AuthResponse` (`{ token, expiresAt, user }` with the 10-field `AuthUserView`), set `Cache-Control: no-store`, and emit `HUST_POWER_SESSION` (`Path=/`, default TTL `15m`) + `HUST_POWER_REFRESH` (`Path=/api/v1/auth`, default TTL `7d`) `HttpOnly` cookies (`SameSite` and `Secure` driven by `HUST_POWER_COOKIE_*`):
+All session-issuing Auth responses return `AuthResponse` (`{ token, expiresAt, user }` with the 11-field `AuthUserView` including `avatarUrl`), set `Cache-Control: no-store`, and emit `HUST_POWER_SESSION` (`Path=/`, default TTL `15m`) + `HUST_POWER_REFRESH` (`Path=/api/v1/auth`, default TTL `7d`) `HttpOnly` cookies (`SameSite` and `Secure` driven by `HUST_POWER_COOKIE_*`):
 
 - **`POST /api/v1/auth/login`**:
   - Request: `{ "username": "20235768", "password": "<demo-or-user-password>" }` (`@NotBlank`)
@@ -110,56 +111,67 @@ All session-issuing Auth responses return `AuthResponse` (`{ token, expiresAt, u
         "counterId": null,
         "counterCode": null,
         "authProvider": "LOCAL",
-        "mustSetPassword": false
+        "mustSetPassword": false,
+        "avatarUrl": null
       }
     }
     ```
 
-  - Errors: `400 VALIDATION_ERROR`, `401 INVALID_CREDENTIALS`, `429 RATE_LIMIT_EXCEEDED`.
+  - Errors: `400 VALIDATION_ERROR`, `401 INVALID_CREDENTIALS` (checked prior to email verification status to avoid unauthenticated enumeration), `403 EMAIL_NOT_VERIFIED` (valid student credentials with unverified email), `429 RATE_LIMIT_EXCEEDED`.
 - **`POST /api/v1/auth/register`**:
-  - Request: `{ "username?": "<3..64>", "studentCode?": "<StudentCode>", "displayName": "<2..120>", "email?": "<Email>", "password": "<8..100>" }`.
-  - Creates a `ROLE_STUDENT` account (`BCrypt`, rejects NUL bytes), enforces uniqueness (`409 DUPLICATE_USER`), and returns `201 Created` with `AuthResponse` + cookies.
+  - Request: `{ "username?": "<must match studentCode>", "studentCode": "<^20[1-3][0-9]{5}$>", "displayName": "<2..120>", "email": "<@Email in HUST_POWER_ALLOWED_EMAIL_DOMAINS>", "password": "<8..72>" }`.
+  - Validates `PasswordPolicyValidator` (`400 PASSWORD_TOO_WEAK` when weak or >72 UTF-8 bytes), allowed HUST domains (`400 INVALID_HUST_EMAIL_DOMAIN`), and `StudentCodeEmailMatcher` local-part binding (email base local part before optional `+tag` must contain the 6-digit student code suffix -> `400 EMAIL_STUDENT_CODE_MISMATCH`).
+  - **Anti-Enumeration Uniform `201` Contract**: Executes BCrypt timing-equalization and returns identical `201 Created` (`Cache-Control: no-store`, WITHOUT JWT or cookies) across new, existing pending-active, and existing verified accounts: `{ "pendingVerification": true, "studentCode": "20235768", "emailMasked": "an***@sis.hust.edu.vn", "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewToken": "<non-prod new registration only, else null>", "expiresInHours": 24, "message": "..." }`. New registrations persist an unverified `ROLE_STUDENT` (`email_verified = FALSE`), safely overwrite expired unverified rows lacking active tokens under `FOR UPDATE ORDER BY id ASC`, store a 32-byte `SHA-256` token in `email_verification_tokens` (`24h` default TTL), and dispatch `{publicUrl}/verify-email?token={rawToken}`; existing active/verified collisions set `sandboxPreviewToken: null` and dispatch an async informational notice only to the submitted address without leaking `409 DUPLICATE_USER`.
+- **`POST /api/v1/auth/verify-email`** (POST-only to defend against mail scanner GET prefetching):
+  - Request: `{ "token": "<raw_token>" }`. Validates under `PESSIMISTIC_WRITE`, sets `email_verified = TRUE`, invalidates sibling active tokens, and returns `200 OK` `{ "verified": true, "message": "..." }` | `400 EMAIL_VERIFICATION_INVALID`.
+- **`POST /api/v1/auth/resend-verification`** (Public, `Cache-Control: no-store`, IP + normalized identifier rate-limited):
+  - Request: `{ "identifier": "<studentCode | email>" }`. Always returns uniform anti-enumeration `200 OK`: `{ "accepted": true, "expiresInHours": 24, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewToken": "<non-prod sandbox or null>", "message": "..." }`.
 - **`GET /api/v1/auth/providers`**:
-  - Returns `200 OK` `{ "googleEnabled": true, "googleMode": "oauth2 | sandbox | disabled", "registrationEnabled": true, "demoQuickLoginEnabled": true }` (`Cache-Control: no-store`).
-- **`GET /api/v1/auth/google/authorize` & `GET /api/v1/auth/google/callback`**:
-  - `/authorize` issues a signed `HUST_POWER_OAUTH_STATE` cookie (`Path=/api/v1/auth/google`, `300s`) and returns `302` to Google OAuth2 Consent (when `oauth2` is configured).
-  - `/callback` verifies `state`, exchanges `code`, validates Google RS256 ID Token JWKS signatures, sets `HUST_POWER_SESSION` + `HUST_POWER_REFRESH`, and redirects `302` to `/login?oauth=success&mustSetPassword=<bool>` (or `/login?oauth=error&reason=oauth_failed`).
-- **`POST /api/v1/auth/google`**:
-  - Request: `{ "idToken?": "<google_jwt>", "sandboxEmail?": "...", "sandboxName?": "...", "sandboxSub?": "..." }`.
-  - Verifies `idToken` via RS256 JWKS when supplied; accepts sandbox fields ONLY when `HUST_POWER_GOOGLE_MODE=sandbox` and active profile is NOT `prod`. First-time Google users receive generated `studentCode` (`G_<10_hex>`), `authProvider: "GOOGLE"`, and `mustSetPassword: true` (`200 AuthResponse`).
+  - Returns `200 OK` `{ "registrationEnabled": true, "demoQuickLoginEnabled": true, "avatarUploadEnabled": false, "allowedEmailDomains": ["sis.hust.edu.vn"] }` (`Cache-Control: no-store`).
 - **`POST /api/v1/auth/setup-password`** (Authenticated):
-  - Request: `{ "newPassword": "<8..100>" }`. Sets BCrypt password, flips `mustSetPassword` to `false`, upgrades `GOOGLE -> LOCAL_AND_GOOGLE`, increments `token_version`, revokes prior refresh tokens, and returns `200 AuthResponse` with rotated cookies.
+  - Sets a local BCrypt password (`8..100` chars) for `LOCAL` accounts whose `mustSetPassword` is `true` (accounts lacking an initial password hash), clears `must_set_password = FALSE`, increments `token_version`, revokes prior refresh tokens, and returns `200 AuthResponse`; rejects with `403 FORBIDDEN_STUDENT_SCOPE` whenever `mustSetPassword` is `false`.
 - **`POST /api/v1/auth/forgot-password`** (Public, `Cache-Control: no-store`, `BucketGroup.PASSWORD_RESET` `15`/60s per IP):
-  - Request: `{ "identifier": "<username | studentCode | email>" }` (`@NotBlank @Size(max = 254)`, NUL-byte rejected).
-  - Returns uniform anti-enumeration `200 OK`: `{ "accepted": true, "expiresInMinutes": 15, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewCode": "<8-char code or null>", "message": "..." }`. `sandboxPreviewCode` is strictly `null` in `prod` and `smtp`/`disabled` modes, for `ROLE_STAFF`/`ROLE_ADMIN`, or for non-existent/disabled accounts. Errors: `400 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `503 MAIL_DELIVERY_FAILED` (revokes issued token on SMTP failure).
+  - Request: `{ "identifier": "<username | studentCode | email>" }` (`@NotBlank @Size(max = 254)`, NUL-byte rejected). Unverified accounts are silently skipped while preserving the uniform response.
+  - Returns uniform anti-enumeration `200 OK`: `{ "accepted": true, "expiresInMinutes": 15, "deliveryMode": "sandbox | smtp | disabled", "sandboxPreviewCode": "<8-char code or null>", "message": "..." }`. `sandboxPreviewCode` is strictly `null` in `prod` and `smtp`/`disabled` modes, for `ROLE_STAFF`/`ROLE_ADMIN`, or for non-existent/disabled/unverified accounts. Errors: `400 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `503 MAIL_DELIVERY_FAILED` (revokes issued token on SMTP failure).
 - **`POST /api/v1/auth/reset-password`** (Public, `Cache-Control: no-store`, `BucketGroup.PASSWORD_RESET` `15`/60s per IP):
-  - Request: `{ "identifier": "<max 254>", "code": "<6..128>", "newPassword": "<8..100, untrimmed>" }`.
-  - Compares SHA-256 hash in constant time inside `REQUIRES_NEW` (`5`-attempt lockout -> `400 INVALID_RESET_CODE`). On success: updates `BCrypt`, clears `mustSetPassword`, upgrades `GOOGLE -> LOCAL_AND_GOOGLE`, increments `token_version`, revokes all `user_refresh_tokens` and cached access tokens, and returns `200 OK` `{ "reset": true, "message": "..." }`.
+  - Request: `{ "identifier": "<max 254>", "code": "<6..128>", "newPassword": "<8..72, untrimmed>" }`.
+  - Compares SHA-256 hash in constant time inside `REQUIRES_NEW` (`5`-attempt lockout -> `400 INVALID_RESET_CODE`). On success: updates `BCrypt`, clears `mustSetPassword`, keeps `authProvider = 'LOCAL'`, increments `token_version`, revokes all `user_refresh_tokens` and cached access tokens, and returns `200 OK` `{ "reset": true, "message": "..." }`.
 - **`POST /api/v1/auth/refresh`**:
   - Reads `HUST_POWER_REFRESH` cookie (or optional `{ "refreshToken": "..." }`), rotates the refresh token in `user_refresh_tokens`, revokes the entire `family_id` on replay detection (`401`), and returns `200 AuthResponse` with new cookies.
 - **`POST /api/v1/auth/logout`**:
   - Revokes the refresh family, increments `app_users.token_version`, revokes access `jti` in Caffeine, clears `HUST_POWER_SESSION` & `HUST_POWER_REFRESH` (`Max-Age=0`), and returns `204 No Content` (`Cache-Control: no-store`).
+- **`GET /api/v1/auth/session`** (`permitAll`, `Cache-Control: no-store`, `READ` rate-limit bucket):
+  - Performs a read-only check of the `HUST_POWER_SESSION` JWT and `HUST_POWER_REFRESH` cookie, returning `200 OK` `{ "authenticated": true | false, "canRefresh": true | false, "user": AuthUserView | null }` with zero `401` errors for guests or expired session cookies.
 - **`GET /api/v1/auth/me`**:
-  - Validates the JWT cookie or `Authorization: Bearer <jwt>` against live DB `app_users` (`enabled`, `role`, and `token_version`), returning `200 OK` `{ "user": AuthUserView }` (`Cache-Control: no-store`) or `401`.
+  - Validates the JWT cookie or `Authorization: Bearer <jwt>` against live DB `app_users` (`enabled`, `role`, and `token_version`), returning `200 OK` `{ "user": AuthUserView }` (including nullable `avatarUrl`, never exposing `avatarPublicId`, `Cache-Control: no-store`) or `401`.
+- **`PATCH /api/v1/auth/me`** (Authenticated `STUDENT | STAFF | ADMIN`, `Cache-Control: no-store`, rate-limited):
+  - Updates `displayName` (`2..120` chars trimmed, no ISO control chars) with `findByUsernameForUpdate` last-write-wins semantics and `AUDIT` log. `email`, `username`, `studentCode`, `role`, `counterCode`, and `authProvider` are strictly read-only (`400 VALIDATION_ERROR` if mutated).
+- **`POST /api/v1/auth/change-password`** (Authenticated `STUDENT | STAFF | ADMIN`, `Cache-Control: no-store`, per-IP + per-account rate-limited):
+  - Body: `{ "currentPassword": "...", "newPassword": "..." }`. Verifies `currentPassword` in constant time (`401 CURRENT_PASSWORD_INVALID`), rejects reuse (`400 PASSWORD_REUSE`), enforces NIST blocklist/identity check (`400 PASSWORD_TOO_WEAK`), routes passwordless accounts (`409 PASSWORD_SETUP_REQUIRED`), updates `app_users` and `staff_users` under pessimistic lock, increments `token_version`, revokes all prior refresh & reset tokens, notifies via mail service, and returns `200 AuthResponse` with rotated session cookies.
+- **`POST /api/v1/auth/me/avatar` & `DELETE /api/v1/auth/me/avatar`** (Authenticated `STUDENT | STAFF | ADMIN`, `Cache-Control: no-store`, rate-limited):
+  - `POST` (`multipart/form-data`, field `file`, max `2 MB` / `4 MB` request): verifies magic bytes (JPEG, PNG, static non-animated WebP) and `ImageIO` metadata dimensions (`1..4096`), executes SHA-1 signed Cloudinary `upload` (`powerlink/<envTag>/avatars/user_<id>`, incoming `transformation` `c_fill,g_auto,w_256,h_256` with `f_auto,q_auto` applied in the stored delivery URL) **outside** `@Transactional`, updates `avatar_url`/`avatar_public_id` in a short DB tx, and returns `200 { "user": AuthUserView }` (errors: `413 PAYLOAD_TOO_LARGE`, `503 MEDIA_UPLOAD_NOT_CONFIGURED`, `503 MEDIA_UPLOAD_FAILED`). `DELETE` destroys the Cloudinary asset (if `avatar_public_id` is set) outside tx and clears `avatar_url`/`avatar_public_id`.
 - **Legacy Compatibility Endpoint**:
   - `POST /api/v1/auth/staff-login` (`{ "username": "staff_d9", "password": "<env-or-demo-password>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`). (Passwordless `POST /api/v1/auth/student-session` has been removed.)
 
-### 2.3 Auth, JWT Rotation, Google OAuth2 & Forgot-Password Sequence
+### 2.3 Auth, Email Verification & Forgot-Password Sequence
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor User as "Browser User"
   participant Auth as "AuthController / PasswordResetController"
-  participant OAuth as "GoogleOAuthService / JdkSmtpMailSender"
+  participant Sec as "EmailVerificationService / MailSender"
   participant DB as "PostgreSQL 18.7"
-  User->>Auth: "POST /api/v1/auth/login or /register"
-  Auth->>DB: "Verify BCrypt & create user_refresh_tokens"
-  Auth-->>User: "200/201 AuthResponse + HttpOnly SESSION & REFRESH"
-  User->>Auth: "GET /api/v1/auth/google/authorize -> /callback"
-  Auth->>OAuth: "Verify OAUTH_STATE cookie & RS256 Google JWKS"
-  OAuth->>DB: "Upsert GOOGLE user (must_set_password=true if new)"
-  Auth-->>User: "302 /login?oauth=success -> PasswordSetupModal"
+  User->>Auth: "POST /api/v1/auth/register (MSSV + @sis.hust.edu.vn)"
+  Auth->>Sec: "Set email_verified=FALSE & SHA-256 token (TTL 24h)"
+  Sec->>DB: "Insert app_users + email_verification_tokens"
+  Auth-->>User: "201 pendingVerification (0 JWT/cookie) + /verify-email link"
+  User->>Auth: "POST /api/v1/auth/verify-email (token)"
+  Auth->>DB: "PESSIMISTIC_WRITE mark used_at & email_verified=TRUE"
+  Auth-->>User: "200 verified=true -> allow login"
+  User->>Auth: "POST /api/v1/auth/login (studentCode | username | email + password)"
+  Auth->>DB: "Verify BCrypt & email_verified=TRUE"
+  Auth-->>User: "200 AuthResponse + HttpOnly SESSION & REFRESH"
   User->>Auth: "POST /api/v1/auth/refresh (HUST_POWER_REFRESH)"
   Auth->>DB: "SELECT FOR UPDATE user_refresh_tokens (REQUIRES_NEW)"
   alt "Reuse Detected (revoked_at != null)"
@@ -169,7 +181,7 @@ sequenceDiagram
   end
   User->>Auth: "POST /api/v1/auth/forgot-password -> /reset-password"
   Auth->>DB: "Store SHA-256 8-char code (TTL 15m, max_attempts=5)"
-  Auth->>OAuth: "Send SMTP STARTTLS/TLS or sandboxPreviewCode"
+  Auth->>Sec: "Send SMTP STARTTLS/TLS or sandboxPreviewCode"
   Auth->>DB: "Increment token_version & revoke all refresh tokens"
 ```
 
@@ -279,6 +291,10 @@ Returns:
 - `desks`: `DeskNode[]` (`id`, `deskCode`, `gridX`, `gridY`, `elevationLevel`, `zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`, `hasOutlet`, `status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`, `totalPorts`, `freePorts`, `outletTypes`, `extensionCordRecommended`, `activeHolderMasked`, `lastVerifiedAt`, `ports`: `OutletPort[]`)
 - `nearbyAvailableRooms`: `RoomSummary[]` (closest rooms on the same floor or building with free ports).
 
+### 4.3a `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse`
+
+Returns `{ buildingCode, floorNumber, resolvedShiftCode, previewNextShift, rooms: RoomMapDetailResponse[] }` for all rooms on the selected building floor via batched SQL + Caffeine caching (`Cache-Control: no-cache, private` + `ETag`), powering Level 3 directly inside `SpatialStage` (`FloorPlanWorld3D` / `FloorBlueprint2D`).
+
 ### 4.4 Student Desk Actions & Active Session (`STUDENT` or `ADMIN`, IDOR Guard)
 
 Both canonical `/api/v1/student/**` routes and legacy `/api/v1/desks/**` & `/api/v1/students/**` aliases require `ROLE_STUDENT` or `ROLE_ADMIN` (`401` unauthenticated, `403` for `ROLE_STAFF` or IDOR mismatch), validate `@Valid` payloads (`400 VALIDATION_ERROR`), and enforce rate limiting (`429 RATE_LIMIT_EXCEEDED`):
@@ -297,16 +313,17 @@ Both canonical `/api/v1/student/**` routes and legacy `/api/v1/desks/**` & `/api
 
 - **`GET /api/v1/counters?buildingCode=`** -> `200 CounterSummary[]`:
   Includes `id`, `code` (`D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`), `buildingCode`, `floorNumber`, `locationNoteVi`, `locationNoteEn`, `locationNoteJa`, `availableBatteries`, `totalBatteries`, `availableExtensionCords`, `totalExtensionCords`, `spec` (`{ wattage: 100, ports: "2x USB-C PD + 1x USB-A", cablesIncluded, roundPinAdapterAvailable, gaming180wAdvisory }`), and `nearestAvailableCounter` populated automatically when `availableBatteries == 0`.
+- **`GET /api/v1/lending/policy`** (`permitAll`, `Cache-Control: no-cache, private` + `ETag`) -> `200 { allowedDurationsMinutes: [30, 60, 90, 120], defaultDurationMinutes: 120, maxLoanDurationMinutes: 120, extensionWindowMinutes: 5, loanReminderMinutes: 5 }`.
 
 ### 5.2 Student Holds, Extensions & Status (`STUDENT` or `ADMIN`)
 
 All `/api/v1/student/**` lending routes and legacy aliases require `ROLE_STUDENT` or `ROLE_ADMIN`:
 
-- **`POST /api/v1/student/holds`** (alias `/api/v1/holds`) (`{ counterId, studentCode?, needExtensionCord, laptopBatteryPercent? }`)
-  -> `201 HoldResponse` (`holdId`, `pickupCode`, `qrPayload` formatted as `powerlink://hold/<pickupCode>/<studentCode>` and rendered as an ISO/IEC 18004 SVG with `quietZone >= 4`, `counterCode`, `status: "HELD"`, `needExtensionCord`, `heldAt`, `expiresAt` = `+5m`) | `409 Conflict` (`OUT_OF_STOCK` with `suggestedAlternatives`, or `ACTIVE_LIMIT_REACHED`).
+- **`POST /api/v1/student/holds`** (alias `/api/v1/holds`) (`{ counterId, studentCode?, needExtensionCord, laptopBatteryPercent?, requestedLoanMinutes? }`)
+  -> `201 HoldResponse` (`holdId`, `pickupCode`, `qrPayload` formatted as `powerlink://hold/<pickupCode>/<studentCode>` and rendered as an ISO/IEC 18004 SVG with `quietZone >= 4`, `counterCode`, `status: "HELD"`, `needExtensionCord`, `requestedLoanMinutes` defaulting to `120` or validated multiple of `30` up to `maxLoanDurationMinutes`, `heldAt`, `expiresAt` = `+5m`) | `409 Conflict` (`OUT_OF_STOCK` with `suggestedAlternatives`, or `ACTIVE_LIMIT_REACHED`).
 - **`DELETE /api/v1/student/holds/{holdId}`** (alias `/api/v1/holds/{holdId}?studentCode=`) -> `200 HoldResponse` (`status: "CANCELLED"`, restores counter stock atomically).
 - **`POST /api/v1/student/loans/{loanId}/extend`** (alias `/api/v1/loans/{loanId}/extend`) (`{ studentCode?, extendMinutes: 30 | 60 }`)
-  -> `200 LoanResponse` (`dueAt` extended when counter retains spare available batteries and `extensionCount < maxExtensions`).
+  -> `200 LoanResponse` (`dueAt` extended only when `<= extensionWindowMinutes` (`5m`) remain before `dueAt`, counter retains spare available batteries, and `extensionCount < maxExtensions`; otherwise `409 Conflict` `EXTENSION_WINDOW_NOT_OPEN`).
 - **`GET /api/v1/student/lending-status`** (and `GET /api/v1/students/{studentCode}/lending-status`) -> `200 { activeHold: HoldResponse|null, activeLoan: LoanResponse|null, history: LoanResponse[] }`.
   **IDOR Check**: Returns `403 Forbidden` (`FORBIDDEN_STUDENT_SCOPE`) if `{studentCode}` mismatches caller identity.
 
@@ -318,8 +335,8 @@ All `/api/v1/staff/**` endpoints require `ROLE_STAFF` (strictly scoped to `assig
 - **`GET /api/v1/staff/loans/lookup?studentCode=&loanQr=`** (`Cache-Control: no-store`) -> `200 StaffLoanLookupView[]` (`loanId`, `studentCode`, `counterId`, `counterCode`, `batterySerial`, `status`, `checkedOutAt`, `dueAt`, `hasExtensionCord`; excludes `conditionNote` and `RETURNED` history). Narrow cross-counter lookup of `ACTIVE` / `OVERDUE` loans requiring **exactly one** of exact `studentCode` or `loanQr` (`powerlink://hold/<PL-...>/<studentCode>`, legacy `powerlink:hold:...`, or `PL-...` pickup code; supplying neither or both returns `400 VALIDATION_ERROR`) so receiving counter staff can complete cross-counter returns/swaps.
 - **`GET /api/v1/staff/holds?counterId=&studentCode=&status=HELD`** -> `200 StaffHoldView[]` (counter-scoped pending 5-minute holds queue; `ROLE_STAFF` is scoped to their assigned counter).
 - **`GET /api/v1/staff/counters/{counterId}/units`** & **`PATCH /api/v1/staff/counters/{counterId}/units/{unitId}`** (`{ status: "AVAILABLE" | "CHARGING" | "DAMAGED" | "MAINTENANCE", chargePercent?: 0..100 }`) -> inspects and transitions counter battery units while keeping `lending_counters.available_batteries` synced strictly with `AVAILABLE` units.
-- **`POST /api/v1/staff/loans/checkout`** (`{ studentCodeOrQr, counterId, holdId?, needExtensionCord? }`)
-  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+120m`, `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (unknown `PL-xxxx` pickup code, never converted into a walk-in loan) | `403 FORBIDDEN_COUNTER_SCOPE` (counter scope mismatch) | `403 FORBIDDEN_WALK_IN_DISABLED` (unregistered walk-in when `allowWalkInUnregisteredCheckout=false`) | `409 Conflict` (`CONFLICT_WRONG_COUNTER` / `OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` accepts canonical `powerlink://hold/<pickupCode>/<studentCode>`, legacy `POWERLINK:HOLD:<holdId>:<pickupCode>`, `PL-xxxx` pickup codes, and valid 8-digit HUST MSSV / student codes.
+- **`POST /api/v1/staff/loans/checkout`** (`{ studentCodeOrQr, counterId, holdId?, needExtensionCord?, requestedLoanMinutes? }`)
+  -> `201 LoanResponse` (`loanId`, `studentCode`, `counterCode`, `batterySerial`, `batteryChargePercent`, `hasExtensionCord`, `requestedLoanMinutes`, `status: "ACTIVE"`, `checkedOutAt`, `dueAt` = `+requestedLoanMinutes` (default `120m`), `extensionCount`, `maxExtensions`) | `400 VALIDATION_ERROR` (unknown `PL-xxxx` pickup code, never converted into a walk-in loan) | `403 FORBIDDEN_COUNTER_SCOPE` (counter scope mismatch) | `403 FORBIDDEN_WALK_IN_DISABLED` (unregistered walk-in when `allowWalkInUnregisteredCheckout=false`) | `409 Conflict` (`CONFLICT_WRONG_COUNTER` / `OUT_OF_STOCK` / `ACTIVE_LIMIT_REACHED` / `HOLD_EXPIRED` / `INVALID_STATE_TRANSITION`). `LendingService.normalizeCheckoutLookup` accepts canonical `powerlink://hold/<pickupCode>/<studentCode>`, legacy `POWERLINK:HOLD:<holdId>:<pickupCode>`, `PL-xxxx` pickup codes, and valid 8-digit HUST MSSV / student codes.
 - **`POST /api/v1/staff/loans/{loanId}/return`** (`{ counterId, conditionNote?, returnedUnitStatus?, returnedChargePercent? }`) -> `200 LoanResponse` (`status: "RETURNED"`). `returnedUnitStatus` defaults to `CHARGING` (`returnedChargePercent=20`, supports `CHARGING` | `DAMAGED` | `AVAILABLE`); only `AVAILABLE` increments lendable counter stock.
 - **`POST /api/v1/staff/loans/{loanId}/swap`** (`{ counterId, returnedUnitStatus?, returnedChargePercent? }`) -> `200 LoanResponse` (atomically swaps depleted battery unit for a freshly charged 100W unit via `ORDER BY id ASC`, marking returned unit `CHARGING` by default).
 - **`POST /api/v1/staff/counters/{counterId}/restock`** (`{ addedBatteries?, addedExtensionCords? }`) -> `200 CounterSummary` (bounded by `HUST_POWER_MAX_RESTOCK_DELTA`, default `50`).
@@ -354,7 +371,7 @@ All 8 `/api/v1/admin/**` endpoints strictly require `ROLE_ADMIN` (`401` unauthen
 - **`PATCH /api/v1/admin/users/{id}`** (`{ password?, role?, displayName?, studentCode?, counterId?, counterCode?, enabled? }`) -> `200 AdminUserView` | `409 INVALID_STATE_TRANSITION` (blocks self-disable, self-demotion, and disabling/demoting the last active admin).
 - **`GET /api/v1/admin/reports?status=OPEN|RESOLVED|DISMISSED`** -> `200 { reports: AdminReportView[] }`.
 - **`PATCH /api/v1/admin/reports/{id}`** (`{ status: "RESOLVED"|"DISMISSED", deskStatusAction?: "KEEP"|"SET_AVAILABLE"|"SET_MAINTENANCE", resolutionNote? }`) -> `200 AdminReportView`; enforces lock order `desks -> desk_sessions -> outlet_ports -> desk_reports`, preserves `NO_OUTLET` invariants, and evicts topology caches when desk status changes.
-- **`GET /api/v1/admin/lending-settings`** & **`PATCH /api/v1/admin/lending-settings`** (`{ allowWalkInUnregisteredCheckout }`) -> reads/updates singleton `lending_settings` (`id=1`) and exposes effective `maxRestockDelta`.
+- **`GET /api/v1/admin/lending-settings`** & **`PATCH /api/v1/admin/lending-settings`** (`{ allowWalkInUnregisteredCheckout?, maxLoanDurationMinutes?, loanReminderMinutes?, extensionWindowMinutes? }`) -> reads/updates singleton `lending_settings` (`id=1`) and exposes effective `maxRestockDelta` and duration/window defaults.
 
 ### 6.1 AI Microservice Endpoints (`/api/v1/ai/*`, `ai-service` Port `8000` / Host `8000`)
 
@@ -373,7 +390,7 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql` (odd versions `V1, V3, V5...`, DDL only): consolidates all `20` tables, foreign keys, `CHECK` constraints, `27` explicit partial/unique/covering `INCLUDE` indexes, and `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` adds partial unique index `ux_power_loans_active_battery` (`28` indexes total) plus `5` time-order `CHECK` constraints (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql` (even versions `V2, V4, V6...`, DML only): consolidates initial seed data (`14` buildings, `5` `class_shifts`, `17` `rooms`, `287` `desks` with `CENTER_NO_OUTLET` `extension_cord_recommended = TRUE`, `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` with `TQB-T4 = 0/10`, `46` `battery_units` using `-07` `CHARGING` units to keep counter `AVAILABLE` counts intact, `1` `staff_users` + `13` `app_users` with `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, `rtk_stats(id=1)`).
-- Post-consolidation immutability: DDL updates progress via odd versions (`schema/V5__performance_indexes.sql`, `schema/V7__r13_hardening.sql` adding `lending_settings`, `desks.crowd_override_*`, `desk_reports` partial deduplication unique index, and `DAMAGED` battery unit status, and `schema/V9__r14_hardening.sql` adding `bootstrap_disabled` on `app_users`/`staff_users` and `desk_reports.expires_at` + `idx_desk_reports_open_expires`), seed updates via even versions (`seed/V6__update_seed_staff_admin_emails.sql` updating seeded staff/admin domains to `*@hustpower.id.vn`, and `seed/V10__r14_bootstrap_and_report_hygiene.sql` flagging bootstrap-disabled accounts, backfilling `expires_at`, expiring stale `OPEN` reports, and repairing phantom `RESOLVED` crowd-triage desks), and production-only demo operational cleanup via `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (enabled exclusively in `application-prod.yml`).
+- Post-consolidation immutability: `V1`–`V17` and `prod/V8` remain strictly immutable. DDL updates progress via odd versions (`schema/V5__performance_indexes.sql`, `schema/V7__r13_hardening.sql`, `schema/V9__r14_hardening.sql`, `schema/V11__r19_profile_and_lending_duration.sql`, `schema/V13`, `schema/V15`, `schema/V17`, and Round 24 `schema/V19` dropping the legacy pending challenge table, external identity index/columns, and enforcing `chk_app_users_auth_provider CHECK (auth_provider IN ('LOCAL'))` via `NOT VALID` + `VALIDATE CONSTRAINT` for `21` tables total), seed/backfill updates progress via even versions (`seed/V6__update_seed_staff_admin_emails.sql`, `seed/V10__r14_bootstrap_and_report_hygiene.sql`, `seed/V14__backfill_verified_and_migrate_google_users.sql`, and Round 24 `seed/V18` converting any legacy external-provider rows to `'LOCAL'` while preserving `email_verified`), and production-only demo operational cleanup runs via `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (enabled exclusively in `application-prod.yml`).
 
 ### 7.1 Core Tables, Unified Users, Tokens, AI Tables & Spatial Columns (`schema/V1`)
 
@@ -390,9 +407,10 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
 | `battery_units` | `id`, `counter_id` (FK), `serial_code` (UNIQUE), `charge_percent`, `status` (`AVAILABLE` \| `LOANED` \| `CHARGING` \| `MAINTENANCE` \| `DAMAGED`). |
 | `power_holds` | `id`, `counter_id` (FK), `student_code`, `pickup_code` (UNIQUE), `qr_payload`, `need_extension_cord`, `laptop_battery_percent`, `status` (`HELD` \| `CONVERTED` \| `CANCELLED` \| `EXPIRED`), `held_at`, `expires_at`. |
 | `power_loans` | `id`, `counter_id` (FK), `battery_unit_id` (FK), `hold_id` (nullable FK), `student_code`, `has_extension_cord`, `status` (`ACTIVE` \| `RETURNED` \| `OVERDUE`), `checked_out_at`, `due_at`, `returned_at`, `extension_count`, `max_extensions`, `condition_note`. |
-| `app_users` | `id`, `username` (UNIQUE), `password_hash` (nullable BCrypt for Google accounts or `!BOOTSTRAP_PENDING!`), `role` (`ROLE_STUDENT` \| `ROLE_STAFF` \| `ROLE_ADMIN`), `display_name`, `student_code` (UNIQUE), `email` (`ux_app_users_email_lower`), `auth_provider` (`LOCAL` \| `GOOGLE` \| `LOCAL_AND_GOOGLE`), `google_sub` (`ux_app_users_google_sub`), `must_set_password`, `token_version` (`>= 1`), `avatar_url`, `assigned_counter_id` (FK), `enabled`, `created_at`, `updated_at`, `chk_app_users_role_fields`. (`staff_users` preserved for legacy compatibility.) |
+| `app_users` | `id`, `username` (UNIQUE), `password_hash` (nullable BCrypt or `!BOOTSTRAP_PENDING!`), `role` (`ROLE_STUDENT` \| `ROLE_STAFF` \| `ROLE_ADMIN`), `display_name`, `student_code` (UNIQUE), `email` (`ux_app_users_email_lower`), `email_verified`, `email_verified_at`, `auth_provider` (`LOCAL` only, validated in `V19`), `must_set_password`, `token_version` (`>= 1`), `avatar_url`, `avatar_public_id`, `assigned_counter_id` (FK), `enabled`, `created_at`, `updated_at`, `chk_app_users_role_fields`. (`staff_users` preserved for legacy compatibility.) |
 | `user_refresh_tokens` | `id`, `user_id` (FK `ON DELETE CASCADE`), `jti` (UNIQUE), `family_id`, `token_hash` (SHA-256 hex, UNIQUE), `issued_at`, `expires_at`, `revoked_at`, `replaced_by_jti`. |
 | `password_reset_tokens` | `id`, `user_id` (FK `ON DELETE CASCADE`), `token_hash` (SHA-256 hex, UNIQUE), `created_at`, `expires_at`, `used_at`, `attempts` (`>= 0`), `max_attempts` (`5`, `CHECK (attempts <= max_attempts)`), `chk_password_reset_expiry` (`expires_at > created_at`). |
+| `email_verification_tokens` | `id`, `user_id` (FK `ON DELETE CASCADE`), `token_hash` (SHA-256 hex, UNIQUE), `created_at`, `expires_at`, `used_at`, `chk_email_verification_expiry` (`expires_at > created_at`) (`schema/V13`). |
 | `ai_config` & `rtk_stats` | Singleton (`id = 1`) AI runtime configuration (`primary_provider IN ('groq','openrouter','orcarouter')`, `groq_model*`, `orcarouter_model*`, `openrouter_model*`, `reasoning_effort`, `temperature`, `max_tokens`, `max_tool_steps`, `guest_chat_enabled` defaulting to `FALSE`, `student_auto_tools_enabled`, `rtk_compression_enabled`, `rate_limit_rpm_*`, `custom_system_notes`) and cumulative `rtk_stats` counters. |
 | `ai_conversations`, `ai_messages` & `ai_usage_logs` | Scoped conversation threads (`username`, `user_role`, `language`), persisted turns (`pending_action` JSONB, `tools_used`, `state_changed`, `links`), and 9Router telemetry logs (`provider`, `model`, `key_slot`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `rtk_chars_saved`, `latency_ms`, `status`, `failover_used`). |
 
@@ -417,12 +435,13 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
   - `ux_power_holds_active_student` on `power_holds(student_code) WHERE status = 'HELD'`
   - `ux_power_loans_active_student` on `power_loans(student_code) WHERE status IN ('ACTIVE', 'OVERDUE')`
   - `ux_power_loans_active_battery` on `power_loans(battery_unit_id) WHERE status IN ('ACTIVE', 'OVERDUE')` (`schema/V3`)
-  - `ux_app_users_email_lower` on `app_users(LOWER(email)) WHERE email IS NOT NULL` & `ux_app_users_google_sub` on `app_users(google_sub) WHERE google_sub IS NOT NULL`
-- **Partial & Covering Indexes (`schema/V1` + `schema/V3`, `28` explicit indexes total)**:
+  - `ux_app_users_email_lower` on `app_users(LOWER(email)) WHERE email IS NOT NULL` (`schema/V13`)
+- **Partial & Covering Indexes (`schema/V1` + `V3` + `V13`)**:
   - `idx_app_users_active_login` on `app_users(username) INCLUDE (password_hash, role, display_name, student_code, assigned_counter_id) WHERE enabled = TRUE`
-  - `idx_app_users_role_id` on `app_users(role, id ASC)`
+  - `idx_app_users_role_id` on `app_users(role, id ASC)` & `idx_app_users_unverified_created` on `app_users(created_at ASC, id ASC) WHERE email_verified = FALSE` (`V13`)
   - `idx_user_refresh_tokens_user_active` (`user_id, expires_at DESC WHERE revoked_at IS NULL`) & `idx_user_refresh_tokens_family` (`family_id WHERE revoked_at IS NULL`)
   - `idx_password_reset_tokens_user_active` (`user_id, expires_at DESC WHERE used_at IS NULL`) & `idx_password_reset_tokens_expires_active` (`expires_at ASC WHERE used_at IS NULL`)
+  - `idx_email_verification_tokens_user_active` (`user_id, expires_at DESC WHERE used_at IS NULL`) & `idx_email_verification_tokens_expires_active` (`expires_at ASC WHERE used_at IS NULL`) (`V13`)
   - `idx_desk_reports_status_created` on `desk_reports(status, created_at DESC, id DESC)`
   - `idx_power_holds_expiry` (`status = 'HELD'`), `idx_desk_sessions_autoreset` (`status = 'ACTIVE'`), `idx_power_loans_due` (`status = 'ACTIVE'`)
   - `idx_rooms_building_cover`, `idx_desks_room_cover`, `idx_counters_building_cover` (`INCLUDE` covering indexes for Index-Only Scans)
@@ -433,7 +452,7 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
   - `idx_power_holds_active_qr_lower` on `power_holds (LOWER(qr_payload)) WHERE status = 'HELD'`
 - **Verification**: Hot queries and sweeper predicates pass `EXPLAIN (ANALYZE, BUFFERS)` against real PostgreSQL `18.7`.
 
-### 7.4 Complete 20-Table Database ER Diagram (`schema/V1`)
+### 7.4 Complete 21-Table Database ER Diagram (`schema/V1` + `schema/V13` + `schema/V19`)
 
 ```mermaid
 erDiagram
@@ -453,6 +472,7 @@ erDiagram
   lending_counters |o--o{ app_users : "assigned_counter"
   app_users ||--o{ user_refresh_tokens : "rotates"
   app_users ||--o{ password_reset_tokens : "resets"
+  app_users ||--o{ email_verification_tokens : "verifies_email"
   app_users |o--o{ ai_conversations : "owns"
   ai_conversations ||--o{ ai_messages : "stores"
   ai_conversations |o--o{ ai_usage_logs : "logs"
@@ -557,6 +577,12 @@ erDiagram
     bigint user_id FK
     varchar token_hash UK
     integer attempts
+  }
+  email_verification_tokens {
+    bigint id PK
+    bigint user_id FK
+    varchar token_hash UK
+    timestamptz expires_at
   }
   ai_config {
     integer id PK

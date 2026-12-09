@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import type { E2EConfig } from "./config.js";
 import type {
   ActuatorHealthResponse,
@@ -28,20 +29,22 @@ import type {
   BatteryUnitDto,
   BatteryUnitStatus,
   BuildingSummary,
+  ChangePasswordRequest,
   CounterSummary,
   DeskCheckInRequest,
   DeskLeaveRequest,
   DeskNode,
   DeskReportRequest,
   DeskSessionResponse,
+  FloorMapResponse,
   ForgotPasswordRequest,
   ForgotPasswordResponse,
-  GoogleAuthRequest,
   HealthResponse,
   HoldRequest,
   HoldResponse,
   JwtClaims,
   JwtHeader,
+  LendingPolicyResponse,
   LendingStatusResponse,
   LoanExtendRequest,
   LoanResponse,
@@ -51,7 +54,10 @@ import type {
   ProblemDetail,
   RefreshRequest,
   RegisterRequest,
+  RegisterResponse,
   ReportTriageStatus,
+  ResendVerificationRequest,
+  ResendVerificationResponse,
   ResetPasswordRequest,
   ResetPasswordResponse,
   RoomMapDetail,
@@ -59,6 +65,7 @@ import type {
   RoomsApiPayload,
   RoomSearchResponse,
   RoomSummary,
+  SessionProbeResponse,
   SetupPasswordRequest,
   ShiftStatusResponse,
   StaffCheckoutRequest,
@@ -71,6 +78,9 @@ import type {
   StaffRestockRequest,
   StaffReturnRequest,
   StaffSwapRequest,
+  UpdateProfileRequest,
+  VerifyEmailRequest,
+  VerifyEmailResponse,
 } from "./types.js";
 
 export type TargetKind = "api" | "base" | "ai";
@@ -105,16 +115,19 @@ export interface HttpResult<T> {
   problem: ProblemDetail | null;
 }
 
-const STUDENT_CODE_REGEX = /^(20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$/;
+const HUST_STUDENT_CODE_REGEX = /^20[1-3][0-9]{5}$/;
+const SYNTHETIC_RING_SIZE = 200_000;
+const SYNTHETIC_PROCESS_BASE = randomInt(0, SYNTHETIC_RING_SIZE);
 let syntheticCounter = 0;
 
 export function generateSyntheticStudentCode(prefix = "E2E"): string {
+  void prefix;
   syntheticCounter += 1;
-  const sanitizedPrefix = prefix.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 6) || "E2E";
-  const timePart = (Date.now() % 1_000_000).toString(36).toUpperCase();
-  const seqPart = syntheticCounter.toString().padStart(3, "0");
-  const candidate = `${sanitizedPrefix}_${timePart}_${seqPart}`.slice(0, 20);
-  if (!STUDENT_CODE_REGEX.test(candidate)) {
+  const idx = (SYNTHETIC_PROCESS_BASE + syntheticCounter) % SYNTHETIC_RING_SIZE;
+  const cohort = idx < 100_000 ? "201" : "203";
+  const tail = idx % 100_000;
+  const candidate = `${cohort}${String(tail).padStart(5, "0")}`;
+  if (!HUST_STUDENT_CODE_REGEX.test(candidate)) {
     throw new Error(`Generated synthetic student code failed regex: ${candidate}`);
   }
   return candidate;
@@ -293,7 +306,7 @@ export class HttpClient {
     if (options.acceptGzip && !hasHeader("accept-encoding")) {
       headers["Accept-Encoding"] = "gzip";
     }
-    if (options.body !== undefined && !hasHeader("content-type")) {
+    if (options.body !== undefined && !(options.body instanceof FormData) && !hasHeader("content-type")) {
       headers["Content-Type"] = "application/json";
     }
     return headers;
@@ -314,7 +327,11 @@ export class HttpClient {
       ...(options.redirect !== undefined ? { redirect: options.redirect } : {}),
     };
     if (options.body !== undefined) {
-      init.body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
+      if (options.body instanceof FormData || typeof options.body === "string") {
+        init.body = options.body;
+      } else {
+        init.body = JSON.stringify(options.body);
+      }
     }
 
     const response = await fetch(url, init);
@@ -379,11 +396,75 @@ export class HttpClient {
     return this.request<MeResponse>("GET", "/api/v1/auth/me", options);
   }
 
+  getAuthSession(options: RequestOptions = {}): Promise<HttpResult<SessionProbeResponse>> {
+    return this.request<SessionProbeResponse>("GET", "/api/v1/auth/session", options);
+  }
+
+  updateMe(
+    payload: UpdateProfileRequest | Record<string, unknown>,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<MeResponse>> {
+    return this.request<MeResponse>("PATCH", "/api/v1/auth/me", {
+      ...options,
+      body: payload,
+    });
+  }
+
+  changePassword(
+    payload: ChangePasswordRequest,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<LoginResponse>> {
+    return this.request<LoginResponse>("POST", "/api/v1/auth/change-password", {
+      ...options,
+      body: payload,
+    });
+  }
+
+  uploadAvatar(
+    fileBytes: Uint8Array,
+    filename = "avatar.png",
+    mimeType = "image/png",
+    options: RequestOptions = {},
+  ): Promise<HttpResult<MeResponse>> {
+    const formData = new FormData();
+    const copy = new Uint8Array(fileBytes.byteLength);
+    copy.set(fileBytes);
+    formData.append("file", new Blob([copy], { type: mimeType }), filename);
+    return this.request<MeResponse>("POST", "/api/v1/auth/me/avatar", {
+      ...options,
+      body: formData,
+    });
+  }
+
+  deleteAvatar(options: RequestOptions = {}): Promise<HttpResult<MeResponse>> {
+    return this.request<MeResponse>("DELETE", "/api/v1/auth/me/avatar", options);
+  }
+
   register(
     payload: RegisterRequest,
     options: RequestOptions = {},
-  ): Promise<HttpResult<AuthResponse>> {
-    return this.request<AuthResponse>("POST", "/api/v1/auth/register", {
+  ): Promise<HttpResult<RegisterResponse>> {
+    return this.request<RegisterResponse>("POST", "/api/v1/auth/register", {
+      ...options,
+      body: payload,
+    });
+  }
+
+  verifyEmail(
+    payload: VerifyEmailRequest,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<VerifyEmailResponse>> {
+    return this.request<VerifyEmailResponse>("POST", "/api/v1/auth/verify-email", {
+      ...options,
+      body: payload,
+    });
+  }
+
+  resendVerification(
+    payload: ResendVerificationRequest,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<ResendVerificationResponse>> {
+    return this.request<ResendVerificationResponse>("POST", "/api/v1/auth/resend-verification", {
       ...options,
       body: payload,
     });
@@ -391,23 +472,6 @@ export class HttpClient {
 
   getAuthProviders(options: RequestOptions = {}): Promise<HttpResult<AuthProvidersResponse>> {
     return this.request<AuthProvidersResponse>("GET", "/api/v1/auth/providers", options);
-  }
-
-  googleAuth(
-    payload: GoogleAuthRequest,
-    options: RequestOptions = {},
-  ): Promise<HttpResult<AuthResponse>> {
-    return this.request<AuthResponse>("POST", "/api/v1/auth/google", {
-      ...options,
-      body: payload,
-    });
-  }
-
-  googleAuthorize(options: RequestOptions = {}): Promise<HttpResult<never>> {
-    return this.request<never>("GET", "/api/v1/auth/google/authorize", {
-      redirect: "manual",
-      ...options,
-    });
   }
 
   setupPassword(
@@ -517,6 +581,18 @@ export class HttpClient {
     );
   }
 
+  getFloorMap(
+    params: { buildingCode: string; floorNumber: number; shiftCode?: string },
+    options: RequestOptions = {},
+  ): Promise<HttpResult<FloorMapResponse>> {
+    const qs = buildQueryString({
+      buildingCode: params.buildingCode,
+      floorNumber: params.floorNumber,
+      shiftCode: params.shiftCode,
+    });
+    return this.request<FloorMapResponse>("GET", `/api/v1/rooms/floor-map${qs}`, options);
+  }
+
   checkInDesk(
     deskId: number,
     payload: DeskCheckInRequest,
@@ -614,6 +690,10 @@ export class HttpClient {
   ): Promise<HttpResult<CounterSummary[]>> {
     const qs = buildQueryString({ buildingCode });
     return this.request<CounterSummary[]>("GET", `/api/v1/counters${qs}`, options);
+  }
+
+  getLendingPolicy(options: RequestOptions = {}): Promise<HttpResult<LendingPolicyResponse>> {
+    return this.request<LendingPolicyResponse>("GET", "/api/v1/lending/policy", options);
   }
 
   createHold(

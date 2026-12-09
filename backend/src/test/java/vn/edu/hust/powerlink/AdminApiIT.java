@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -530,17 +531,18 @@ class AdminApiIT {
         CountDownLatch readyGate = new CountDownLatch(2);
         CountDownLatch startGate = new CountDownLatch(1);
         AdminUserPatchRequest disableRequest = new AdminUserPatchRequest(null, null, null, null, null, null, false);
+        Executor raceExecutor = RaceExecutors.virtualThreadPerTask("admin-disable-race");
 
         CompletableFuture<DisableOutcome> future1 = CompletableFuture.supplyAsync(() -> {
             readyGate.countDown();
             awaitLatch(startGate);
             return executeDisable(adminRace2Id, disableRequest, "admin_hust");
-        });
+        }, raceExecutor);
         CompletableFuture<DisableOutcome> future2 = CompletableFuture.supplyAsync(() -> {
             readyGate.countDown();
             awaitLatch(startGate);
             return executeDisable(adminHustId, disableRequest, "admin_race_2");
-        });
+        }, raceExecutor);
 
         assertThat(readyGate.await(5L, TimeUnit.SECONDS)).isTrue();
         startGate.countDown();
@@ -789,6 +791,7 @@ class AdminApiIT {
 
         CountDownLatch readyGate = new CountDownLatch(2);
         CountDownLatch startGate = new CountDownLatch(1);
+        Executor patchExecutor = RaceExecutors.virtualThreadPerTask("admin-patch-race");
         CompletableFuture<AdminUserView> nameFuture = CompletableFuture.supplyAsync(() -> {
             readyGate.countDown();
             awaitLatch(startGate);
@@ -797,7 +800,7 @@ class AdminApiIT {
                     new AdminUserPatchRequest(null, null, "Updated Staff Name", null, null, null, null),
                     "admin_hust"
             );
-        });
+        }, patchExecutor);
         CompletableFuture<AdminUserView> disableFuture = CompletableFuture.supplyAsync(() -> {
             readyGate.countDown();
             awaitLatch(startGate);
@@ -806,7 +809,7 @@ class AdminApiIT {
                     new AdminUserPatchRequest(null, null, null, null, null, null, false),
                     "admin_hust"
             );
-        });
+        }, patchExecutor);
         assertThat(readyGate.await(5L, TimeUnit.SECONDS)).isTrue();
         startGate.countDown();
         CompletableFuture.allOf(nameFuture, disableFuture).join();
@@ -838,6 +841,16 @@ class AdminApiIT {
                 .expectBody()
                 .jsonPath("$.allowWalkInUnregisteredCheckout").isEqualTo(false)
                 .jsonPath("$.maxRestockDelta").isEqualTo(50);
+
+        restTestClient.patch().uri("/api/v1/admin/lending-settings")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("maxLoanDurationMinutes", 100))
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR")
+                .jsonPath("$.violations[0].field").isEqualTo("maxLoanDurationMinutes");
 
         restTestClient.patch().uri("/api/v1/admin/lending-settings")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)

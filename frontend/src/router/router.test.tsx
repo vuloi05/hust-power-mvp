@@ -22,6 +22,7 @@ afterEach(() => {
 describe('Router & Security Guards', () => {
   it('sanitizes ?next= paths and blocks open redirects / backslashes / control chars / blocked routes', () => {
     expect(sanitizeNextPath('/map')).toBe('/map');
+    expect(sanitizeNextPath('/map/D9/floor/3')).toBe('/map/D9/floor/3');
     expect(sanitizeNextPath('/map/D9/D9-306')).toBe('/map/D9/D9-306');
     expect(sanitizeNextPath('/admin/users?tab=1')).toBe('/admin/users?tab=1');
     expect(sanitizeNextPath('/lending')).toBe('/lending');
@@ -40,6 +41,7 @@ describe('Router & Security Guards', () => {
     expect(sanitizeNextPath('javascript:alert(1)')).toBeNull();
     expect(sanitizeNextPath('data:text/html,<script>')).toBeNull();
     expect(sanitizeNextPath('/login')).toBeNull();
+    expect(sanitizeNextPath('/verify-email?token=abc')).toBeNull();
     expect(sanitizeNextPath('/forgot-password')).toBeNull();
     expect(sanitizeNextPath('/forgot-password?step=1')).toBeNull();
     expect(sanitizeNextPath('/403')).toBeNull();
@@ -52,6 +54,11 @@ describe('Router & Security Guards', () => {
     expect(matchRoutePattern('/map/:buildingCode', '/map/D9')).toEqual({
       buildingCode: 'D9',
     });
+    expect(matchRoutePattern('/map/:buildingCode/floor/:floorNumber', '/map/D9/floor/3')).toEqual({
+      buildingCode: 'D9',
+      floorNumber: '3',
+    });
+    expect(matchRoutePattern('/verify-email', '/verify-email')).toEqual({});
     expect(matchRoutePattern('/map/:buildingCode/:roomCode', '/map/D3-5/D3%2C5-201')).toEqual({
       buildingCode: 'D3-5',
       roomCode: 'D3,5-201',
@@ -150,6 +157,8 @@ describe('Router & Security Guards', () => {
       resolveMe?.(
         new Response(
           JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
             user: {
               id: 1,
               username: '20235768',
@@ -175,9 +184,9 @@ describe('Router & Security Guards', () => {
 
     const unauthClient = createApiClient({
       fetchImpl: async () =>
-        new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
-          status: 401,
-          headers: { 'Content-Type': 'application/problem+json' },
+        new Response(JSON.stringify({ authenticated: false, canRefresh: false, user: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
         }),
     });
 

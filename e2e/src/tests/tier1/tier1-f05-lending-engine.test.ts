@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { TestTracker } from "../../cleanup.js";
 import { hasCacheDirective, HttpClient } from "../../client.js";
-import { loadConfig } from "../../config.js";
+import { type E2EConfig, loadConfig } from "../../config.js";
 import {
   assertProblemDetailSchema,
   findCounterByCode,
@@ -12,11 +12,13 @@ import {
 } from "./_helpers.js";
 
 await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending Engine", async () => {
+  let config: E2EConfig;
   let client: HttpClient;
   let staffToken: string;
 
   before(async () => {
-    client = new HttpClient(loadConfig());
+    config = loadConfig();
+    client = new HttpClient(config);
     staffToken = await obtainStaffToken(client);
   });
 
@@ -138,7 +140,7 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
     }
   });
 
-  await it("extends active loan by +30m and +60m while counter has spare stock", async () => {
+  await it("rejects extension outside final 5 minutes (409 EXTENSION_WINDOW_NOT_OPEN) and extends +30m/+60m inside window", async () => {
     const tracker = new TestTracker();
     const { studentCode, token } = await obtainSharedStudent(client, "A1");
     const d9 = await findCounterByCode(client, "D9-T1");
@@ -154,28 +156,48 @@ await describe("Tier 1 Feature #05 — 100W Power Bank & Extension Cord Lending 
       tracker.trackLoan({ loanId: checkout.json.loanId, counterId: d9.id });
       const initialDueMs = Date.parse(checkout.json.dueAt);
 
-      const ext30 = await client.studentExtendLoan(
+      const earlyExt = await client.studentExtendLoan(
         checkout.json.loanId,
         { extendMinutes: 30 },
         { bearerToken: token },
       );
-      assert.equal(ext30.status, 200);
-      assert.ok(ext30.json);
-      assert.equal(ext30.json.extensionCount, 1);
-      assert.ok(Math.abs(Date.parse(ext30.json.dueAt) - (initialDueMs + 30 * 60_000)) <= 2000);
-
-      const ext60 = await client.extendLoan(
-        checkout.json.loanId,
-        {
-          studentCode,
-          extendMinutes: 60,
-        },
-        { bearerToken: token },
+      assertProblemDetailSchema(
+        earlyExt,
+        409,
+        "EXTENSION_WINDOW_NOT_OPEN",
+        "extendLoan with >5m remaining",
       );
-      assert.equal(ext60.status, 200);
-      assert.ok(ext60.json);
-      assert.equal(ext60.json.extensionCount, 2);
-      assert.ok(Math.abs(Date.parse(ext60.json.dueAt) - (initialDueMs + 90 * 60_000)) <= 2000);
+
+      if (config.mockMode) {
+        const ext30 = await client.studentExtendLoan(
+          checkout.json.loanId,
+          { extendMinutes: 30 },
+          {
+            bearerToken: token,
+            headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) },
+          },
+        );
+        assert.equal(ext30.status, 200);
+        assert.ok(ext30.json);
+        assert.equal(ext30.json.extensionCount, 1);
+        assert.ok(Math.abs(Date.parse(ext30.json.dueAt) - (initialDueMs + 30 * 60_000)) <= 2000);
+
+        const ext60 = await client.extendLoan(
+          checkout.json.loanId,
+          {
+            studentCode,
+            extendMinutes: 60,
+          },
+          {
+            bearerToken: token,
+            headers: { "X-Mock-Now-Offset-Ms": String(145 * 60_000) },
+          },
+        );
+        assert.equal(ext60.status, 200);
+        assert.ok(ext60.json);
+        assert.equal(ext60.json.extensionCount, 2);
+        assert.ok(Math.abs(Date.parse(ext60.json.dueAt) - (initialDueMs + 90 * 60_000)) <= 2000);
+      }
     } finally {
       const cleanup = await tracker.cleanupAll(client, staffToken);
       assert.equal(cleanup.errors.length, 0);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { en } from '../i18n';
+import { en } from '../i18n/en';
 import {
   confirmAiAction,
   createApiClient,

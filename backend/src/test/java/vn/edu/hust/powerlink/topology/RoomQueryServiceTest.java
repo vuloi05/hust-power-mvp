@@ -150,6 +150,25 @@ class RoomQueryServiceTest {
         assertThat(service.buildContextualGuidanceForRoomCode("C7-E301")).isNull();
     }
 
+    @Test
+    void preservesRoomEstimatedProvenanceFlagFromCatalog() {
+        RoomSummaryCacheReader cacheReader = mock(RoomSummaryCacheReader.class);
+        when(cacheReader.findRoomsCached(eq(1L), eq(1), eq(false), isNull(), isNull()))
+                .thenReturn(List.of(
+                        summary("D9-302", "D9", 3, false),
+                        summary("D9-101", "D9", 1, true)
+                ));
+        RoomQueryService service = createService(cacheReader, LocalTime.of(10, 0));
+
+        RoomsResponse response = service.findRooms(new RoomFilterRequest("D9", "CA_2", null, null, null, null));
+
+        assertThat(response.rooms()).hasSize(2);
+        assertThat(response.rooms().get(0).code()).isEqualTo("D9-302");
+        assertThat(response.rooms().get(0).isEstimated()).isFalse();
+        assertThat(response.rooms().get(1).code()).isEqualTo("D9-101");
+        assertThat(response.rooms().get(1).isEstimated()).isTrue();
+    }
+
     private RoomQueryService createService(RoomSummaryCacheReader cacheReader, LocalTime time) {
         ClassShiftRepository shiftRepo = mock(ClassShiftRepository.class);
         when(shiftRepo.findAllByOrderBySortOrderAsc()).thenReturn(SHIFTS);
@@ -164,10 +183,15 @@ class RoomQueryServiceTest {
     }
 
     private static RoomSummaryResponse summary(String code, String buildingCode, int floor) {
+        return summary(code, buildingCode, floor, false);
+    }
+
+    private static RoomSummaryResponse summary(String code, String buildingCode, int floor, boolean isEstimated) {
         return new RoomSummaryResponse(
                 code, code, code, code,
                 buildingCode, floor, "LIBRARY_STUDY", 48, 4.0, 4.0, "QUIET", true,
-                20, 20, 8, 12, 8, List.of(OutletType.TWO_PIN, OutletType.THREE_PIN, OutletType.USB_C)
+                20, 20, 8, 12, 8, List.of(OutletType.TWO_PIN, OutletType.THREE_PIN, OutletType.USB_C),
+                isEstimated
         );
     }
 

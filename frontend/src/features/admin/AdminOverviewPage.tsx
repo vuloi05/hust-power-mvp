@@ -19,9 +19,14 @@ import { Link } from '../../router';
 export interface AdminOverviewPageProps {
   readonly apiClient: ApiClient;
   readonly onUnauthorized?: () => void;
+  readonly onPolicyUpdated?: () => void | Promise<void>;
 }
 
-export function AdminOverviewPage({ apiClient, onUnauthorized }: AdminOverviewPageProps) {
+export function AdminOverviewPage({
+  apiClient,
+  onUnauthorized,
+  onPolicyUpdated,
+}: AdminOverviewPageProps) {
   const { language, t } = useI18n();
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [lendingSettings, setLendingSettings] = useState<AdminLendingSettingsView | null>(null);
@@ -229,6 +234,7 @@ export function AdminOverviewPage({ apiClient, onUnauthorized }: AdminOverviewPa
                         .then((updated) => {
                           setLendingSettings(updated);
                           setPolicyNotice(t.admin.overview.walkInSaveSuccess);
+                          void onPolicyUpdated?.();
                         })
                         .catch((err) => {
                           setErrorMsg(translateProblemError(t, err));

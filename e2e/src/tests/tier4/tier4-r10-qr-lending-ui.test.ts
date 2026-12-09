@@ -8,6 +8,7 @@ import { deflateSync } from "node:zlib";
 import {
   type CdpPageSession,
   dispatchClickAtSelector,
+  dispatchEscapeKey,
   dispatchInputText,
   findBrowserExecutable,
   launchCdpBrowser,
@@ -27,6 +28,7 @@ import {
   loginWithCookie,
   obtainStaffToken,
   obtainStaffTokenForCounter,
+  registerAndVerifyStudent,
 } from "../tier1/_helpers.js";
 
 const REPO_ROOT = path.resolve(
@@ -313,17 +315,17 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
 
     const studentCode = generateSyntheticStudentCode("R10QR");
     const studentPass = "Round10QrTest!2026";
-    const regRes = await client.register({
-      studentCode,
-      displayName: "Round10 QR Student",
-      email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
-      password: studentPass,
-    });
-    assert.equal(regRes.status, 201, `Student register failed: ${regRes.rawText}`);
-    const studentToken = regRes.json?.token ?? "";
+    const { token: studentToken, sessionCookie: studentCookieFull } = await registerAndVerifyStudent(
+      client,
+      {
+        studentCode,
+        displayName: "Round10 QR Student",
+        email: `${studentCode.toLowerCase()}@sis.hust.edu.vn`,
+        password: studentPass,
+      },
+    );
     assert.ok(studentToken.length > 0);
-    const studentSessionRes = await loginWithCookie(client, studentCode, studentPass);
-    const studentCookieVal = studentSessionRes.cookie.slice("HUST_POWER_SESSION=".length);
+    const studentCookieVal = studentCookieFull.slice("HUST_POWER_SESSION=".length);
 
     const staffSessionRes = await loginWithCookie(
       client,
@@ -392,19 +394,18 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
 
           const jumpedToLending = await waitForCondition<{
             pathname: string;
-            selectedCardCode: string;
-            holdPanelChip: string;
+            hasCountersGrid: boolean;
+            hasLegacySideHoldPanel: boolean;
           }>(
             session,
             `() => {
               if (window.location.pathname !== '/lending') return false;
-              const selectedStrong = document.querySelector('.pl-ws-counter-card.is-selected strong');
-              const holdChip = document.querySelector('.pl-ws-hold-panel .pl-panel-header .pl-chip');
-              if (!selectedStrong || !holdChip) return false;
+              const counterBtns = document.querySelectorAll('.pl-ws-counter-select-btn, .pl-ws-counter-card');
+              if (counterBtns.length === 0) return false;
               return {
                 pathname: window.location.pathname,
-                selectedCardCode: (selectedStrong.textContent ?? '').trim(),
-                holdPanelChip: (holdChip.textContent ?? '').trim(),
+                hasCountersGrid: true,
+                hasLegacySideHoldPanel: Boolean(document.querySelector('.pl-ws-hold-panel')),
               };
             }`,
             6000,
@@ -413,37 +414,83 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
             const diag = await session.evaluate<string>(`JSON.stringify({
               pathname: window.location.pathname,
               pillCount: document.querySelectorAll('button.pl-spatial-counter-pill').length,
-              selectedStrong: document.querySelector('.pl-ws-counter-card.is-selected strong')?.textContent ?? null,
-              holdChip: document.querySelector('.pl-ws-hold-panel .pl-panel-header .pl-chip')?.textContent ?? null,
+              counterCards: document.querySelectorAll('.pl-ws-counter-card').length,
               h1: document.querySelector('h1, h2')?.textContent ?? null,
               errors: ${JSON.stringify(session.getErrors())},
             })`);
             assert.fail(`Clicking Level-2 counter pill did not navigate to /lending: ${diag}`);
           }
-          assert.equal(jumpedToLending.value?.selectedCardCode, expectedCounter.code);
-          assert.equal(jumpedToLending.value?.holdPanelChip, expectedCounter.code);
+          assert.equal(
+            jumpedToLending.value?.hasLegacySideHoldPanel,
+            false,
+            `Legacy right-hand .pl-ws-hold-panel must be removed on /lending (expected ${expectedCounter.code} popup flow)`,
+          );
 
-          // Select D9-T1 (guaranteed stocked counter) and create Quick Hold
-          const d9Selected = await session.evaluate<boolean>(`(() => {
-            const buttons = Array.from(document.querySelectorAll('.pl-ws-counter-select-btn'));
+          // Dismiss any auto-opened counter modal before selecting D9-T1 (guaranteed stocked counter).
+          const hadDialogOpen = await session.evaluate<boolean>(
+            `Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))`,
+          );
+          if (hadDialogOpen) {
+            await dispatchEscapeKey(session);
+            await waitForCondition<boolean>(
+              session,
+              `() => !document.querySelector('[role="dialog"][aria-modal="true"]')`,
+              3000,
+            );
+          }
+
+          // Click D9-T1 ready counter card to open QuickHoldModal popup and submit hold
+          const d9Clicked = await session.evaluate<boolean>(`(() => {
+            const buttons = Array.from(document.querySelectorAll('.pl-ws-counter-select-btn, .pl-ws-counter-card button'));
             const d9Btn = buttons.find((b) => (b.textContent ?? '').includes('D9-T1'));
             if (!d9Btn) return false;
             d9Btn.click();
             return true;
           })()`);
-          assert.equal(d9Selected, true, "Expected D9-T1 counter button on /lending");
+          assert.equal(d9Clicked, true, "Expected D9-T1 counter button on /lending");
 
-          const d9ChipReady = await waitForCondition<boolean>(
+          const holdModalReady = await waitForCondition<boolean>(
             session,
-            `() => (document.querySelector('.pl-ws-hold-panel .pl-panel-header .pl-chip')?.textContent ?? '').trim() === 'D9-T1'`,
-            3000,
+            `() => {
+              const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+              if (!dialog) return false;
+              const txt = dialog.textContent ?? '';
+              const submit = dialog.querySelector('[data-testid="quick-hold-modal-submit"], button[type="submit"]');
+              return Boolean(txt.includes('D9-T1') && submit);
+            }`,
+            4000,
           );
-          assert.equal(d9ChipReady.ok, true);
+          assert.equal(holdModalReady.ok, true, "Expected QuickHoldModal popup for D9-T1");
 
           await dispatchClickAtSelector(
             session,
-            ".pl-ws-hold-panel .pl-ws-hold-form button.pl-btn-primary",
+            '[role="dialog"][aria-modal="true"] [data-testid="quick-hold-modal-submit"]',
           );
+
+          const compactHoldReady = await waitForCondition<{
+            pickupCode: string;
+            hasViewQrBtn: boolean;
+            inlineQrCount: number;
+          }>(
+            session,
+            `() => {
+              if (document.querySelector('[role="dialog"][aria-modal="true"]')) return false;
+              const card = document.querySelector('.pl-ws-active-hold-card');
+              const pickupEl = card ? card.querySelector('.pl-ws-pickup-code') : null;
+              const viewQrBtn = card ? card.querySelector('[data-testid="hold-view-qr-btn"]') : null;
+              if (!card || !pickupEl || !viewQrBtn) return false;
+              return {
+                pickupCode: (pickupEl.textContent ?? '').trim(),
+                hasViewQrBtn: true,
+                inlineQrCount: card.querySelectorAll('svg.pl-qr-matrix').length,
+              };
+            }`,
+            8000,
+          );
+          assert.equal(compactHoldReady.ok, true, "Active Hold compact card did not render on /lending");
+          assert.equal(compactHoldReady.value?.inlineQrCount, 0, "Compact hold card must not render inline QR SVG");
+
+          await dispatchClickAtSelector(session, '[data-testid="hold-view-qr-btn"]');
 
           const qrReady = await waitForCondition<{
             pickupCode: string;
@@ -452,14 +499,18 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
             viewBox: string;
             rectFill: string;
             pathFill: string;
+            hasSaveBtn: boolean;
+            hasBrightnessHint: boolean;
             outerHtml: string;
           }>(
             session,
             `() => {
-              const card = document.querySelector('.pl-ws-active-hold-card');
-              const svg = card ? card.querySelector('svg.pl-qr-matrix') : null;
-              const pickupEl = card ? card.querySelector('.pl-ws-pickup-code') : null;
-              if (!svg || !pickupEl) return false;
+              const modal = document.querySelector('[data-testid="hold-qr-modal"]');
+              const svg = modal ? modal.querySelector('svg.pl-qr-matrix') : null;
+              const pickupEl = modal ? modal.querySelector('.pl-ws-pickup-code') : null;
+              const saveBtn = modal ? modal.querySelector('[data-testid="hold-save-qr-btn"]') : null;
+              const hint = modal ? modal.querySelector('[data-testid="hold-qr-brightness-hint"]') : null;
+              if (!modal || !svg || !pickupEl || !saveBtn || !hint) return false;
               const rect = svg.querySelector('rect');
               const path = svg.querySelector('path');
               if (!rect || !path) return false;
@@ -473,13 +524,17 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
                 viewBox: svg.getAttribute('viewBox') ?? '',
                 rectFill: getComputedStyle(rect).fill,
                 pathFill: getComputedStyle(path).fill,
+                hasSaveBtn: (saveBtn.textContent ?? '').includes('Lưu mã QR'),
+                hasBrightnessHint: (hint.textContent ?? '').trim().length > 0,
                 outerHtml: svg.outerHTML,
               };
             }`,
             8000,
           );
-          assert.equal(qrReady.ok, true, "Active Hold QrMatrixSvg did not render on /lending");
+          assert.equal(qrReady.ok, true, "HoldQrModal QrMatrixSvg did not render on /lending");
           assert.ok(qrReady.value);
+          assert.equal(qrReady.value.hasSaveBtn, true, "Expected 'Lưu mã QR' button inside HoldQrModal");
+          assert.equal(qrReady.value.hasBrightnessHint, true, "Expected brightness hint inside HoldQrModal");
 
           const statusRes = await client.getStudentLendingStatus({ bearerToken: studentToken });
           assert.equal(statusRes.status, 200);
@@ -514,7 +569,7 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           // Rasterize the rendered DOM SVG onto an in-page <canvas> and decode with @hust-power/qr-decoder
           const rasterSize = vbSize * 8;
           const rasterPixels = await session.evaluate<number[]>(`(async () => {
-            const svg = document.querySelector('.pl-ws-active-hold-card svg.pl-qr-matrix');
+            const svg = document.querySelector('[data-testid="hold-qr-modal"] svg.pl-qr-matrix');
             if (!svg) throw new Error('Missing QR SVG');
             const rect = svg.querySelector('rect');
             const path = svg.querySelector('path');
@@ -556,13 +611,37 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           assert.ok(decodedHold, "Expected @hust-power/qr-decoder to decode DOM Hold QR SVG");
           assert.equal(decodedHold.text, expectedHoldQrPayload);
 
-          // Verify Dark Mode preserves light background & dark module contrast
-          await dispatchClickAtSelector(session, 'button.pl-ws-theme-switch[role="switch"]');
+          // Close HoldQrModal, toggle Dark Mode via Account menu, reopen HoldQrModal, and verify light/dark polarity
+          await dispatchClickAtSelector(session, '[data-testid="hold-qr-close-btn"]');
+          const modalClosed = await waitForCondition<boolean>(
+            session,
+            `() => document.querySelector('[data-testid="hold-qr-modal"]') === null`,
+            3000,
+          );
+          assert.equal(modalClosed.ok, true, "Expected HoldQrModal to close cleanly");
+
+          await dispatchClickAtSelector(session, 'button.pl-ws-account-trigger');
+          const themeSwitchReady = await waitForCondition<boolean>(
+            session,
+            `() => document.querySelector('[data-testid="header-menu-theme-switch"]') !== null`,
+            3000,
+          );
+          assert.equal(themeSwitchReady.ok, true, "Expected theme switch inside account menu");
+          await dispatchClickAtSelector(session, '[data-testid="header-menu-theme-switch"]');
+
+          const darkThemeApplied = await waitForCondition<boolean>(
+            session,
+            `() => document.documentElement.getAttribute('data-theme') === 'dark'`,
+            3000,
+          );
+          assert.equal(darkThemeApplied.ok, true, "Expected dark theme after toggling account menu switch");
+
+          await dispatchClickAtSelector(session, '[data-testid="hold-view-qr-btn"]');
           const darkPolarityOk = await waitForCondition<{ rectFill: string; pathFill: string }>(
             session,
             `() => {
               if (document.documentElement.getAttribute('data-theme') !== 'dark') return false;
-              const svg = document.querySelector('.pl-ws-active-hold-card svg.pl-qr-matrix');
+              const svg = document.querySelector('[data-testid="hold-qr-modal"] svg.pl-qr-matrix');
               const rect = svg?.querySelector('rect');
               const path = svg?.querySelector('path');
               if (!rect || !path) return false;
@@ -573,6 +652,14 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           assert.equal(darkPolarityOk.ok, true);
           assert.equal(darkPolarityOk.value?.rectFill, "rgb(255, 255, 255)");
           assert.equal(darkPolarityOk.value?.pathFill, "rgb(17, 24, 39)");
+
+          await dispatchClickAtSelector(session, '[data-testid="hold-qr-close-btn"]');
+          const modalClosedDark = await waitForCondition<boolean>(
+            session,
+            `() => document.querySelector('[data-testid="hold-qr-modal"]') === null`,
+            3000,
+          );
+          assert.equal(modalClosedDark.ok, true, "Expected HoldQrModal to close cleanly after dark mode check");
 
           assert.equal(
             session.getErrors().length,
@@ -602,10 +689,7 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
       const holdRaster = encoder.renderQrToImageData(holdMatrix, 8);
       writeFileSync(validHoldPngPath, encodeRgbaToPng(holdRaster));
 
-      const [d9Counter, tcCounter] = await Promise.all([
-        findCounterByCode(client, "D9-T1"),
-        findCounterByCode(client, "TC-T1"),
-      ]);
+      const d9Counter = await findCounterByCode(client, "D9-T1");
 
       await withIsolatedCdpPage(
         effectiveConfig.requestTimeoutMs,
@@ -734,11 +818,43 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           assert.ok(checkoutPopulated.value?.previewText.includes(expectedPickupCode));
           assert.ok(checkoutPopulated.value?.previewText.includes(studentCode));
 
-          // Click Checkout submit -> issues loan at D9-T1
+          // Click Checkout submit -> opens StaffCheckoutConfirmModal -> confirm issues loan at D9-T1
           await dispatchClickAtSelector(session, '[data-testid="staff-checkout-submit"]');
+          const confirmModalReady = await waitForCondition<{
+            studentCode: string;
+            holdCode: string;
+            batterySerial: string;
+          }>(
+            session,
+            `() => {
+              const modal = document.querySelector('[data-testid="staff-checkout-confirm-modal"]');
+              if (!modal) return false;
+              const studentCodeEl = modal.querySelector('[data-testid="staff-confirm-student-code"]');
+              const holdCodeEl = modal.querySelector('[data-testid="staff-confirm-hold-code"]');
+              const batteryEl = modal.querySelector('[data-testid="staff-confirm-battery-serial"]');
+              if (!studentCodeEl || !holdCodeEl || !batteryEl) return false;
+              return {
+                studentCode: (studentCodeEl.textContent ?? '').trim(),
+                holdCode: (holdCodeEl.textContent ?? '').trim(),
+                batterySerial: (batteryEl.textContent ?? '').trim(),
+              };
+            }`,
+            5000,
+          );
+          assert.equal(
+            confirmModalReady.ok,
+            true,
+            "Expected StaffCheckoutConfirmModal to open before checkout",
+          );
+          assert.equal(confirmModalReady.value?.studentCode, studentCode);
+          assert.equal(confirmModalReady.value?.holdCode, expectedPickupCode);
+          assert.ok(confirmModalReady.value?.batterySerial.length > 0);
+
+          await dispatchClickAtSelector(session, '[data-testid="staff-confirm-checkout-submit"]');
           const checkedOutOk = await waitForCondition<string>(
             session,
             `() => {
+              if (document.querySelector('[data-testid="staff-checkout-confirm-modal"]')) return false;
               const banner = document.querySelector('.pl-ws-staff-header-panel .pl-chip-up[role="status"]');
               if (!banner) return false;
               const txt = (banner.textContent ?? '').trim();
@@ -814,21 +930,27 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           );
           const adminSelectReady = await waitForCondition<boolean>(
             session,
-            `() => Boolean(document.querySelector('.pl-ws-staff-counter-control select'))`,
+            `() => Boolean(document.querySelector('[data-testid="staff-active-counter-select"]'))`,
             8000,
           );
-          assert.equal(adminSelectReady.ok, true, "Expected ROLE_ADMIN counter switcher <select> on /staff/terminal");
+          assert.equal(adminSelectReady.ok, true, "Expected ROLE_ADMIN counter switcher combobox on /staff/terminal");
 
-          const switchedCounter = await session.evaluate<boolean>(`(() => {
-            const sel = document.querySelector('.pl-ws-staff-counter-control select');
-            if (!(sel instanceof HTMLSelectElement)) return false;
-            const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-            if (!setter) return false;
-            setter.call(sel, '${tcCounter.id}');
-            sel.dispatchEvent(new Event('change', { bubbles: true }));
-            return true;
-          })()`);
-          assert.equal(switchedCounter, true, "Failed switching terminal counter select to TC-T1");
+          await dispatchClickAtSelector(session, '[data-testid="staff-active-counter-select"]');
+          const tcOptionReady = await waitForCondition<boolean>(
+            session,
+            `() => {
+              const listbox = document.querySelector('[role="listbox"][data-pl-select-open="true"]');
+              if (!listbox) return false;
+              const opt = Array.from(listbox.querySelectorAll('[role="option"]')).find((el) =>
+                (el.textContent ?? '').includes('TC-T1'),
+              );
+              if (!(opt instanceof HTMLElement)) return false;
+              opt.click();
+              return true;
+            }`,
+            4000,
+          );
+          assert.equal(tcOptionReady.ok, true, "Failed switching terminal counter select to TC-T1");
 
           // R15 Item 4 UI guard: bare pickup code must show localized role="alert" without matching loan
           await dispatchInputText(
@@ -917,15 +1039,21 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           // Guarded local verification with Server/1c4eff571bc89b96c2d9.jpg -> "20235776"
           if (existsSync(AUTHORIZED_SAMPLE_IMAGE)) {
             // Switch counter back to D9-T1 and ensure no dangling active loan blocks 20235776
-            await session.evaluate<boolean>(`(() => {
-              const sel = document.querySelector('.pl-ws-staff-counter-control select');
-              if (!(sel instanceof HTMLSelectElement)) return false;
-              const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-              if (!setter) return false;
-              setter.call(sel, '${d9Counter.id}');
-              sel.dispatchEvent(new Event('change', { bubbles: true }));
-              return true;
-            })()`);
+            await dispatchClickAtSelector(session, '[data-testid="staff-active-counter-select"]');
+            await waitForCondition<boolean>(
+              session,
+              `() => {
+                const listbox = document.querySelector('[role="listbox"][data-pl-select-open="true"]');
+                if (!listbox) return false;
+                const opt = Array.from(listbox.querySelectorAll('[role="option"]')).find((el) =>
+                  (el.textContent ?? '').includes('D9-T1'),
+                );
+                if (!(opt instanceof HTMLElement)) return false;
+                opt.click();
+                return true;
+              }`,
+              4000,
+            );
 
             const existing20235776 = await client.getStaffLoans(staffToken, {
               studentCode: "20235776",
@@ -934,13 +1062,16 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
               (l) => l.status === "ACTIVE" || l.status === "OVERDUE",
             );
             if (existing20235776.status === 200 && active20235776.length === 0) {
-              // Ensure sample QR student 20235776 is registered since A4 disables unregistered walk-ins by default.
-              await client.register({
+              // Ensure sample QR student 20235776 is registered and verified since A4 disables unregistered walk-ins by default.
+              const sampleReg = await client.register({
                 studentCode: "20235776",
                 displayName: "Sample Student 20235776",
                 email: "20235776@sis.hust.edu.vn",
                 password: studentPass,
               });
+              if (sampleReg.status === 201 && sampleReg.json?.sandboxPreviewToken) {
+                await client.verifyEmail({ token: sampleReg.json.sandboxPreviewToken });
+              }
               await dispatchClickAtSelector(session, '[data-testid="staff-scan-qr-checkout"]');
               const modalOpen = await waitForCondition<boolean>(
                 session,
@@ -978,9 +1109,25 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
               assert.ok(decodedSample.value?.previewText.includes("20235776"));
 
               await dispatchClickAtSelector(session, '[data-testid="staff-checkout-submit"]');
+              const sampleConfirmReady = await waitForCondition<boolean>(
+                session,
+                `() => {
+                  const modal = document.querySelector('[data-testid="staff-checkout-confirm-modal"]');
+                  const codeEl = modal?.querySelector('[data-testid="staff-confirm-student-code"]');
+                  return Boolean(modal && codeEl && (codeEl.textContent ?? '').trim() === '20235776');
+                }`,
+                5000,
+              );
+              assert.equal(
+                sampleConfirmReady.ok,
+                true,
+                "Expected StaffCheckoutConfirmModal for walk-in student 20235776",
+              );
+              await dispatchClickAtSelector(session, '[data-testid="staff-confirm-checkout-submit"]');
               const sampleCheckedOut = await waitForCondition<boolean>(
                 session,
                 `() => {
+                  if (document.querySelector('[data-testid="staff-checkout-confirm-modal"]')) return false;
                   const banner = document.querySelector('.pl-ws-staff-header-panel .pl-chip-up[role="status"]');
                   return Boolean(banner && (banner.textContent ?? '').includes('#'));
                 }`,

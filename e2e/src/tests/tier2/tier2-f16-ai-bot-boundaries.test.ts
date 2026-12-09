@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { TestTracker } from "../../cleanup.js";
 import { HttpClient } from "../../client.js";
-import { loadConfig } from "../../config.js";
+import { type E2EConfig, loadConfig } from "../../config.js";
 import {
   assertProblemDetailSchema,
   createAuthenticatedStudent,
@@ -11,10 +11,12 @@ import {
 } from "../tier1/_helpers.js";
 
 await describe("Tier 2 Feature #16 — Autonomous Student Bot Error & Boundary Cases", async () => {
+  let config: E2EConfig;
   let client: HttpClient;
 
   before(() => {
-    client = new HttpClient(loadConfig());
+    config = loadConfig();
+    client = new HttpClient(config);
   });
 
   await it("returns 404 for unknown actionId and 409 on replay confirm of an executed action", async () => {
@@ -99,7 +101,11 @@ await describe("Tier 2 Feature #16 — Autonomous Student Bot Error & Boundary C
     }
   });
 
-  await it("rejects AI loan extension when maxExtensions (2) is already reached (direct refusal or 409)", async () => {
+  await it("rejects AI loan extension when maxExtensions (2) is already reached (direct refusal or 409)", async (t) => {
+    if (!config.mockMode) {
+      t.skip("Requires mock clock offset to enter 5-minute extension window without live LLM spam");
+      return;
+    }
     const tracker = new TestTracker();
     const { studentCode, token } = await createAuthenticatedStudent(client, "F16MX");
     const staffToken = await obtainStaffToken(client);
@@ -118,12 +124,12 @@ await describe("Tier 2 Feature #16 — Autonomous Student Bot Error & Boundary C
       const ext1 = await client.extendLoan(
         loanId,
         { studentCode, extendMinutes: 30 },
-        { bearerToken: token },
+        { bearerToken: token, headers: { "X-Mock-Now-Offset-Ms": String(115 * 60_000) } },
       );
       const ext2 = await client.extendLoan(
         loanId,
         { studentCode, extendMinutes: 30 },
-        { bearerToken: token },
+        { bearerToken: token, headers: { "X-Mock-Now-Offset-Ms": String(145 * 60_000) } },
       );
       assert.equal(ext1.status, 200);
       assert.equal(ext2.status, 200);
@@ -142,7 +148,10 @@ await describe("Tier 2 Feature #16 — Autonomous Student Bot Error & Boundary C
         assert.equal(statusAfter.json?.activeLoan?.extensionCount, 2);
       } else {
         assert.ok(pending.actionId.trim().length > 0 && pending.tool.trim().length > 0);
-        const confirmRes = await client.aiConfirmAction(pending.actionId, { bearerToken: token });
+        const confirmRes = await client.aiConfirmAction(pending.actionId, {
+          bearerToken: token,
+          headers: { "X-Mock-Now-Offset-Ms": String(175 * 60_000) },
+        });
         assertProblemDetailSchema(
           confirmRes,
           409,
@@ -156,29 +165,14 @@ await describe("Tier 2 Feature #16 — Autonomous Student Bot Error & Boundary C
     }
   });
 
-  await it("blocks AI student mutations while Google account has mustSetPassword=true", async (t) => {
-    const providers = await client.getAuthProviders();
-    if (providers.json?.googleMode !== "sandbox") {
-      t.skip(`Google provider is in ${providers.json?.googleMode ?? "unknown"} mode; sandbox test skipped`);
-      return;
-    }
-    const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const gLogin = await client.googleAuth({
-      sandboxEmail: `f16.msp.${suffix}@sis.hust.edu.vn`,
-      sandboxName: "F16 Google Student",
-      sandboxSub: `f16-sub-${suffix}`,
-    });
-    assert.equal(gLogin.status, 200);
-    assert.equal(gLogin.json?.user.mustSetPassword, true);
-    const token = gLogin.json?.token ?? "";
-
+  await it("allows AI student mutations immediately after verified LOCAL sign-in without setup-password block", async () => {
+    const { token } = await createAuthenticatedStudent(client, "F16LC");
     const holdChat = await client.aiChat(
       { message: "Giu pin 100W o quay D9-T1" },
       { bearerToken: token },
     );
     assert.equal(holdChat.status, 200);
-    assert.equal(holdChat.json?.pendingAction, null);
-    assert.equal((holdChat.json?.stateChanged ?? []).length, 0);
+    assert.ok(holdChat.json?.pendingAction, "Expected verified LOCAL student to receive AI pendingAction");
   });
 
   await it("returns clean 400/401 error without hanging when SSE stream request fails", async () => {

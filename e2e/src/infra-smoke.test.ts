@@ -13,7 +13,11 @@ import {
 } from "./client.js";
 import { type E2EConfig, loadConfig, resolveDefaultTestPassword } from "./config.js";
 import { createMockServer, type MockServerInstance } from "./mock-server.js";
-import { createAuthenticatedStudent, discoverHtmlAssets } from "./tests/tier1/_helpers.js";
+import {
+  createAuthenticatedStudent,
+  discoverHtmlAssets,
+  registerAndVerifyStudent,
+} from "./tests/tier1/_helpers.js";
 
 const EMOJI_PATTERN = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 
@@ -266,20 +270,18 @@ await describe("Hust Power E2E Infrastructure Smoke Suite", async () => {
     assert.equal(overviewRes.json?.totalBuildings, 14);
     assert.ok((overviewRes.json?.openReportsCount ?? 0) >= 0);
 
-    // Use a dedicated freshly-registered student for /logout verification so E2E_SHARED_ADMIN_TOKEN stays valid.
+    // Use a dedicated freshly-registered & verified student for /logout verification so E2E_SHARED_ADMIN_TOKEN stays valid.
     const logoutStudentCode = generateSyntheticStudentCode("SMKLO");
-    const regLogoutRes = await client.register({
+    const verifiedLogoutUser = await registerAndVerifyStudent(client, {
       studentCode: logoutStudentCode,
       displayName: "Smoke Logout Student",
       email: `${logoutStudentCode.toLowerCase()}@sis.hust.edu.vn`,
       password: "SmokeLogout!2026",
     });
-    assert.equal(regLogoutRes.status, 201);
-    assert.equal(hasCacheDirective(regLogoutRes.headers.get("cache-control"), "no-store"), true);
-    const sessionCookie = extractSessionCookie(regLogoutRes.headers);
-    assert.ok(sessionCookie && sessionCookie.startsWith("HUST_POWER_SESSION="));
-    const refreshCookie = extractRefreshCookie(regLogoutRes.headers);
-    assert.ok(refreshCookie && refreshCookie.startsWith("HUST_POWER_REFRESH="));
+    const sessionCookie = verifiedLogoutUser.sessionCookie;
+    assert.ok(sessionCookie.startsWith("HUST_POWER_SESSION="));
+    const refreshCookie = verifiedLogoutUser.refreshCookie;
+    assert.ok(refreshCookie.startsWith("HUST_POWER_REFRESH="));
 
     const meRes = await client.getMe({ cookie: sessionCookie });
     assert.equal(meRes.status, 200);

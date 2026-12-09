@@ -22,6 +22,9 @@ public class DeskMutationRepository {
 
     private static final String PARAM_DESK_ID = "deskId";
     private static final String PARAM_ROOM_ID = "roomId";
+    private static final String PARAM_ROOM_IDS = "roomIds";
+    private static final String PARAM_BUILDING_ID = "buildingId";
+    private static final String PARAM_FLOOR_NUMBER = "floorNumber";
     private static final String PARAM_STUDENT_CODE = "studentCode";
     private static final String PARAM_PORT_COUNT = "portCount";
     private static final String PARAM_NOW = "now";
@@ -54,11 +57,104 @@ public class DeskMutationRepository {
                    r.layout_height,
                    r.noise_level,
                    r.has_near_window,
+                   r.is_estimated,
                    b.map_x,
                    b.map_z
             FROM rooms r
             JOIN buildings b ON b.id = r.building_id
             WHERE r.code = :roomCode
+            """;
+
+    private static final String FIND_FLOOR_ROOM_CONTEXTS_SQL = """
+            SELECT r.id AS room_id,
+                   r.code,
+                   r.name_vi,
+                   r.name_en,
+                   r.name_ja,
+                   b.code AS building_code,
+                   r.floor_number,
+                   r.room_profile,
+                   r.capacity_seats,
+                   r.layout_width,
+                   r.layout_height,
+                   r.noise_level,
+                   r.has_near_window,
+                   r.is_estimated,
+                   b.map_x,
+                   b.map_z
+            FROM rooms r
+            JOIN buildings b ON b.id = r.building_id
+            WHERE r.building_id = :buildingId
+              AND r.floor_number = :floorNumber
+            ORDER BY r.code ASC
+            """;
+
+    private static final String FIND_DESKS_WITH_HOLDERS_BY_ROOM_SQL = """
+            SELECT d.id,
+                   d.room_id,
+                   d.desk_code,
+                   d.grid_x,
+                   d.grid_y,
+                   d.elevation_level,
+                   d.zone,
+                   d.has_outlet,
+                   d.status,
+                   d.total_ports,
+                   d.free_ports,
+                   d.extension_cord_recommended,
+                   d.last_verified_at,
+                   holder.student_code AS active_holder_code
+            FROM desks d
+            LEFT JOIN LATERAL (
+                SELECT ds.student_code
+                FROM desk_sessions ds
+                WHERE ds.desk_id = d.id
+                  AND ds.status = 'ACTIVE'
+                ORDER BY ds.checked_in_at DESC, ds.id DESC
+                LIMIT 1
+            ) holder ON TRUE
+            WHERE d.room_id = :roomId
+            ORDER BY d.desk_code ASC
+            """;
+
+    private static final String FIND_DESKS_WITH_HOLDERS_BY_ROOMS_SQL = """
+            SELECT d.id,
+                   d.room_id,
+                   d.desk_code,
+                   d.grid_x,
+                   d.grid_y,
+                   d.elevation_level,
+                   d.zone,
+                   d.has_outlet,
+                   d.status,
+                   d.total_ports,
+                   d.free_ports,
+                   d.extension_cord_recommended,
+                   d.last_verified_at,
+                   holder.student_code AS active_holder_code
+            FROM desks d
+            LEFT JOIN LATERAL (
+                SELECT ds.student_code
+                FROM desk_sessions ds
+                WHERE ds.desk_id = d.id
+                  AND ds.status = 'ACTIVE'
+                ORDER BY ds.checked_in_at DESC, ds.id DESC
+                LIMIT 1
+            ) holder ON TRUE
+            WHERE d.room_id IN (:roomIds)
+            ORDER BY d.room_id ASC, d.desk_code ASC
+            """;
+
+    private static final String FIND_PORTS_BY_ROOMS_SQL = """
+            SELECT op.id,
+                   op.desk_id,
+                   op.port_index,
+                   op.outlet_type,
+                   op.status
+            FROM outlet_ports op
+            JOIN desks d ON d.id = op.desk_id
+            WHERE d.room_id IN (:roomIds)
+            ORDER BY op.desk_id ASC, op.port_index ASC
             """;
 
     private static final String FIND_DESKS_BY_ROOM_SQL = """
@@ -159,6 +255,7 @@ public class DeskMutationRepository {
                    r.layout_height,
                    r.noise_level,
                    r.has_near_window,
+                   r.is_estimated,
                    b.map_x,
                    b.map_z,
                    COALESCE(ds.total_desks, 0) AS total_desks,
@@ -304,27 +401,66 @@ public class DeskMutationRepository {
         List<RoomContext> rows = jdbcTemplate.query(
                 FIND_ROOM_CONTEXT_SQL,
                 new MapSqlParameterSource(PARAM_ROOM_CODE_KEY, normalizedRoomCode),
-                (rs, rowNum) -> new RoomContext(
-                        rs.getLong("room_id"),
-                        new RoomDetailDto(
-                                rs.getString("code"),
-                                rs.getString("name_vi"),
-                                rs.getString("name_en"),
-                                rs.getString("name_ja"),
-                                rs.getString("building_code"),
-                                rs.getInt("floor_number"),
-                                rs.getString("room_profile"),
-                                rs.getInt("capacity_seats"),
-                                rs.getDouble("layout_width"),
-                                rs.getDouble("layout_height"),
-                                rs.getString("noise_level"),
-                                rs.getBoolean("has_near_window")
-                        ),
-                        rs.getDouble("map_x"),
-                        rs.getDouble("map_z")
-                )
+                (rs, rowNum) -> mapRoomContext(rs)
         );
         return rows.stream().findFirst();
+    }
+
+    public List<RoomContext> findRoomContextsByBuildingAndFloor(long buildingId, int floorNumber) {
+        return jdbcTemplate.query(
+                FIND_FLOOR_ROOM_CONTEXTS_SQL,
+                new MapSqlParameterSource()
+                        .addValue(PARAM_BUILDING_ID, buildingId)
+                        .addValue(PARAM_FLOOR_NUMBER, floorNumber),
+                (rs, _) -> mapRoomContext(rs)
+        );
+    }
+
+    public List<DeskWithHolderRow> findDesksWithHoldersByRoomId(long roomId) {
+        return jdbcTemplate.query(
+                FIND_DESKS_WITH_HOLDERS_BY_ROOM_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_ID, roomId),
+                (rs, _) -> new DeskWithHolderRow(
+                        mapDeskRow(rs),
+                        rs.getString("active_holder_code")
+                )
+        );
+    }
+
+    public Map<Long, List<DeskWithHolderRow>> findDesksWithHoldersByRoomIds(List<Long> roomIds) {
+        if (roomIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, List<DeskWithHolderRow>> byRoom = new ConcurrentHashMap<>();
+        jdbcTemplate.query(
+                FIND_DESKS_WITH_HOLDERS_BY_ROOMS_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_IDS, roomIds),
+                (rs, _) -> {
+                    DeskRow desk = mapDeskRow(rs);
+                    DeskWithHolderRow row = new DeskWithHolderRow(desk, rs.getString("active_holder_code"));
+                    byRoom.computeIfAbsent(desk.roomId(), ignored -> new java.util.ArrayList<>()).add(row);
+                    return row;
+                }
+        );
+        return byRoom;
+    }
+
+    public Map<Long, List<OutletPortDto>> findPortsByRoomIds(List<Long> roomIds) {
+        if (roomIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, List<OutletPortDto>> byDesk = new ConcurrentHashMap<>();
+        jdbcTemplate.query(
+                FIND_PORTS_BY_ROOMS_SQL,
+                new MapSqlParameterSource(PARAM_ROOM_IDS, roomIds),
+                (rs, _) -> {
+                    long deskId = rs.getLong(COL_DESK_ID);
+                    OutletPortDto port = mapPortDto(rs);
+                    byDesk.computeIfAbsent(deskId, ignored -> new java.util.ArrayList<>()).add(port);
+                    return port;
+                }
+        );
+        return byDesk;
     }
 
     public List<DeskRow> findDesksByRoomId(long roomId) {
@@ -412,7 +548,8 @@ public class DeskMutationRepository {
                                     availableDesks,
                                     rs.getInt("total_desks"),
                                     availableDesks,
-                                    TopologyQueryRepository.mapOutletTypes(rs)
+                                    TopologyQueryRepository.mapOutletTypes(rs),
+                                    rs.getBoolean("is_estimated")
                             ),
                             rs.getDouble("map_x"),
                             rs.getDouble("map_z")
@@ -996,6 +1133,29 @@ public class DeskMutationRepository {
         ).stream().findFirst();
     }
 
+    private static RoomContext mapRoomContext(ResultSet rs) throws SQLException {
+        return new RoomContext(
+                rs.getLong("room_id"),
+                new RoomDetailDto(
+                        rs.getString("code"),
+                        rs.getString("name_vi"),
+                        rs.getString("name_en"),
+                        rs.getString("name_ja"),
+                        rs.getString("building_code"),
+                        rs.getInt("floor_number"),
+                        rs.getString("room_profile"),
+                        rs.getInt("capacity_seats"),
+                        rs.getDouble("layout_width"),
+                        rs.getDouble("layout_height"),
+                        rs.getString("noise_level"),
+                        rs.getBoolean("has_near_window"),
+                        rs.getBoolean("is_estimated")
+                ),
+                rs.getDouble("map_x"),
+                rs.getDouble("map_z")
+        );
+    }
+
     private DeskRow mapDeskRow(ResultSet rs) throws SQLException {
         return new DeskRow(
                 rs.getLong(COL_ID),
@@ -1040,6 +1200,12 @@ public class DeskMutationRepository {
             RoomDetailDto detail,
             double mapX,
             double mapZ
+    ) {
+    }
+
+    public record DeskWithHolderRow(
+            DeskRow desk,
+            String activeHolderCode
     ) {
     }
 

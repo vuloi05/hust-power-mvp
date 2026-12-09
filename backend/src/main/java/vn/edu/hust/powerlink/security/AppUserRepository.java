@@ -22,7 +22,18 @@ public interface AppUserRepository extends JpaRepository<AppUserEntity, Long> {
     @Query("SELECT u FROM AppUserEntity u WHERE u.username = :username")
     Optional<AppUserEntity> findByUsernameForUpdate(@Param("username") String username);
 
-    Optional<AppUserEntity> findByGoogleSub(String googleSub);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT u FROM AppUserEntity u
+            WHERE u.username = :code
+               OR u.studentCode = :code
+               OR (u.email IS NOT NULL AND LOWER(u.email) = :lowerEmail)
+            ORDER BY u.id ASC
+            """)
+    List<AppUserEntity> findConflictsForRegistrationForUpdate(
+            @Param("code") String code,
+            @Param("lowerEmail") String lowerEmail
+    );
 
     Optional<AppUserEntity> findByEmailIgnoreCase(String email);
 
@@ -38,11 +49,13 @@ public interface AppUserRepository extends JpaRepository<AppUserEntity, Long> {
                    au.display_name AS displayName,
                    au.student_code AS studentCode,
                    au.email AS email,
+                   au.email_verified AS emailVerified,
                    au.auth_provider AS authProvider,
                    au.must_set_password AS mustSetPassword,
                    au.token_version AS tokenVersion,
                    au.assigned_counter_id AS assignedCounterId,
                    lc.code AS counterCode,
+                   au.avatar_url AS avatarUrl,
                    au.enabled AS enabled
             FROM app_users au
             LEFT JOIN lending_counters lc ON lc.id = au.assigned_counter_id
@@ -58,11 +71,13 @@ public interface AppUserRepository extends JpaRepository<AppUserEntity, Long> {
                    au.display_name AS displayName,
                    au.student_code AS studentCode,
                    au.email AS email,
+                   au.email_verified AS emailVerified,
                    au.auth_provider AS authProvider,
                    au.must_set_password AS mustSetPassword,
                    au.token_version AS tokenVersion,
                    au.assigned_counter_id AS assignedCounterId,
                    lc.code AS counterCode,
+                   au.avatar_url AS avatarUrl,
                    au.enabled AS enabled
             FROM app_users au
             LEFT JOIN lending_counters lc ON lc.id = au.assigned_counter_id
@@ -78,11 +93,13 @@ public interface AppUserRepository extends JpaRepository<AppUserEntity, Long> {
                    au.display_name AS displayName,
                    au.student_code AS studentCode,
                    au.email AS email,
+                   au.email_verified AS emailVerified,
                    au.auth_provider AS authProvider,
                    au.must_set_password AS mustSetPassword,
                    au.token_version AS tokenVersion,
                    au.assigned_counter_id AS assignedCounterId,
                    lc.code AS counterCode,
+                   au.avatar_url AS avatarUrl,
                    au.enabled AS enabled
             FROM app_users au
             LEFT JOIN lending_counters lc ON lc.id = au.assigned_counter_id
@@ -99,11 +116,13 @@ public interface AppUserRepository extends JpaRepository<AppUserEntity, Long> {
                    au.display_name AS displayName,
                    au.student_code AS studentCode,
                    au.email AS email,
+                   au.email_verified AS emailVerified,
                    au.auth_provider AS authProvider,
                    au.must_set_password AS mustSetPassword,
                    au.token_version AS tokenVersion,
                    au.assigned_counter_id AS assignedCounterId,
                    lc.code AS counterCode,
+                   au.avatar_url AS avatarUrl,
                    au.enabled AS enabled
             FROM app_users au
             LEFT JOIN lending_counters lc ON lc.id = au.assigned_counter_id

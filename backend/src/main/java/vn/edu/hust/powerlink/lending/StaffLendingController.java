@@ -1,7 +1,9 @@
 package vn.edu.hust.powerlink.lending;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -67,6 +69,37 @@ public class StaffLendingController {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(lendingService.listStaffHolds(counterId, studentCode, status, authentication));
+    }
+
+    @GetMapping("/checkout-preview")
+    public ResponseEntity<StaffCheckoutPreviewResponse> previewCheckout(
+            @RequestParam @Positive long counterId,
+            @RequestParam @NotBlank @Size(max = 255) String studentCodeOrQr,
+            @RequestParam(required = false) @Positive Long holdId,
+            @RequestParam(required = false) Boolean needExtensionCord,
+            @RequestParam(required = false) Integer requestedLoanMinutes,
+            Authentication authentication
+    ) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(lendingService.previewStaffCheckout(
+                        counterId,
+                        studentCodeOrQr,
+                        holdId,
+                        needExtensionCord,
+                        requestedLoanMinutes,
+                        authentication
+                ));
+    }
+
+    @PostMapping("/holds/{holdId}/cancel")
+    public ResponseEntity<HoldResponse> cancelHold(
+            @PathVariable @Positive long holdId,
+            Authentication authentication
+    ) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(lendingService.staffCancelHold(holdId, authentication));
     }
 
     @PostMapping("/loans/checkout")

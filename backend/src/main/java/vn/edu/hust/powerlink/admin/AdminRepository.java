@@ -257,7 +257,8 @@ public class AdminRepository {
                        au.auth_provider,
                        au.must_set_password,
                        au.enabled,
-                       au.created_at
+                       au.created_at,
+                       au.avatar_url
                 FROM app_users au
                 LEFT JOIN lending_counters lc ON lc.id = au.assigned_counter_id
                 ORDER BY au.id ASC
@@ -280,7 +281,8 @@ public class AdminRepository {
                        au.auth_provider,
                        au.must_set_password,
                        au.enabled,
-                       au.created_at
+                       au.created_at,
+                       au.avatar_url
                 FROM app_users au
                 LEFT JOIN lending_counters lc ON lc.id = au.assigned_counter_id
                 WHERE au.id = :id
@@ -447,6 +449,9 @@ public class AdminRepository {
     public LendingSettingsRow findLendingSettings() {
         String sql = """
                 SELECT allow_walk_in_unregistered_checkout,
+                       max_loan_duration_minutes,
+                       loan_reminder_minutes,
+                       extension_window_minutes,
                        updated_by,
                        updated_at
                 FROM lending_settings
@@ -455,36 +460,63 @@ public class AdminRepository {
         return jdbcClient.sql(sql)
                 .query((rs, _) -> new LendingSettingsRow(
                         rs.getBoolean("allow_walk_in_unregistered_checkout"),
+                        rs.getInt("max_loan_duration_minutes"),
+                        rs.getInt("loan_reminder_minutes"),
+                        rs.getInt("extension_window_minutes"),
                         rs.getString("updated_by"),
                         JdbcTimeConverters.toInstant(rs.getObject("updated_at", OffsetDateTime.class))
                 ))
                 .optional()
-                .orElseGet(() -> new LendingSettingsRow(false, null, null));
+                .orElseGet(() -> new LendingSettingsRow(false, 120, 5, 5, null, null));
     }
 
     public LendingSettingsRow updateLendingSettings(
-            boolean allowWalkInUnregisteredCheckout,
+            Boolean allowWalkInUnregisteredCheckout,
+            Integer maxLoanDurationMinutes,
+            Integer loanReminderMinutes,
+            Integer extensionWindowMinutes,
             String updatedBy,
             Instant now
     ) {
         String sql = """
                 UPDATE lending_settings
-                SET allow_walk_in_unregistered_checkout = :allowWalkIn,
+                SET allow_walk_in_unregistered_checkout =
+                        COALESCE(:allowWalkIn, allow_walk_in_unregistered_checkout),
+                    max_loan_duration_minutes =
+                        COALESCE(:maxLoanDurationMinutes, max_loan_duration_minutes),
+                    loan_reminder_minutes =
+                        COALESCE(:loanReminderMinutes, loan_reminder_minutes),
+                    extension_window_minutes =
+                        COALESCE(:extensionWindowMinutes, extension_window_minutes),
                     updated_by = :updatedBy,
                     updated_at = :now
                 WHERE id = 1
-                RETURNING allow_walk_in_unregistered_checkout, updated_by, updated_at
+                RETURNING allow_walk_in_unregistered_checkout,
+                          max_loan_duration_minutes,
+                          loan_reminder_minutes,
+                          extension_window_minutes,
+                          updated_by,
+                          updated_at
                 """;
-        return jdbcClient.sql(sql)
-                .param("allowWalkIn", allowWalkInUnregisteredCheckout)
-                .param("updatedBy", updatedBy)
-                .param(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
-                .query((rs, _) -> new LendingSettingsRow(
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("allowWalkIn", allowWalkInUnregisteredCheckout, java.sql.Types.BOOLEAN)
+                .addValue("maxLoanDurationMinutes", maxLoanDurationMinutes, java.sql.Types.INTEGER)
+                .addValue("loanReminderMinutes", loanReminderMinutes, java.sql.Types.INTEGER)
+                .addValue("extensionWindowMinutes", extensionWindowMinutes, java.sql.Types.INTEGER)
+                .addValue("updatedBy", updatedBy)
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now));
+        return jdbcTemplate.query(
+                sql,
+                params,
+                (rs, _) -> new LendingSettingsRow(
                         rs.getBoolean("allow_walk_in_unregistered_checkout"),
+                        rs.getInt("max_loan_duration_minutes"),
+                        rs.getInt("loan_reminder_minutes"),
+                        rs.getInt("extension_window_minutes"),
                         rs.getString("updated_by"),
                         JdbcTimeConverters.toInstant(rs.getObject("updated_at", OffsetDateTime.class))
-                ))
-                .single();
+                )
+        ).stream().findFirst().orElseThrow();
     }
 
     private AdminBuildingView mapBuildingView(ResultSet rs) throws SQLException {
@@ -525,7 +557,8 @@ public class AdminRepository {
                 rs.getString("auth_provider"),
                 rs.getBoolean("must_set_password"),
                 rs.getBoolean("enabled"),
-                JdbcTimeConverters.toInstant(rs.getObject("created_at", OffsetDateTime.class))
+                JdbcTimeConverters.toInstant(rs.getObject("created_at", OffsetDateTime.class)),
+                rs.getString("avatar_url")
         );
     }
 
@@ -582,6 +615,9 @@ public class AdminRepository {
 
     public record LendingSettingsRow(
             boolean allowWalkInUnregisteredCheckout,
+            int maxLoanDurationMinutes,
+            int loanReminderMinutes,
+            int extensionWindowMinutes,
             String updatedBy,
             Instant updatedAt
     ) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   getAdminReports,
   isAbortError,
@@ -11,6 +11,7 @@ import type {
   ReportTriageStatus,
 } from '../../api/types';
 import { Icon } from '../../components/Icon';
+import { Select, type SelectOption } from '../../components/Select';
 import { formatLocaleTimestamp, translateProblemError, useI18n } from '../../i18n';
 
 export interface AdminReportsPageProps {
@@ -88,6 +89,29 @@ export function AdminReportsPage({ apiClient, onUnauthorized }: AdminReportsPage
   }, [apiClient, onUnauthorized, reloadSeq, statusFilter, t]);
 
   const getDraft = (id: number): ReportTriageDraft => drafts[id] ?? DEFAULT_TRIAGE_DRAFT;
+
+  const triageStatusOptions = useMemo<
+    readonly SelectOption<Exclude<ReportTriageStatus, 'OPEN'>>[]
+  >(
+    () => [
+      { value: 'RESOLVED', label: t.admin.reports.filterStatuses.RESOLVED },
+      { value: 'DISMISSED', label: t.admin.reports.filterStatuses.DISMISSED },
+    ],
+    [t.admin.reports.filterStatuses.DISMISSED, t.admin.reports.filterStatuses.RESOLVED],
+  );
+
+  const deskActionOptions = useMemo<readonly SelectOption<DeskStatusAction>[]>(
+    () => [
+      { value: 'KEEP', label: t.admin.reports.deskActions.KEEP },
+      { value: 'SET_AVAILABLE', label: t.admin.reports.deskActions.SET_AVAILABLE },
+      { value: 'SET_MAINTENANCE', label: t.admin.reports.deskActions.SET_MAINTENANCE },
+    ],
+    [
+      t.admin.reports.deskActions.KEEP,
+      t.admin.reports.deskActions.SET_AVAILABLE,
+      t.admin.reports.deskActions.SET_MAINTENANCE,
+    ],
+  );
 
   const updateDraft = (id: number, patch: Partial<ReportTriageDraft>) => {
     setDrafts((prev) => ({
@@ -262,23 +286,18 @@ export function AdminReportsPage({ apiClient, onUnauthorized }: AdminReportsPage
                           >
                             {t.admin.reports.triageStatusLabel}
                           </label>
-                          <select
+                          <Select
                             id={`triage-status-${report.id}`}
                             className="pl-ws-select"
+                            ariaLabel={t.admin.reports.triageStatusLabel}
+                            options={triageStatusOptions}
                             value={draft.status}
-                            onChange={(e) =>
+                            onChange={(nextStatus) =>
                               updateDraft(report.id, {
-                                status: e.target.value as Exclude<ReportTriageStatus, 'OPEN'>,
+                                status: nextStatus,
                               })
                             }
-                          >
-                            <option value="RESOLVED">
-                              {t.admin.reports.filterStatuses.RESOLVED}
-                            </option>
-                            <option value="DISMISSED">
-                              {t.admin.reports.filterStatuses.DISMISSED}
-                            </option>
-                          </select>
+                          />
                         </div>
 
                         <div className="pl-ws-form-row">
@@ -288,24 +307,18 @@ export function AdminReportsPage({ apiClient, onUnauthorized }: AdminReportsPage
                           >
                             {t.admin.reports.deskActionLabel}
                           </label>
-                          <select
+                          <Select
                             id={`triage-action-${report.id}`}
                             className="pl-ws-select"
+                            ariaLabel={t.admin.reports.deskActionLabel}
+                            options={deskActionOptions}
                             value={draft.deskStatusAction}
-                            onChange={(e) =>
+                            onChange={(nextAction) =>
                               updateDraft(report.id, {
-                                deskStatusAction: e.target.value as DeskStatusAction,
+                                deskStatusAction: nextAction,
                               })
                             }
-                          >
-                            <option value="KEEP">{t.admin.reports.deskActions.KEEP}</option>
-                            <option value="SET_AVAILABLE">
-                              {t.admin.reports.deskActions.SET_AVAILABLE}
-                            </option>
-                            <option value="SET_MAINTENANCE">
-                              {t.admin.reports.deskActions.SET_MAINTENANCE}
-                            </option>
-                          </select>
+                          />
                         </div>
 
                         <div className="pl-ws-form-row">

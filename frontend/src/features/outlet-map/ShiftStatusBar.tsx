@@ -1,6 +1,8 @@
+import { useMemo } from 'react';
 import { sanitizeShiftCode } from '../../api';
 import type { CurrentShiftsResponse, ShiftCode } from '../../api/types';
 import { Icon } from '../../components/Icon';
+import { Select, type SelectOption } from '../../components/Select';
 import { useI18n } from '../../i18n';
 
 export interface ShiftStatusBarProps {
@@ -44,6 +46,32 @@ export function ShiftStatusBar({
     onSelectShift(safeCode ?? '');
   };
 
+  const shiftOptions = useMemo<readonly SelectOption<string>[]>(() => {
+    const defaultLabel = currentShift
+      ? `${t.shifts.currentPeriodBadge}: ${t.shifts.names[currentShift.code]}`
+      : t.shifts.currentPeriodBadge;
+    const dynamicShifts =
+      selectableShifts.length > 0
+        ? selectableShifts.map((shift) => {
+            const shiftName = t.shifts.names[shift.code];
+            return {
+              value: shift.code,
+              label: shiftName.includes(shift.startTime)
+                ? shiftName
+                : `${shiftName} (${shift.startTime}–${shift.endTime})`,
+            };
+          })
+        : FALLBACK_SELECTABLE_SHIFTS.map((code) => ({
+            value: code,
+            label: t.shifts.names[code],
+          }));
+    return [{ value: '', label: defaultLabel }, ...dynamicShifts];
+  }, [currentShift, selectableShifts, t.shifts.currentPeriodBadge, t.shifts.names]);
+
+  const showCurrentShiftWindow =
+    currentShift !== null &&
+    !t.shifts.names[currentShift.code].includes(currentShift.startTime);
+
   return (
     <section className="pl-ws-shift-bar" aria-label={t.shifts.sectionLabel}>
       <div className="pl-ws-shift-summary">
@@ -54,13 +82,15 @@ export function ShiftStatusBar({
               {currentShift
                 ? t.shifts.names[currentShift.code]
                 : t.shifts.sectionLabel}
+              {showCurrentShiftWindow && (
+                <>
+                  {' '}
+                  <span className="pl-tabular pl-ws-shift-window">
+                    · {t.shifts.timeWindow(currentShift.startTime, currentShift.endTime)}
+                  </span>
+                </>
+              )}
             </span>
-            {currentShift && (
-              <span className="pl-tabular pl-ws-shift-window">
-                {' '}
-                · {t.shifts.timeWindow(currentShift.startTime, currentShift.endTime)}
-              </span>
-            )}
           </span>
 
           {currentShift && !isBetweenShifts && (
@@ -80,46 +110,34 @@ export function ShiftStatusBar({
           <label htmlFor="pl-shift-select" className="pl-sr-only">
             {t.shifts.selectShiftAria}
           </label>
-          <select
+          <Select
             id="pl-shift-select"
             className="pl-ws-select"
-            aria-label={t.shifts.selectShiftAria}
+            ariaLabel={t.shifts.selectShiftAria}
+            options={shiftOptions}
             value={sanitizeShiftCode(selectedShiftCode) ?? ''}
-            onChange={(event) => handleChange(event.target.value)}
+            onChange={handleChange}
             disabled={isLoading}
-          >
-            <option value="">
-              {currentShift
-                ? `${t.shifts.currentPeriodBadge}: ${t.shifts.names[currentShift.code]}`
-                : t.shifts.currentPeriodBadge}
-            </option>
-            {selectableShifts.length > 0
-              ? selectableShifts.map((shift) => (
-                  <option key={shift.code} value={shift.code}>
-                    {t.shifts.names[shift.code]} ({shift.startTime}–{shift.endTime})
-                  </option>
-                ))
-              : FALLBACK_SELECTABLE_SHIFTS.map((code) => (
-                  <option key={code} value={code}>
-                    {t.shifts.names[code]}
-                  </option>
-                ))}
-          </select>
+          />
         </div>
       </div>
 
-      {(isBetweenShifts || previewNextShift) && !selectedShiftCode && (
-        <p className="pl-ws-shift-preview" role="status">
-          <Icon name="pl-alert" size={16} />
-          <span>{t.shifts.previewBanner(nextShiftLabel)}</span>
-        </p>
-      )}
-
-      {currentShift && !isBetweenShifts && (
-        <p className="pl-ws-shift-reset-note pl-tabular">
-          {t.shifts.autoResetNotice(currentShift.endTime)}
-        </p>
-      )}
+      <div className="pl-ws-shift-status-slot">
+        {(isBetweenShifts || previewNextShift) && !selectedShiftCode ? (
+          <p className="pl-ws-shift-preview" role="status">
+            <Icon name="pl-alert" size={16} />
+            <span>{t.shifts.previewBanner(nextShiftLabel)}</span>
+          </p>
+        ) : currentShift && !isBetweenShifts ? (
+          <p className="pl-ws-shift-reset-note pl-tabular">
+            {t.shifts.autoResetNotice(currentShift.endTime)}
+          </p>
+        ) : (
+          <p className="pl-ws-shift-reset-note pl-ws-shift-placeholder" aria-hidden="true">
+            {t.common.loading}
+          </p>
+        )}
+      </div>
     </section>
   );
 }

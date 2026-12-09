@@ -85,6 +85,8 @@ export function LanguageSwitcher() {
     } else if (event.key === 'End') {
       event.preventDefault();
       focusOptionAt(LANGUAGE_OPTIONS.length - 1);
+    } else if (event.key === 'Tab') {
+      setIsOpen(false);
     }
   };
 
@@ -141,7 +143,9 @@ export function LanguageSwitcher() {
                 >
                   <span className="pl-mono pl-ws-lang-option-code">{opt.shortLabel}</span>
                   <span className="pl-ws-dropdown-item-label">{opt.nativeName}</span>
-                  {isSelected && <Icon name="pl-check" size={16} />}
+                  {isSelected && (
+                    <Icon name="pl-check" size={16} className="pl-ws-dropdown-item-check" />
+                  )}
                 </button>
               </li>
             );

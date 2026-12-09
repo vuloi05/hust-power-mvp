@@ -2,6 +2,7 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { useI18n, type TranslationDictionary } from '../../i18n';
 import {
   getBuildingArchitecturalPalette,
   readCampusEnvironmentPalette,
@@ -33,12 +34,14 @@ import {
   createNightWindowEmissiveTexture,
   createSpatialTextureBundle,
   createStreetBannerTexture,
+  mountCanvasTextureWithFontRefresh,
 } from './spatialTextures';
 
 export interface CampusScene3DProps {
   readonly buildings: readonly CampusBuildingItem[];
   readonly selectedBuildingCode: string | null;
   readonly onSelectBuilding: (buildingCode: string) => void;
+  readonly streetNames?: TranslationDictionary['campus']['streets'];
   readonly palette: SpatialThemePalette;
   readonly reducedMotion: boolean;
   readonly framingScale?: number;
@@ -58,14 +61,6 @@ const CURB_SURFACE_Y = 0.044;
 const BUILDING_BASE_Y = 0.05;
 const SKY_DOME_RADIUS = 850;
 const ROAD_EXTENSION_LEN = 62;
-
-const STREET_DISPLAY_NAMES: Record<CampusStreet['nameKey'], string> = {
-  daiCoViet: 'Đại Cồ Việt',
-  giaiPhong: 'Giải Phóng',
-  tranDaiNghia: 'Trần Đại Nghĩa',
-  taQuangBuu: 'Tạ Quang Bửu',
-  leThanhNghi: 'Lê Thanh Nghị',
-};
 
 const STREET_SIGN_ANCHORS: Record<
   CampusStreet['nameKey'],
@@ -820,18 +815,11 @@ function StreetSignPlate({
     if (!mat) {
       return undefined;
     }
-    const tex = createStreetBannerTexture(text, bgStyle, fgStyle, borderStyle);
-    if (!tex) {
-      return undefined;
-    }
-    mat.map = tex;
-    mat.needsUpdate = true;
-    invalidate?.();
-    return () => {
-      mat.map = null;
-      mat.needsUpdate = true;
-      tex.dispose();
-    };
+    return mountCanvasTextureWithFontRefresh(
+      mat,
+      () => createStreetBannerTexture(text, bgStyle, fgStyle, borderStyle),
+      invalidate,
+    );
   }, [bgStyle, borderStyle, fgStyle, invalidate, text]);
 
   return (
@@ -852,10 +840,12 @@ function StreetSignPlate({
 
 function StreetNetwork({
   asphaltTex,
+  streetNames,
   palette,
   envPalette,
 }: {
   readonly asphaltTex: THREE.CanvasTexture | null;
+  readonly streetNames: TranslationDictionary['campus']['streets'];
   readonly palette: SpatialThemePalette;
   readonly envPalette: CampusEnvironmentPalette;
 }) {
@@ -941,7 +931,7 @@ function StreetNetwork({
       const anchor = STREET_SIGN_ANCHORS[street.nameKey];
       signs.push({
         id: street.id,
-        text: STREET_DISPLAY_NAMES[street.nameKey],
+        text: streetNames[street.nameKey],
         pos: anchor.pos,
         rotY: anchor.rotY,
       });
@@ -968,7 +958,7 @@ function StreetNetwork({
       dashTransforms: dashes,
       signMarkers: signs,
     };
-  }, [envPalette.kerb, envPalette.sidewalk]);
+  }, [envPalette.kerb, envPalette.sidewalk, streetNames]);
 
   const dashGeo = useMemo(() => new THREE.PlaneGeometry(2.3, 0.16), []);
   const dashMat = useMemo(
@@ -2127,11 +2117,14 @@ export function CampusScene3D({
   buildings,
   selectedBuildingCode,
   onSelectBuilding,
+  streetNames,
   palette,
   reducedMotion,
   framingScale = 1,
   onInvalidate,
 }: CampusScene3DProps) {
+  const { t } = useI18n();
+  const resolvedStreetNames = streetNames ?? t.campus.streets;
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
     [palette.isDark],
@@ -2151,17 +2144,8 @@ export function CampusScene3D({
   }, [nightWindowTex, textures]);
 
   useEffect(() => {
-    if (reducedMotion || !onInvalidate || typeof window === 'undefined') {
-      return undefined;
-    }
-    // Drive Ho Tien pond & active building beacons at ~24fps on demand without continuous idle rendering.
-    const timer = window.setInterval(() => {
-      onInvalidate();
-    }, 42);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [onInvalidate, reducedMotion]);
+    onInvalidate?.();
+  }, [onInvalidate, palette.isDark, reducedMotion, resolvedStreetNames, selectedBuildingCode]);
 
   return (
     <CampusInvalidateContext.Provider value={onInvalidate}>
@@ -2189,6 +2173,7 @@ export function CampusScene3D({
         {/* Extended 5 HUST Arterial Streets + Sidewalks + Kerbs + Crosswalks + Centerlines */}
         <StreetNetwork
           asphaltTex={textures.asphaltTex}
+          streetNames={resolvedStreetNames}
           palette={palette}
           envPalette={envPalette}
         />
