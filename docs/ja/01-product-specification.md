@@ -18,10 +18,12 @@
 | **Round 1 基盤** | `[EXISTS]` | Docker Compose（R4移行後 `name: hust-power`）、PostgreSQL `18.7`、Spring Boot `4.2.0`（`GET /api/health`、`GET /actuator/health`）、React `19.3.1` + TypeScript `6.0.3` + Vite `8.4.0`、初期 `tokens.css`、Tier 1 カスタム `24x24` SVGアイコン6種、静的 `vi.ts`。 |
 | **Round 2 フルMVP Phase 2** | `[EXISTS]` | 動的階層トポロジ `Campus -> Building -> Room -> Desk -> Outlet`（対応棟 `D9`・`TC`・`D4`・`TQB` + HUST周辺棟10棟）、12時限HUSTシフト制御、空占有・データ乖離防止機構（チェックイン / **「Rời chỗ」**（離席する）/ 現場報告 / 自動リセット）、5カウンターの100W貸出（5分間クイック予約、10秒学生証・QR窓口端末、2時間カウントダウン、`+30分` / `+60分` 延長）、3言語UI（`vi` / `en` / `ja`）、セキュリティ・レート制限、ゼロ警告リントゲート。 |
 | **Round 3 フルスタック刷新（`M1`–`M5`）** | `[EXISTS]` | 製品ブランドを **Hust Power** へ刷新、独自Tier-2 `HustPowerLogo` + `favicon.svg`、統合Cookie/Bearer認証・3ロールRBAC（`STUDENT`・`STAFF`・`ADMIN`）、ネイティブ History API 明示的SPAルーター（明示的 `17` パスルート + `*` ワイルドカード、`/403`/`/404` を含む）、管理者コンソール（`/admin/*`）、格子・方眼（Caro/Grid）全面禁止のクリーンなミニマルサーフェス（`antiCaroGuard.test.ts` 検証済み）、`assetsInlineLimit: 0` によるCSPフォントエラー解消、**2D建築設計図** + **リアルHUST 3D** デュアル表示（WebGL非対応時は `'2d'` へ自動フォールバック）、`1920x1080` + コンパクト `375x812` レイアウト、4チャネル色覚バリアフリー凡例。 |
-| **Round 4 本番VPS対応・JWT/Google認証・ミニマルUX（`F2`–`F12`）** | `[EXISTS]` | `D:\GitHub\hust-power-mvp` への移行（`hust-power`・`HUST_POWER_*`・標準ポート `3000`/`8080`/`5432` 内部 `expose`）、RFC 7519 3部構成 HS256 JWT（`HUST_POWER_SESSION` + `HUST_POWER_REFRESH`）と `user_refresh_tokens` ローテーション・`token_version` 失効管理、クイック新規登録（`/register`）、Google OAuth2 RS256 JWKS / ローカルSandbox認証 + 初回必須パスワード設定ポップアップ `PasswordSetupModal`（`mustSetPassword: true`）、`17` 教室 + `5` 窓口スタッフ + `6` 学生、ミニマルヘッダー（言語ドロップダウン・テーマアイコンスイッチ・統合アカウント/ユーティリティメニュー）+ 中央単一カード `/login`、`compose.prod.yaml` + `infra/nginx/vps-tls.conf` + `scripts/backup-db.sh`/`restore-db.sh`。 |
-| **Round 5 認証UX改善・パスワード再設定（`M1`–`M3`）** | `[EXISTS]` | パスワード再設定トークンスキーマ（`password_reset_tokens`）、外部依存ゼロの JDK 25 SMTP + Sandbox メール基盤（`JdkSmtpMailSender`・`HUST_POWER_MAIL_MODE=sandbox\|smtp\|disabled`・`prod` での `sandbox` 完全抑止）、`POST /api/v1/auth/forgot-password` & `/reset-password`（アカウント列挙防止・`REQUIRES_NEW` 5回失敗ロック・`token_version` と `user_refresh_tokens` 失効）、公式4色 `GoogleBrandMark`（`--pl-brand-google-*`）、`/login` のクイックデモ入力欄削除と学生向けプレースホルダー整理（`vi`/`en`/`ja`）、「パスワードをお忘れですか？」リンク -> 2ステップ `/forgot-password` 画面、`.env.example`。 |
+| **Round 4 本番VPS対応・JWT認証・ミニマルUX（`F2`–`F12`）** | `[EXISTS]` | `D:\GitHub\hust-power-mvp` への移行（`hust-power`・`HUST_POWER_*`・標準ポート `3000`/`8080`/`5432` 内部 `expose`）、RFC 7519 3部構成 HS256 JWT（`HUST_POWER_SESSION` + `HUST_POWER_REFRESH`）と `user_refresh_tokens` ローテーション・`token_version` 失効管理、クイック新規登録（`/register`）、`17` 教室 + `5` 窓口スタッフ + `6` 学生、ミニマルヘッダー（言語ドロップダウン・テーマアイコンスイッチ・統合アカウント/ユーティリティメニュー）+ 中央単一カード `/login`、`compose.prod.yaml` + `infra/nginx/vps-tls.conf` + `scripts/backup-db.sh`/`restore-db.sh`。 |
+| **Round 5 認証UX改善・パスワード再設定（`M1`–`M3`）** | `[EXISTS]` | パスワード再設定トークンスキーマ（`password_reset_tokens`）、外部依存ゼロの JDK 25 SMTP + Sandbox メール基盤（`JdkSmtpMailSender`・`HUST_POWER_MAIL_MODE=sandbox\|smtp\|disabled`・`prod` での `sandbox` 完全抑止）、`POST /api/v1/auth/forgot-password` & `/reset-password`（アカウント列挙防止・`REQUIRES_NEW` 5回失敗ロック・`token_version` と `user_refresh_tokens` 失効）、`/login` のクイックデモ入力欄削除と学生向けプレースホルダー整理（`vi`/`en`/`ja`）、「パスワードをお忘れですか？」リンク -> 2ステップ `/forgot-password` 画面、`.env.example`。 |
 | **マイクロサービス・HustPower AI・キネティックSplash・2フォルダFlyway統合** | `[EXISTS]` | 2フォルダ偶数/奇数Flyway統合（`spring.flyway.locations: classpath:db/migration/schema,classpath:db/migration/seed`、`schema/V1__init_schema.sql` + `schema/V3__hardening_constraints.sql`：全 `20` テーブル・明示 `28` インデックス・`5` つの時系列 `CHECK` 制約・`ai_config.guest_chat_enabled=FALSE`、`seed/V2__seed_initial_data.sql`：`14` 棟・`5` 時限・`17` 教室・`287` 席（`CENTER_NO_OUTLET` 延長コード推奨ルール含む）・`288` コンセント口・`5` カウンター（`TQB-T4=0/10`）・`46` バッテリー・`1` `staff_users` + `13` `app_users` `!BOOTSTRAP_PENDING!`）、動的マルチキー自動検出（`GROQ_API_KEY*`・`ORCAROUTER_API_KEY*`・`OPENROUTER_API_KEY*`）対応 Groq/OrcaRouter/OpenRouter 6層フォールバック・`RtkCompressor`・認証必須3ロールRBAC（未認証 `/chat`・`/history`・`/actions/confirm` は `401 UNAUTHORIZED_STAFF`）を備えた Python 3.12 + FastAPI `ai-service`（`8000` / dev `8001`）、3段階キネティック `BrandIntroSplash`（`HustPowerLogo variant="splash"` `128x128`、格子背景・進捗バー・四隅ブラケット・バッジ排除）+ `antiCaroGuard`、彫刻3D `AiRobotTrigger` + コンパクト Big-Tech 風 `AiAssistantDrawer`（`52–56px` 単一行ヘッダー、`>=72%` チャット領域、クイックチップ3種、`pl-ai-history-popover`、Grammarly無効化 `rows=1` ピル入力欄、`/login`・`/forgot-password`・`/`・`/403`・`/404` および未認証時は非表示）、`/admin/ai` 設定 & ピュアSVGトークン分析、レスポンシブ Icon+Text/Icon-Only ボタン（`43` 種の Tier-1 アイコン）、`113` Backend UT + `66` Testcontainers IT、`76` 件の `ai-service` pytest（`5` ファイル）、`253` 件の Vitest（`35` ファイル）、および **`288` 件**のE2Eテストスイート（`39` ファイル）。 |
 | **Round 10 内製QRワークスペース・カメラ/画像スキャン・階別カウンター誘導** | `[EXISTS]` | ルート npm workspaces（`packages/*`, `frontend`）でランタイム依存ゼロの ISO/IEC 18004 `@hust-power/qr-encoder@1.0.0` と `@hust-power/qr-decoder@1.0.0`（`BarcodeDetector` 高速パス + 純TS GF(256) RSデコーダ、`qrcode` + `jsqr` `devDependencies` 相互検証済み）を提供。`QrMatrixSvg`（`quietZone >= 4`・ライト/ダーク共通の白背景 `--pl-qr-bg`/`--pl-qr-fg`）、`Permissions-Policy: camera=(self)`、`QrScannerModal`（ライブ `getUserMedia` カメラ + 画像アップロード読取 + HIDウェッジ）、`LendingService.normalizeCheckoutLookup`（`powerlink://hold/<pickupCode>/<studentCode>`・旧 `POWERLINK:HOLD:<id>:<pickupCode>` 互換・`^PL-\d+$` 予約専用ガード・8桁学籍番号ウォークイン貸出）、他カウンター横断返却検索、および Level-2 建物ビューからの `/lending` 直接遷移を実装。 |
+| **Round 19–20 プロフィール・公開マップ・最適化** | `[EXISTS]` | `/map*` と `/lending` の未認証ゲスト閲覧対応（操作時はログイン誘導）、`ProfileModal` + `AvatarCropper` & `ChangePasswordModal`（`GET/PATCH /api/v1/auth/me`、非401 `GET /api/v1/auth/session` プローブ、マジックバイト＋ImageIO 検証付き Cloudinary アバター登録/削除 `POST/DELETE /api/v1/auth/me/avatar`、`POST /api/v1/auth/change-password`）、`GET /api/v1/rooms/floor-map`、`QuickHoldModal` での貸出時間選択（`30m`/`60m`/`90m`/`120m`、既定 `120m`、管理者設定上限 `60..480m`）と返却 `5分前` 延長ウィンドウ／リマインダー（`V11`）、ビルド時 AppCDS（`app.jsa`）、PostgreSQL 18 コンテナ最適化、Nginx `keepalive` + `4m` 上限 + `res.cloudinary.com` CSP、`Cache-Control: no-cache, private` + `ETag`、および `ai-service` `/health` DB ping キャッシュ。 |
+| **Round 21–24 4階層ステージ・APG Select・HUSTメール認証・`LOCAL` 認証一本化（`U1`–`U8`, `M1`–`M2`）** | `[EXISTS]` | ステージ内 **4階層空間ドリルダウン**（`Campus -> Building -> Floor -> Room`、`/map/:buildingCode/floor/:floorNumber` の `FloorPlanWorld3D` & `FloorBlueprint2D`、`RoomFloorSheet` 完全削除）、`dvh` ベースのステージ高さ + `computeBoundingBoxCameraFit` 自動フレーミング、均整な検索・フィルタグリッド、全ネイティブ `<select>` を置換する共通 WAI-ARIA APG Select-Only Combobox（`<Select>`）、自己登録時の8桁HUST学籍番号（`^20[1-3][0-9]{5}$`）+ 許可済み大学ドメイン（`@sis.hust.edu.vn`）+ `/verify-email`（`POST /api/v1/auth/verify-email` & `/resend-verification`）、外部OAuth/OIDCを完全撤去し `LOCAL` 認証・メール認証・パスワード再設定（`POST /api/v1/auth/login`・`/register`・`/forgot-password`・`/reset-password` + `seed/V18` & `schema/V19`）へ一本化、スキップボタンなし・`prefers-reduced-motion: reduce` 時非表示の `BrandIntroSplash`、および `FloorPlan3DScene` の `corridorSign` 修正。 |
 
 ---
 
@@ -80,7 +82,7 @@ MVP Phase 2のすべての機能優先度は、**18名のHUST学生**に対す�
 
 Hust Powerは画面へのハードコードを避け、データベース駆動の階層モデルでキャンパス設備を表現します。
 
-`Campus -> Building -> Floor / Room -> Desk -> Outlet / Power Strip`
+`Campus -> Building -> Floor -> Room -> Desk -> Outlet / Power Strip`
 
 ### 3.2 Hust Power対応棟（`4` 棟）vs HUST周辺棟（`10` 棟）
 
@@ -155,12 +157,12 @@ stateDiagram-v2
 2. **アトミックな5分間クイック予約と最寄りカウンター案内**:
    - 学生（特にバッテリー残量 `< 15%` の緊急時）が本体および任意の延長コードを `5分間` 仮押さえし、`pickupCode` と `qrPayload` を取得できます。
    - 選択したカウンターの在庫が `0/10` の場合、APIは RFC 9457 `409 Conflict`（`OUT_OF_STOCK`）を返し、在庫のある最寄りカウンター（例：`TQB-T4` -> `TQB-T3`）を `suggestedAlternatives` として埋め込むことで1タップ切替を可能にします。
-3. **10秒窓口端末と2時間貸出カウントダウン**:
+3. **10秒窓口端末と選択式貸出カウントダウン**:
    - **スタッフ窓口端末（`/staff`・`/staff/terminal`、`STAFF` または `ADMIN`）**: `QrScannerModal` によるライブ `getUserMedia` カメラ読取またはQR画像アップロード（`@hust-power/qr-decoder` の `decodeImageFile`）、あるいはHIDキーボードウェッジ／学籍番号（`MSSV`）入力により、`checkout`（貸出確定）・`return`（返却完了）・`swap`（交換）・`restock`（在庫補充）を `10秒未満` で完了します。正規 `powerlink://hold/<pickupCode>/<studentCode>`、旧 `POWERLINK:HOLD:<id>:<pickupCode>`、予約専用の厳格な `PL-xxxx` 照合、8桁学籍番号ウォークイン貸出、および他カウンター横断QR/MSSV返却検索に対応します。
-   - **2時間貸出ライフサイクル（`120分`）**: サーバー側の `dueAt` を基準にしたライブカウントダウンを表示し、**返却期限10分前アラート**（5分間予約の `< 60秒` 緊急閾値とは分離）を通知します。カウンターに予備在庫があり `extensionCount < maxExtensions` の場合は **1タップ `+30分` / `+60分` 延長** を許可し、期限超過時は `OVERDUE` へ遷移します。
-4. **3ロールRBAC・セルフ登録・パスワード再設定・ミニマルUX（`Round 3`–`Round 5`）**:
-   - **セルフ登録・パスワード再設定・初回パスワード設定（`/login`・`/forgot-password`）**: `[ログイン | クイック登録]` タブを備えた本番準拠の `/login` カード（`POST /api/v1/auth/register` で `ROLE_STUDENT` を作成）、公式4色 `GoogleBrandMark` 付き **Googleで続行**（本番VPSは `oauth2` リダイレクト、ローカル開発は `GoogleSandboxModal`）、学生向けのみの簡潔なプレースホルダー（`vi`/`en`/`ja`、内部ハンドル非露出）、パスワード欄横の「パスワードをお忘れですか？」リンクから遷移する2ステップの `/forgot-password` 再設定フロー（ローカル `sandbox` プレビューコードは `prod` で抑止、再設定時は `token_version` と `user_refresh_tokens` により旧セッションを即時失効）、および初回Googleログイン時（`mustSetPassword: true`）に必須表示される閉じられない **初回パスワード設定ポップアップ**（`PasswordSetupModal`）を提供します。
-   - **`STUDENT`**（`/map`・`/map/:buildingCode`・`/map/:buildingCode/:roomCode`・`/lending`）：デュアル2D/3Dマップ、座席チェックイン・離席・報告、100Wクイック予約と返却タイマー。
+   - **選択式貸出ライフサイクル（`30`–`120分` 既定、上限 `480分` まで設定可）**: 学生は `QuickHoldModal` 内で `requestedLoanMinutes`（既定選択肢 `30`/`60`/`90`/`120`、上限 `maxLoanDurationMinutes`）を選択でき、サーバー側 `dueAt` 基準のライブカウントダウンと **返却期限5分前リマインダー**（5分間予約の `< 60秒` 緊急閾値とは分離）を表示します。カウンターに予備在庫があり `extensionCount < maxExtensions` かつ残り **`5分` ウィンドウ内**（`extensionWindowMinutes`）の場合のみ **1タップ `+30分` / `+60分` 延長** を許可し、期限超過時は `OVERDUE` へ遷移します。
+4. **3ロールRBAC・公開閲覧・プロフィール・ミニマルUX（`Round 3`–`Round 24`）**:
+   - **メール認証付きHUST登録・パスワード再設定・プロフィール（`/login`・`/verify-email`・`/forgot-password`）**: `[ログイン | クイック登録]` タブを備えた本番準拠の `/login` カード（8桁学籍番号 `^20[1-3][0-9]{5}$` と `HUST_POWER_ALLOWED_EMAIL_DOMAINS` 許可大学メール（既定 `@sis.hust.edu.vn`）必須；`POST /api/v1/auth/register` はセッション発行なしで `201` 認証待ちを返し `/verify-email` の `POST /api/v1/auth/verify-email` で確定、再送API対応）、`.pl-auth-label-row` の「パスワードをお忘れですか？」リンク -> `/forgot-password`、およびアカウントメニュー内の `ProfileModal` + `ChangePasswordModal` による `displayName` 更新・アバター切抜/登録/削除（`<= 2MB`、Cloudinary CDN）・`POST /api/v1/auth/change-password` を提供します。
+   - **`GUEST`（公開）および `STUDENT`**（`/map`・`/map/:buildingCode`・`/map/:buildingCode/floor/:floorNumber`・`/map/:buildingCode/:roomCode`・`/lending`・`/verify-email`）：未認証ゲストは `/map*` と `/lending` で4階層空間（`Campus -> Building -> Floor -> Room`、`FloorPlanWorld3D` / `FloorBlueprint2D`）および在庫を参照可能（操作時はログイン誘導）。メール認証済み `STUDENT` は座席チェックイン・離席・報告、100Wクイック予約、およびプロフィール／パスワード管理を行えます。
    - **`STAFF`**（`/staff`・`/staff/terminal`）：5カウンターすべて（`staff_d9`・`staff_tc`・`staff_d4`・`staff_tqb3`・`staff_tqb4`）対応の10秒貸出・返却・交換・補充専用端末。`/admin/*` へのアクセスは `403` で遮断。
    - **`ADMIN`**（`/admin`・`/admin/overview`・`/admin/buildings`・`/admin/users`・`/admin/reports`・`/admin/ai` および全ロール横断アクセス）：システムKPI概要、建物の `powerLinkEnabled` と多言語名称管理、ユーザーCRUD・ロール・担当カウンター割当（最終管理者保護あり）、座席故障報告のトリアージ、およびAI設定・9Router状態・トークン利用分析。
 
@@ -168,11 +170,11 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TD
-  Unauth["未認証ユーザー"] -->|"AIウィジェット非表示 / API 401"| AuthGate["/login または /forgot-password -> HS256 JWT / Google"]
+  Unauth["未認証ユーザー"] -->|"AIウィジェット非表示 / API 401"| AuthGate["/login /verify-email /forgot-password -> HS256 JWT (LOCAL)"]
   AuthGate -->|"ROLE_STUDENT"| Student["学生 - ROLE_STUDENT"]
   AuthGate -->|"ROLE_STAFF"| Staff["窓口スタッフ - ROLE_STAFF"]
   AuthGate -->|"ROLE_ADMIN"| Admin["システム管理者 - ROLE_ADMIN"]
-  Student -->|"/map 2D/3D ドリルダウン"| DeskFlow["チェックイン -> 固定バー -> 離席・報告"]
+  Student -->|"/map 2D/3D 4階層ドリルダウン"| DeskFlow["チェックイン -> 固定バー -> 離席・報告"]
   Student -->|"/lending 5カウンター"| HoldFlow["5分予約 -> 409 最寄り代替提案"]
   Student -->|"認証限定 AiRobotTrigger"| StudentAI["ReActツール -> pendingAction承認"]
   Staff -->|"/staff/terminal < 10秒"| CounterFlow["QR/学籍番号 貸出 -> 交換 -> 返却 -> 補充"]
@@ -185,7 +187,7 @@ flowchart TD
 
 ## 6. 非機能要件および不正利用防止ルール
 
-- **3言語ライブ切替とミニマルヘッダー**: ページリロードなしで言語ドロップダウン（`VI`/`EN`/`JA`）、テーマアイコンスイッチ（`role="switch"`）、統合アカウント/ユーティリティメニューを即時切替。教室番号・在庫数・タイマーには `tabular-nums` を適用します。
+- **3言語ライブ切替とミニマルヘッダー**: ページリロードなしで言語ドロップダウン（`VI`/`EN`/`JA`）、テーマアイコンスイッチ（`role="switch"`）、統合アカウント/ユーティリティメニュー（ログイン時は `ProfileModal`・`ChangePasswordModal` トリガー、未認証で `/map*`/`/lending` 閲覧時はログインCTA）を即時切替。教室番号・在庫数・タイマーには `tabular-nums` を適用します。
 - **4デバイス・レスポンシブUXと WCAG 2.2 AA**: `375x812` モバイル、`768x1024` タブレット、`1024–1439px` ノートPC、`1440–1920px+` 外部デスクトップ（`1920x1080` 最適化）の各環境において、ライト／ダーク両テーマで検証します。
 - **並行性・不正利用防止の不変条件**:
   - 学生1名（`studentCode`）あたり同時保持可能な仮予約・貸出は最大 `1` 件、利用中座席セッションも最大 `1` 件（PostgreSQL 部分一意インデックスで強制）。

@@ -4,10 +4,11 @@
 
 ## Key Features
 
-- **Dual 2D/3D HUST Campus & Room Outlet Map**: Interactive 2D blueprints and lazy-loaded Three.js 3D campus/building/room views with shift-aware occupancy, port filtering, and WebGL fallback.
-- **100W PD Power-Bank Lending & Staff Terminal**: 5-minute quick holds with nearest-counter fallback, 10-second QR/MSSV checkout, swap/return/restock, and 2-hour loan countdowns.
+- **Dual 2D/3D HUST Campus & Room Outlet Map**: Publicly browsable `/map` with 4-level spatial drill-down (`Campus -> Building -> Floor -> Room`, including `/map/:buildingCode/floor/:floorNumber`), interactive 2D blueprints (`FloorBlueprint2D`), lazy-loaded Three.js 3D campus/building/floor/room views (`FloorPlanWorld3D`), `dvh`-calibrated stage heights with bounding-box auto-fit camera, balanced filter/search grid with custom WAI-ARIA APG `<Select>` dropdowns, shift-aware occupancy, code search with autocomplete, compact 4-channel legend, and WebGL fallback.
+- **100W PD Power-Bank Lending & Staff Terminal**: Publicly browsable `/lending` with popup-first 5-minute quick holds (login prompted on hold), locked out-of-stock counters with nearest-counter guidance, user-chosen loan duration (`30/60/90/120` min default, configurable up to `480` min via `HUST_POWER_MAX_LOAN_DURATION_MINUTES` or `/admin`), 5-minute pre-expiry extension window, and 10-second QR/MSSV checkout.
+- **Verified HUST Auth, Profile & Account Security**: Local HUST account sign-in (`studentCode | username | email` + password), student self-registration enforcing 8-digit HUST MSSV (`^20[1-3][0-9]{5}$`) and allow-listed school email (`@sis.hust.edu.vn`, `/verify-email` prefetch-safe POST confirmation), forgot/reset password flow, self-service profile modal (`displayName` edit, read-only HUST email), server-signed Cloudinary 1:1 avatar upload/removal, NIST-aligned change-password with session rotation, ARIA account menu, and live user online status indicator.
 - **AI Assistant with Multi-Provider Routing**: Authenticated FastAPI + ReAct streaming assistant routing across Groq, OrcaRouter, and OpenRouter key pools with confirmation-gated actions.
-- **3-Role RBAC & Trilingual WCAG 2.2 AA UI**: Strict `STUDENT`, `STAFF`, and `ADMIN` access control with `vi`/`en`/`ja` live switching, Light/Dark themes, and 4-channel color-blind indicators.
+- **3-Role RBAC & Trilingual WCAG 2.2 AA UI**: Strict `STUDENT`, `STAFF`, and `ADMIN` access control with `vi`/`en`/`ja` live switching (lazy Japanese font loading), Light/Dark themes, and 4-channel color-blind indicators.
 
 ## Architecture
 
@@ -29,10 +30,10 @@ flowchart LR
 | --- | --- |
 | **Frontend** | React `19.3`, TypeScript `6.0`, Vite `8.4`, Three.js / R3F, Motion, static `@fontsource/*`, Nginx `1.30.8` |
 | **Packages** | Root npm workspaces `@hust-power/qr-encoder` and `@hust-power/qr-decoder` (zero runtime dependencies) |
-| **Backend** | Java `25`, Spring Boot `4.2.0`, Spring Security (HS256 JWT + Google OAuth2), Flyway, Caffeine, Bucket4j |
+| **Backend** | Java `25`, Spring Boot `4.2.0` (build-time AppCDS), Spring Security (HS256 JWT + HUST `@sis.hust.edu.vn` email verification + local `LOCAL` auth), Flyway, Caffeine, Bucket4j, Cloudinary HTTP API (`RestClient`) |
 | **AI Service** | Python `3.12`, FastAPI, Uvicorn, `httpx`, `psycopg3`, PyJWT, `ruff`, `mypy`, `pytest` |
-| **Database** | PostgreSQL `18.7` (`SCRAM-SHA-256`), odd/even Flyway `schema/` + `seed/` migrations (+ `prod/` cleanup in `prod` profile) |
-| **Infra & CI** | Docker Compose (`name: hust-power`), `compose.prod.yaml` (`tls-proxy`), `compose.ci.yaml`, GitHub Actions |
+| **Database** | PostgreSQL `18.7` (`SCRAM-SHA-256`, container-tuned), odd/even Flyway `schema/` + `seed/` (`V1`–`V19`, `+ prod/V8` cleanup in `prod` profile, `21` tables) |
+| **Infra & CI** | Docker Compose (`name: hust-power`), Nginx `keepalive` + `4m` upload cap, `compose.prod.yaml` (`tls-proxy`), `compose.ci.yaml`, GitHub Actions |
 
 ## Quick Start (Docker)
 
@@ -52,11 +53,12 @@ docker compose up -d --build --wait
 
 | Role | Usernames | Authorized Routes |
 | --- | --- | --- |
+| Guest (Unauthenticated) | *(anonymous visitor)* | `/map`, `/map/:buildingCode`, `/map/:buildingCode/floor/:floorNumber`, `/map/:buildingCode/:roomCode`, `/lending`, `/verify-email` (read-only browsing; login required on mutations/AI) |
 | `STUDENT` | `20235768`, `20225678`, `20219999`, `20235769`, `20215432`, `20245123` | `/map`, `/lending` |
 | `STAFF` | `staff_d9` (`D9-T1`), `staff_tc` (`TC-T1`), `staff_d4` (`D4-T1`), `staff_tqb3` (`TQB-T3`), `staff_tqb4` (`TQB-T4`), `counter_staff` (`D9-T1`) | `/staff`, `/staff/terminal` |
 | `ADMIN` | `admin_hust` | `/admin/overview`, `/admin/buildings`, `/admin/users`, `/admin/reports`, `/admin/ai` |
 
-> Passwords are NEVER hardcoded; they are hydrated from `.env` (`HUST_POWER_STUDENT_PASSWORD`, `HUST_POWER_STAFF_PASSWORD`, `HUST_POWER_ADMIN_PASSWORD`) only when unset/pending, with `HUST_POWER_DEMO_SEED_AUTH_ENABLED=false`, `HUST_POWER_MAIL_MODE=disabled`, and `HUST_POWER_GOOGLE_MODE=disabled` by default.
+> Passwords are NEVER hardcoded; they are hydrated from `.env` (`HUST_POWER_STUDENT_PASSWORD`, `HUST_POWER_STAFF_PASSWORD`, `HUST_POWER_ADMIN_PASSWORD`) only when unset/pending, with `HUST_POWER_DEMO_SEED_AUTH_ENABLED=false`, `HUST_POWER_MAIL_MODE=disabled`, `HUST_POWER_ALLOWED_EMAIL_DOMAINS=sis.hust.edu.vn`, and `HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS=24` by default.
 
 To enable all seeded demo accounts and authenticated AI features (`/admin/ai` and AI chat) on a fresh install:
 
