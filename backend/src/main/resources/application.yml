@@ -30,6 +30,10 @@ spring:
     dispatch-trace-request: true
     problemdetails:
       enabled: true
+  servlet:
+    multipart:
+      max-file-size: 3MB
+      max-request-size: 4MB
 
 server:
   port: 8080
@@ -86,10 +90,8 @@ powerlink:
     jwt-refresh-ttl-days: ${HUST_POWER_JWT_REFRESH_TTL_DAYS:7}
     cookie-secure: ${HUST_POWER_COOKIE_SECURE:auto}
     cookie-same-site: ${HUST_POWER_COOKIE_SAME_SITE:Lax}
-    google-mode: ${HUST_POWER_GOOGLE_MODE:disabled}
-    google-client-id: ${HUST_POWER_GOOGLE_CLIENT_ID:}
-    google-client-secret: ${HUST_POWER_GOOGLE_CLIENT_SECRET:}
-    google-redirect-uri: ${HUST_POWER_GOOGLE_REDIRECT_URI:http://localhost:3000/api/v1/auth/google/callback}
+    allowed-hust-email-domains: ${HUST_POWER_ALLOWED_EMAIL_DOMAINS:sis.hust.edu.vn}
+    email-verification-ttl-hours: ${HUST_POWER_EMAIL_VERIFICATION_TTL_HOURS:24}
     admin-bootstrap-password: ${HUST_POWER_ADMIN_PASSWORD:}
     demo-seed-auth-enabled: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:false}
     registration-enabled: ${HUST_POWER_REGISTRATION_ENABLED:true}
@@ -115,6 +117,9 @@ powerlink:
     password-reset-capacity: 15
     password-reset-refill-tokens: 15
     password-reset-refill-seconds: 60
+    change-password-capacity: 10
+    change-password-refill-tokens: 10
+    change-password-refill-seconds: 60
     write-capacity: 60
     write-refill-tokens: 60
     write-refill-seconds: 60
@@ -138,6 +143,15 @@ powerlink:
     desk-auto-reset-fixed-delay-ms: 30000
   lending:
     max-restock-delta: ${HUST_POWER_MAX_RESTOCK_DELTA:50}
+    max-loan-duration-minutes: ${HUST_POWER_MAX_LOAN_DURATION_MINUTES:120}
+    extension-window-minutes: ${HUST_POWER_LOAN_EXTENSION_WINDOW_MINUTES:5}
+    loan-reminder-minutes: ${HUST_POWER_LOAN_REMINDER_MINUTES:5}
+  cloudinary:
+    cloud-name: ${CLOUDINARY_CLOUD_NAME:}
+    api-key: ${CLOUDINARY_API_KEY:}
+    api-secret: ${CLOUDINARY_API_SECRET:}
+    folder: ${HUST_POWER_CLOUDINARY_FOLDER:}
+    upload-base-url: ${HUST_POWER_CLOUDINARY_BASE_URL:https://api.cloudinary.com/v1_1}
   outlet:
     report-consensus-threshold: ${HUST_POWER_REPORT_CONSENSUS_THRESHOLD:2}
     consensus-window-minutes: ${HUST_POWER_REPORT_CONSENSUS_WINDOW_MINUTES:60}

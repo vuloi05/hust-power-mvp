@@ -18,4 +18,12 @@ public class BadRequestException extends ApiException {
     public BadRequestException(String message, List<FieldViolation> violations) {
         super(HttpStatus.BAD_REQUEST, CODE, TYPE_SLUG, message, violations, List.of());
     }
+
+    public BadRequestException(String message, List<FieldViolation> violations, Throwable cause) {
+        super(HttpStatus.BAD_REQUEST, CODE, TYPE_SLUG, message, violations, List.of(), cause);
+    }
+
+    public BadRequestException(String code, String typeSlug, String message, List<FieldViolation> violations) {
+        super(HttpStatus.BAD_REQUEST, code, typeSlug, message, violations, List.of());
+    }
 }

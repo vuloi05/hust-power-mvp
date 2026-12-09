@@ -21,7 +21,6 @@ springdoc:
 powerlink:
   security:
     cookie-secure: ${HUST_POWER_COOKIE_SECURE:true}
-    google-mode: ${HUST_POWER_GOOGLE_MODE:disabled}
     demo-seed-auth-enabled: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:false}
   mail:
     mode: ${HUST_POWER_MAIL_MODE:disabled}

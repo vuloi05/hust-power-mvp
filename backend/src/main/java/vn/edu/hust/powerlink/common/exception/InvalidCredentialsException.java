@@ -14,4 +14,8 @@ public class InvalidCredentialsException extends ApiException {
     public InvalidCredentialsException(String message) {
         super(HttpStatus.UNAUTHORIZED, CODE, TYPE_SLUG, message, List.of(), List.of());
     }
+
+    public InvalidCredentialsException(String code, String typeSlug, String message) {
+        super(HttpStatus.UNAUTHORIZED, code, typeSlug, message, List.of(), List.of());
+    }
 }

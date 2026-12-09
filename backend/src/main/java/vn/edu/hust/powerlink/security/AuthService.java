@@ -8,9 +8,11 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataIntegrityViolationException;
+import java.util.concurrent.Executor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.core.env.Environment;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -21,44 +23,52 @@ import vn.edu.hust.powerlink.common.exception.FieldViolation;
 import vn.edu.hust.powerlink.common.exception.ForbiddenScopeException;
 import vn.edu.hust.powerlink.common.exception.InvalidCredentialsException;
 import vn.edu.hust.powerlink.common.exception.UnauthorizedStaffException;
-import vn.edu.hust.powerlink.common.util.PgErrorUtils;
 import vn.edu.hust.powerlink.common.util.PostCommitCacheEvictor;
 import vn.edu.hust.powerlink.common.validation.InputGuards;
-import vn.edu.hust.powerlink.common.validation.StudentCodeValidator;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
+import vn.edu.hust.powerlink.lending.StudentLendingEventBroker;
+import vn.edu.hust.powerlink.mail.PasswordResetMailService;
 
 @Service
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+    private static final String PROD_PROFILE = "prod";
     private static final String ROLE_PREFIX = "ROLE_";
     private static final String ROLE_EXTERNAL_STAFF = "STAFF";
-    private static final String CODE_DUPLICATE_USER = "DUPLICATE_USER";
     private static final String MSG_INVALID_LOGIN = "Invalid username or password.";
     private static final String MSG_INVALID_STAFF_LOGIN = "Invalid staff credentials.";
     private static final String MSG_AUTH_REQUIRED = "Authentication required.";
     private static final String MSG_DISABLED_ACCOUNT = "Account is disabled.";
+    private static final String MSG_CURRENT_PASSWORD_INVALID = "Current password is incorrect.";
+    private static final String MSG_PASSWORD_REUSE = "New password must differ from current password.";
     private static final String FIELD_USERNAME = "username";
     private static final String FIELD_PASSWORD = "password";
+    private static final String FIELD_CURRENT_PASSWORD = "currentPassword";
     private static final String FIELD_EMAIL = "email";
     private static final String FIELD_NEW_PASSWORD = "newPassword";
     private static final String FIELD_REFRESH_TOKEN = "refreshToken";
     private static final String FIELD_STUDENT_CODE = "studentCode";
     private static final String FIELD_DISPLAY_NAME = "displayName";
-    private static final int GOOGLE_CODE_PREFIX_LEN = 10;
-    private static final int GOOGLE_FALLBACK_LEN = 12;
+    private static final String MSG_READ_ONLY_FIELD = "field is read-only and cannot be modified";
     private static final int MIN_DISPLAY_NAME_LENGTH = 2;
     private static final int MAX_DISPLAY_NAME_LENGTH = 120;
-    private static final int MAX_AVATAR_URL_LENGTH = 500;
 
     private final AppUserRepository appUserRepository;
     private final StaffUserRepository staffUserRepository;
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
     private final RefreshTokenService refreshTokenService;
-    private final GoogleOAuthService googleOAuthService;
     private final PowerlinkSecurityProperties securityProperties;
+    private final Environment environment;
     private final Clock clock;
     private final AuthRateLimiter authRateLimiter;
+    private final UserRefreshTokenRepository refreshTokenRepository;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
+    private final PasswordResetMailService passwordResetMailService;
+    private final CloudinaryAvatarService cloudinaryAvatarService;
+    private final StudentLendingEventBroker studentLendingEventBroker;
+    private final Executor mailExecutor;
 
     public AuthService(
             AppUserRepository appUserRepository,
@@ -66,44 +76,37 @@ public class AuthService {
             PasswordEncoder passwordEncoder,
             TokenService tokenService,
             RefreshTokenService refreshTokenService,
-            GoogleOAuthService googleOAuthService,
             PowerlinkSecurityProperties securityProperties,
-            Clock clock
-    ) {
-        this(
-                appUserRepository,
-                staffUserRepository,
-                passwordEncoder,
-                tokenService,
-                refreshTokenService,
-                googleOAuthService,
-                securityProperties,
-                clock,
-                AuthRateLimiter.disabled()
-        );
-    }
-
-    @Autowired
-    public AuthService(
-            AppUserRepository appUserRepository,
-            StaffUserRepository staffUserRepository,
-            PasswordEncoder passwordEncoder,
-            TokenService tokenService,
-            RefreshTokenService refreshTokenService,
-            GoogleOAuthService googleOAuthService,
-            PowerlinkSecurityProperties securityProperties,
+            Environment environment,
             Clock clock,
-            AuthRateLimiter authRateLimiter
+            AuthRateLimiter authRateLimiter,
+            UserRefreshTokenRepository refreshTokenRepository,
+            PasswordResetTokenRepository passwordResetTokenRepository,
+            PasswordResetMailService passwordResetMailService,
+            CloudinaryAvatarService cloudinaryAvatarService,
+            StudentLendingEventBroker studentLendingEventBroker
     ) {
         this.appUserRepository = appUserRepository;
         this.staffUserRepository = staffUserRepository;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
         this.refreshTokenService = refreshTokenService;
-        this.googleOAuthService = googleOAuthService;
         this.securityProperties = securityProperties;
+        this.environment = environment;
         this.clock = clock;
         this.authRateLimiter = authRateLimiter;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.passwordResetTokenRepository = passwordResetTokenRepository;
+        this.passwordResetMailService = passwordResetMailService;
+        this.cloudinaryAvatarService = cloudinaryAvatarService;
+        this.studentLendingEventBroker = studentLendingEventBroker;
+        this.mailExecutor = createVirtualThreadExecutor();
+    }
+
+    private static Executor createVirtualThreadExecutor() {
+        SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("auth-mail-");
+        executor.setVirtualThreads(true);
+        return executor;
     }
 
     @Transactional
@@ -123,6 +126,9 @@ public class AuthService {
                     || !StaffBootstrapInitializer.matchesUsableHash(
                             passwordEncoder, rawPassword, account.getPasswordHash())) {
                 throw new InvalidCredentialsException(MSG_INVALID_LOGIN);
+            }
+            if (TokenService.ROLE_STUDENT.equals(account.getRole()) && !account.isEmailVerified()) {
+                throw new EmailNotVerifiedException("Email address must be verified before signing in.");
             }
             RefreshTokenService.TokenPair pair = refreshTokenService.issueTokenPair(account);
             return new AuthSessionResult(
@@ -178,103 +184,6 @@ public class AuthService {
     }
 
     @Transactional
-    public AuthSessionResult registerStudent(
-            String rawUsername,
-            String rawStudentCode,
-            String rawDisplayName,
-            String rawEmail,
-            String rawPassword
-    ) {
-        if (!securityProperties.registrationEnabled()) {
-            throw new ForbiddenScopeException("Self-registration is currently disabled.");
-        }
-        InputGuards.rejectNullBytes(FIELD_USERNAME, rawUsername);
-        InputGuards.rejectNullBytes(FIELD_STUDENT_CODE, rawStudentCode);
-        InputGuards.rejectNullBytes(FIELD_DISPLAY_NAME, rawDisplayName);
-        InputGuards.rejectNullBytes(FIELD_EMAIL, rawEmail);
-        InputGuards.rejectNullBytes(FIELD_PASSWORD, rawPassword);
-        InputGuards.rejectOversizedPasswordBytes(FIELD_PASSWORD, rawPassword);
-
-        String resolvedCode = resolveRegistrationCode(rawUsername, rawStudentCode);
-        String normalizedEmail = normalizeEmail(rawEmail);
-        String trimmedDisplayName = rawDisplayName == null ? "" : rawDisplayName.trim();
-        if (trimmedDisplayName.length() < MIN_DISPLAY_NAME_LENGTH
-                || trimmedDisplayName.length() > MAX_DISPLAY_NAME_LENGTH) {
-            throw new BadRequestException(
-                    "Display name must be between 2 and 120 characters.",
-                    List.of(new FieldViolation(FIELD_DISPLAY_NAME, "size must be between 2 and 120"))
-            );
-        }
-
-        if (appUserRepository.existsByUsernameOrStudentCode(resolvedCode, resolvedCode)
-                || staffUserRepository.findAccountByUsername(resolvedCode).isPresent()) {
-            throw new ConflictException(CODE_DUPLICATE_USER, "Student code or username is already registered.");
-        }
-        if (normalizedEmail != null && appUserRepository.existsByEmailIgnoreCase(normalizedEmail)) {
-            throw new ConflictException(CODE_DUPLICATE_USER, "Email address is already registered.");
-        }
-
-        Instant now = Instant.now(clock);
-        AppUserEntity entity = new AppUserEntity(
-                resolvedCode,
-                passwordEncoder.encode(rawPassword),
-                TokenService.ROLE_STUDENT,
-                trimmedDisplayName,
-                resolvedCode,
-                null,
-                true,
-                now,
-                now
-        );
-        entity.setEmail(normalizedEmail);
-        entity.setAuthProvider(AppUserEntity.PROVIDER_LOCAL);
-        entity.setMustSetPassword(false);
-        entity.setTokenVersion(1L);
-
-        AppUserEntity saved;
-        try {
-            saved = appUserRepository.saveAndFlush(entity);
-        } catch (DataIntegrityViolationException ex) {
-            if (PgErrorUtils.isUniqueViolation(ex)) {
-                ConflictException conflict = new ConflictException(
-                        CODE_DUPLICATE_USER,
-                        "Username, student code, or email already exists."
-                );
-                conflict.initCause(ex);
-                throw conflict;
-            }
-            throw ex;
-        }
-
-        AppUserAccountView view = appUserRepository.findAccountById(saved.getId())
-                .orElseThrow(() -> new InvalidCredentialsException(MSG_AUTH_REQUIRED));
-        RefreshTokenService.TokenPair pair = refreshTokenService.issueTokenPair(view);
-        return new AuthSessionResult(pair.accessToken(), pair.refreshToken(), toAuthUserView(view));
-    }
-
-    @Transactional
-    public AuthSessionResult authenticateGoogle(GoogleOAuthService.GoogleIdentity identity) {
-        Instant now = Instant.now(clock);
-        Optional<AppUserEntity> bySub = appUserRepository.findByGoogleSub(identity.sub());
-        AppUserEntity target;
-        if (bySub.isPresent()) {
-            target = updateExistingGoogleUser(bySub.get(), identity, now);
-        } else {
-            Optional<AppUserEntity> byEmail = appUserRepository.findByEmailIgnoreCase(identity.email());
-            if (byEmail.isPresent()) {
-                target = linkGoogleIdentity(byEmail.get(), identity, now);
-            } else {
-                target = createGoogleStudent(identity, now);
-            }
-        }
-
-        AppUserAccountView view = appUserRepository.findAccountById(target.getId())
-                .orElseThrow(() -> new InvalidCredentialsException(MSG_AUTH_REQUIRED));
-        RefreshTokenService.TokenPair pair = refreshTokenService.issueTokenPair(view);
-        return new AuthSessionResult(pair.accessToken(), pair.refreshToken(), toAuthUserView(view));
-    }
-
-    @Transactional
     public AuthSessionResult setupPassword(Authentication authentication, String newPassword) {
         if (authentication == null || !authentication.isAuthenticated()) {
             throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
@@ -290,8 +199,10 @@ public class AuthService {
         if (!user.isEnabled()) {
             throw new InvalidCredentialsException(MSG_DISABLED_ACCOUNT);
         }
-        if (!user.isMustSetPassword()
-                || (user.getPasswordHash() != null && !user.getPasswordHash().isBlank())) {
+        boolean hasExistingLocalHash = user.getPasswordHash() != null
+                && !user.getPasswordHash().isBlank()
+                && !StaffBootstrapInitializer.BOOTSTRAP_PENDING_HASH.equals(user.getPasswordHash());
+        if (!user.isMustSetPassword() || hasExistingLocalHash) {
             throw new ForbiddenScopeException(
                     "Password setup is only permitted for accounts pending initial password setup."
             );
@@ -300,20 +211,269 @@ public class AuthService {
         Instant now = Instant.now(clock);
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         user.setMustSetPassword(false);
-        if (AppUserEntity.PROVIDER_GOOGLE.equals(user.getAuthProvider())) {
-            user.setAuthProvider(AppUserEntity.PROVIDER_LOCAL_AND_GOOGLE);
-        }
+        user.setAuthProvider(AppUserEntity.PROVIDER_LOCAL);
         user.setTokenVersion(user.getTokenVersion() + 1L);
         user.setUpdatedAt(now);
         appUserRepository.saveAndFlush(user);
 
         refreshTokenService.revokeAllForUserId(user.getId());
         tokenService.revokeAllForUser(user.getUsername());
+        scheduleSseDisconnectAfterCommit(user.getStudentCode());
 
         AppUserAccountView updatedView = appUserRepository.findAccountById(user.getId())
                 .orElseThrow(() -> new InvalidCredentialsException(MSG_AUTH_REQUIRED));
         RefreshTokenService.TokenPair pair = refreshTokenService.issueTokenPair(updatedView);
         return new AuthSessionResult(pair.accessToken(), pair.refreshToken(), toAuthUserView(updatedView));
+    }
+
+    @Transactional
+    public AuthUserView updateProfile(
+            Authentication authentication,
+            AuthController.UpdateProfileRequest request
+    ) {
+        if (authentication == null || !authentication.isAuthenticated() || authentication.getPrincipal() == null) {
+            throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
+        }
+        rejectImmutableProfileFields(request);
+        InputGuards.rejectNullBytes(FIELD_DISPLAY_NAME, request.displayName());
+        InputGuards.rejectControlChars(FIELD_DISPLAY_NAME, request.displayName());
+        String trimmedDisplayName = request.displayName() == null ? "" : request.displayName().trim();
+        if (trimmedDisplayName.length() < MIN_DISPLAY_NAME_LENGTH
+                || trimmedDisplayName.length() > MAX_DISPLAY_NAME_LENGTH) {
+            throw new BadRequestException(
+                    "Display name must be between 2 and 120 characters.",
+                    List.of(new FieldViolation(FIELD_DISPLAY_NAME, "size must be between 2 and 120"))
+            );
+        }
+
+        String subject = extractSubject(authentication);
+        if (subject == null || subject.isBlank()) {
+            throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
+        }
+
+        Optional<AppUserEntity> userOpt = appUserRepository.findByUsernameForUpdate(subject);
+        if (userOpt.isEmpty()) {
+            if (authentication.getPrincipal() instanceof StaffPrincipal) {
+                throw new ConflictException(
+                        "INVALID_STATE_TRANSITION",
+                        "Profile editing is unavailable for legacy counter-only accounts."
+                );
+            }
+            throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
+        }
+
+        AppUserEntity user = userOpt.get();
+        if (!user.isEnabled()) {
+            throw new InvalidCredentialsException(MSG_DISABLED_ACCOUNT);
+        }
+
+        Instant now = Instant.now(clock);
+        user.setDisplayName(trimmedDisplayName);
+        user.setUpdatedAt(now);
+        appUserRepository.saveAndFlush(user);
+
+        AppUserAccountView updatedView = appUserRepository.findAccountById(user.getId())
+                .orElseThrow(() -> new InvalidCredentialsException(MSG_AUTH_REQUIRED));
+        log.info("AUDIT event=UPDATE_PROFILE userId={} username={}", user.getId(), user.getUsername());
+        return toAuthUserView(updatedView);
+    }
+
+    @Transactional
+    public AuthSessionResult changePassword(
+            Authentication authentication,
+            String currentPassword,
+            String newPassword,
+            String language
+    ) {
+        if (authentication == null || !authentication.isAuthenticated() || authentication.getPrincipal() == null) {
+            throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
+        }
+        InputGuards.rejectNullBytes(FIELD_CURRENT_PASSWORD, currentPassword);
+        InputGuards.rejectControlChars(FIELD_CURRENT_PASSWORD, currentPassword);
+        InputGuards.rejectOversizedPasswordBytes(FIELD_CURRENT_PASSWORD, currentPassword);
+        InputGuards.rejectNullBytes(FIELD_NEW_PASSWORD, newPassword);
+        InputGuards.rejectControlChars(FIELD_NEW_PASSWORD, newPassword);
+        InputGuards.rejectOversizedPasswordBytes(FIELD_NEW_PASSWORD, newPassword);
+
+        String subject = extractSubject(authentication);
+        if (subject == null || subject.isBlank()) {
+            throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
+        }
+        authRateLimiter.checkChangePasswordIdentifier(subject);
+
+        Optional<AppUserEntity> appUserOpt = appUserRepository.findByUsernameForUpdate(subject);
+        if (appUserOpt.isPresent()) {
+            return changeAppUserPassword(appUserOpt.get(), currentPassword, newPassword, language);
+        }
+
+        if (authentication.getPrincipal() instanceof StaffPrincipal staffPrincipal) {
+            return changeLegacyStaffPassword(staffPrincipal, currentPassword, newPassword);
+        }
+        throw new UnauthorizedStaffException(MSG_AUTH_REQUIRED);
+    }
+
+    private AuthSessionResult changeAppUserPassword(
+            AppUserEntity user,
+            String currentPassword,
+            String newPassword,
+            String language
+    ) {
+        if (!user.isEnabled()) {
+            throw new InvalidCredentialsException(MSG_DISABLED_ACCOUNT);
+        }
+        if (user.isMustSetPassword()
+                || user.getPasswordHash() == null
+                || user.getPasswordHash().isBlank()
+                || StaffBootstrapInitializer.BOOTSTRAP_PENDING_HASH.equals(user.getPasswordHash())) {
+            throw new ConflictException(
+                    "PASSWORD_SETUP_REQUIRED",
+                    "Initial password setup is required before changing password."
+            );
+        }
+        if (!StaffBootstrapInitializer.matchesUsableHash(passwordEncoder, currentPassword, user.getPasswordHash())) {
+            throw new InvalidCredentialsException(
+                    "CURRENT_PASSWORD_INVALID",
+                    "current-password-invalid",
+                    MSG_CURRENT_PASSWORD_INVALID
+            );
+        }
+        if (newPassword.equals(currentPassword) || passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+            throw new BadRequestException(
+                    "PASSWORD_REUSE",
+                    "password-reuse",
+                    MSG_PASSWORD_REUSE,
+                    List.of(new FieldViolation(FIELD_NEW_PASSWORD, "must differ from current password"))
+            );
+        }
+        PasswordPolicyValidator.validateNewPassword(newPassword, user.getUsername(), user.getStudentCode());
+
+        Instant now = Instant.now(clock);
+        String encodedHash = passwordEncoder.encode(newPassword);
+        user.setPasswordHash(encodedHash);
+        user.setMustSetPassword(false);
+        user.setTokenVersion(user.getTokenVersion() + 1L);
+        user.setUpdatedAt(now);
+        appUserRepository.saveAndFlush(user);
+
+        staffUserRepository.findByUsername(user.getUsername()).ifPresent(staffUser -> {
+            staffUser.setPasswordHash(encodedHash);
+            staffUserRepository.save(staffUser);
+        });
+        refreshTokenRepository.revokeAllActiveByUserId(user.getId(), now);
+        passwordResetTokenRepository.invalidateAllActiveByUserId(user.getId(), now);
+        // Revoke existing JWT sequences BEFORE minting the fresh current-session token pair.
+        tokenService.revokeAllForUser(user.getUsername());
+        scheduleSseDisconnectAfterCommit(user.getStudentCode());
+
+        AppUserAccountView updatedView = appUserRepository.findAccountById(user.getId())
+                .orElseThrow(() -> new InvalidCredentialsException(MSG_AUTH_REQUIRED));
+        RefreshTokenService.TokenPair pair = refreshTokenService.issueTokenPair(updatedView);
+        log.info("AUDIT event=CHANGE_PASSWORD userId={} username={} role={}",
+                user.getId(), user.getUsername(), user.getRole());
+
+        schedulePasswordChangedNotification(user.getEmail(), user.getDisplayName(), language);
+        return new AuthSessionResult(pair.accessToken(), pair.refreshToken(), toAuthUserView(updatedView));
+    }
+
+    private AuthSessionResult changeLegacyStaffPassword(
+            StaffPrincipal principal,
+            String currentPassword,
+            String newPassword
+    ) {
+        StaffUserEntity staff = staffUserRepository.findByUsernameForUpdate(principal.username())
+                .filter(candidate -> candidate.isActive())
+                .orElseThrow(() -> new UnauthorizedStaffException(MSG_AUTH_REQUIRED));
+        if (!StaffBootstrapInitializer.matchesUsableHash(passwordEncoder, currentPassword, staff.getPasswordHash())) {
+            throw new InvalidCredentialsException(
+                    "CURRENT_PASSWORD_INVALID",
+                    "current-password-invalid",
+                    MSG_CURRENT_PASSWORD_INVALID
+            );
+        }
+        if (newPassword.equals(currentPassword) || passwordEncoder.matches(newPassword, staff.getPasswordHash())) {
+            throw new BadRequestException(
+                    "PASSWORD_REUSE",
+                    "password-reuse",
+                    MSG_PASSWORD_REUSE,
+                    List.of(new FieldViolation(FIELD_NEW_PASSWORD, "must differ from current password"))
+            );
+        }
+        PasswordPolicyValidator.validateNewPassword(newPassword, staff.getUsername(), null);
+
+        staff.setPasswordHash(passwordEncoder.encode(newPassword));
+        staffUserRepository.saveAndFlush(staff);
+        tokenService.revokeAllForUser(staff.getUsername());
+
+        StaffAccountView staffAccount = staffUserRepository.findAccountByUsername(staff.getUsername())
+                .orElseThrow(() -> new UnauthorizedStaffException(MSG_AUTH_REQUIRED));
+        TokenService.IssuedToken staffToken = tokenService.issueStaffToken(
+                staffAccount.getUsername(),
+                staffAccount.getCounterCode()
+        );
+        AuthUserView staffView = new AuthUserView(
+                null,
+                staffAccount.getUsername(),
+                toExternalRole(staffAccount.getRole()),
+                staffAccount.getUsername(),
+                null,
+                null,
+                staffAccount.getCounterId(),
+                staffAccount.getCounterCode(),
+                AppUserEntity.PROVIDER_LOCAL,
+                false,
+                null
+        );
+        log.info("AUDIT event=CHANGE_PASSWORD_LEGACY_STAFF username={}", staff.getUsername());
+        return new AuthSessionResult(staffToken, null, staffView);
+    }
+
+    private void schedulePasswordChangedNotification(String email, String displayName, String language) {
+        if (email == null || email.isBlank()) {
+            return;
+        }
+        String mode = passwordResetMailService.effectiveMailMode();
+        if (PasswordResetMailService.MODE_DISABLED.equals(mode)) {
+            return;
+        }
+        if (PasswordResetMailService.MODE_SMTP.equals(mode)) {
+            PostCommitCacheEvictor.runAfterCommit(() -> mailExecutor.execute(() -> {
+                try {
+                    passwordResetMailService.dispatchPasswordChangedNotification(email, displayName, language);
+                } catch (RuntimeException ex) {
+                    log.warn("Async password changed SMTP notification failed type={}",
+                            ex.getClass().getSimpleName());
+                }
+            }));
+            return;
+        }
+        PostCommitCacheEvictor.runAfterCommit(
+                () -> passwordResetMailService.dispatchPasswordChangedNotification(email, displayName, language)
+        );
+    }
+
+    private static void rejectImmutableProfileFields(AuthController.UpdateProfileRequest request) {
+        List<FieldViolation> violations = new java.util.ArrayList<>();
+        if (request.email() != null) {
+            violations.add(new FieldViolation(FIELD_EMAIL, MSG_READ_ONLY_FIELD));
+        }
+        if (request.username() != null) {
+            violations.add(new FieldViolation(FIELD_USERNAME, MSG_READ_ONLY_FIELD));
+        }
+        if (request.studentCode() != null) {
+            violations.add(new FieldViolation(FIELD_STUDENT_CODE, MSG_READ_ONLY_FIELD));
+        }
+        if (request.role() != null) {
+            violations.add(new FieldViolation("role", MSG_READ_ONLY_FIELD));
+        }
+        if (request.counterCode() != null) {
+            violations.add(new FieldViolation("counterCode", MSG_READ_ONLY_FIELD));
+        }
+        if (request.authProvider() != null) {
+            violations.add(new FieldViolation("authProvider", MSG_READ_ONLY_FIELD));
+        }
+        if (!violations.isEmpty()) {
+            throw new BadRequestException("Read-only profile fields cannot be modified.", violations);
+        }
     }
 
     public AuthSessionResult refresh(String rawRefreshToken) {
@@ -329,13 +489,17 @@ public class AuthService {
     @Transactional
     public void logout(List<String> rawAccessTokens, String rawRefreshToken) {
         Set<String> subjectsToRevoke = new LinkedHashSet<>();
+        Set<String> studentCodesToDisconnect = new LinkedHashSet<>();
         for (String rawToken : rawAccessTokens) {
-            tokenService.verify(rawToken).ifPresent(verified -> subjectsToRevoke.add(verified.subject()));
+            tokenService.verify(rawToken).ifPresent(
+                    verified -> collectLogoutTarget(verified, subjectsToRevoke, studentCodesToDisconnect)
+            );
             tokenService.revoke(rawToken);
         }
         if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
-            tokenService.verifyRefreshToken(rawRefreshToken)
-                    .ifPresent(verified -> subjectsToRevoke.add(verified.subject()));
+            tokenService.verifyRefreshToken(rawRefreshToken).ifPresent(
+                    verified -> collectLogoutTarget(verified, subjectsToRevoke, studentCodesToDisconnect)
+            );
             refreshTokenService.revokeByRawRefreshToken(rawRefreshToken);
         }
         if (!subjectsToRevoke.isEmpty()) {
@@ -345,6 +509,41 @@ public class AuthService {
                 tokenService.revokeAllForUser(subject);
             }
         }
+        for (String studentCode : studentCodesToDisconnect) {
+            scheduleSseDisconnectAfterCommit(studentCode);
+        }
+    }
+
+    private void collectLogoutTarget(
+            TokenService.VerifiedToken verified,
+            Set<String> subjectsToRevoke,
+            Set<String> studentCodesToDisconnect
+    ) {
+        subjectsToRevoke.add(verified.subject());
+        if (verified.studentCode() != null && !verified.studentCode().isBlank()) {
+            studentCodesToDisconnect.add(verified.studentCode().trim());
+            return;
+        }
+        if (TokenService.ROLE_STUDENT.equals(verified.role())
+                && verified.subject() != null
+                && !verified.subject().isBlank()) {
+            String resolvedStudentCode = appUserRepository.findAccountByUsername(verified.subject())
+                    .map(account -> account.getStudentCode())
+                    .filter(code -> code != null && !code.isBlank())
+                    .map(code -> code.trim())
+                    .orElse(verified.subject().trim());
+            studentCodesToDisconnect.add(resolvedStudentCode);
+        }
+    }
+
+    private void scheduleSseDisconnectAfterCommit(String studentCode) {
+        if (studentCode == null || studentCode.isBlank()) {
+            return;
+        }
+        String normalizedCode = studentCode.trim();
+        PostCommitCacheEvictor.runAfterCommit(
+                () -> studentLendingEventBroker.disconnectStudent(normalizedCode)
+        );
     }
 
     @Transactional(readOnly = true)
@@ -448,144 +647,15 @@ public class AuthService {
     }
 
     public AuthProvidersView getProviders() {
-        String googleMode = googleOAuthService.effectiveGoogleMode();
-        boolean googleEnabled = !GoogleOAuthService.MODE_DISABLED.equals(googleMode);
-        boolean demoQuickLogin = !googleOAuthService.isProdProfileActive()
-                && securityProperties.demoSeedAuthEnabled();
+        boolean isProd = environment != null && environment.matchesProfiles(PROD_PROFILE);
+        boolean demoQuickLogin = !isProd && securityProperties.demoSeedAuthEnabled();
+        boolean avatarUploadEnabled = cloudinaryAvatarService.isConfigured();
         return new AuthProvidersView(
-                googleEnabled,
-                googleMode,
                 securityProperties.registrationEnabled(),
-                demoQuickLogin
+                demoQuickLogin,
+                avatarUploadEnabled,
+                securityProperties.effectiveAllowedHustEmailDomains()
         );
-    }
-
-    private AppUserEntity updateExistingGoogleUser(
-            AppUserEntity existing,
-            GoogleOAuthService.GoogleIdentity identity,
-            Instant now
-    ) {
-        if (!existing.isEnabled()) {
-            throw new InvalidCredentialsException(MSG_DISABLED_ACCOUNT);
-        }
-        if (!TokenService.ROLE_STUDENT.equals(existing.getRole())) {
-            throw new ForbiddenScopeException("Google Sign-In is restricted to student accounts.");
-        }
-        String safeAvatarUrl = truncate(identity.avatarUrl(), MAX_AVATAR_URL_LENGTH);
-        if (safeAvatarUrl != null && !safeAvatarUrl.equals(existing.getAvatarUrl())) {
-            existing.setAvatarUrl(safeAvatarUrl);
-            existing.setUpdatedAt(now);
-            return appUserRepository.saveAndFlush(existing);
-        }
-        return existing;
-    }
-
-    private AppUserEntity linkGoogleIdentity(
-            AppUserEntity existing,
-            GoogleOAuthService.GoogleIdentity identity,
-            Instant now
-    ) {
-        if (!TokenService.ROLE_STUDENT.equals(existing.getRole())) {
-            throw new ForbiddenScopeException("Google Sign-In cannot be linked to staff or admin accounts.");
-        }
-        if (!existing.isEnabled()) {
-            throw new InvalidCredentialsException(MSG_DISABLED_ACCOUNT);
-        }
-        boolean wasUnverifiedLocal = AppUserEntity.PROVIDER_LOCAL.equals(existing.getAuthProvider());
-        existing.setGoogleSub(identity.sub());
-        if (wasUnverifiedLocal) {
-            // Clear unverified local password and revoke prior sessions to prevent pre-hijacking.
-            existing.setPasswordHash(null);
-            existing.setAuthProvider(AppUserEntity.PROVIDER_GOOGLE);
-            existing.setMustSetPassword(true);
-            existing.setTokenVersion(existing.getTokenVersion() + 1L);
-        }
-        String safeAvatarUrl = truncate(identity.avatarUrl(), MAX_AVATAR_URL_LENGTH);
-        if (safeAvatarUrl != null) {
-            existing.setAvatarUrl(safeAvatarUrl);
-        }
-        existing.setUpdatedAt(now);
-        AppUserEntity saved = appUserRepository.saveAndFlush(existing);
-        if (wasUnverifiedLocal && saved.getId() != null) {
-            refreshTokenService.revokeAllForUserId(saved.getId());
-            PostCommitCacheEvictor.runAfterCommit(() -> tokenService.revokeAllForUser(saved.getUsername()));
-        }
-        return saved;
-    }
-
-    private AppUserEntity createGoogleStudent(GoogleOAuthService.GoogleIdentity identity, Instant now) {
-        String generatedStudentCode = generateUniqueStudentCode(identity.sub());
-        String safeDisplayName = truncate(identity.displayName(), MAX_DISPLAY_NAME_LENGTH);
-        String safeAvatarUrl = truncate(identity.avatarUrl(), MAX_AVATAR_URL_LENGTH);
-        AppUserEntity created = new AppUserEntity(
-                generatedStudentCode,
-                null,
-                TokenService.ROLE_STUDENT,
-                safeDisplayName,
-                generatedStudentCode,
-                null,
-                true,
-                now,
-                now
-        );
-        created.setEmail(identity.email());
-        created.setGoogleSub(identity.sub());
-        created.setAuthProvider(AppUserEntity.PROVIDER_GOOGLE);
-        created.setMustSetPassword(true);
-        created.setTokenVersion(1L);
-        created.setAvatarUrl(safeAvatarUrl);
-        try {
-            return appUserRepository.saveAndFlush(created);
-        } catch (DataIntegrityViolationException ex) {
-            if (PgErrorUtils.isUniqueViolation(ex)) {
-                ConflictException conflict = new ConflictException(
-                        CODE_DUPLICATE_USER,
-                        "Google account conflicts with an existing user record."
-                );
-                conflict.initCause(ex);
-                throw conflict;
-            }
-            throw ex;
-        }
-    }
-
-    private String resolveRegistrationCode(String rawUsername, String rawStudentCode) {
-        String username = InputGuards.trimToNull(rawUsername);
-        String studentCode = InputGuards.trimToNull(rawStudentCode);
-        String resolved = studentCode != null ? studentCode : username;
-        if (resolved == null) {
-            throw new BadRequestException(
-                    "Student code is required.",
-                    List.of(new FieldViolation(FIELD_STUDENT_CODE, "must not be blank"))
-            );
-        }
-        if (username != null && studentCode != null && !username.equals(studentCode)) {
-            throw new BadRequestException(
-                    "username and studentCode must match for student registration.",
-                    List.of(new FieldViolation(FIELD_STUDENT_CODE, "must match username"))
-            );
-        }
-        if (!StudentCodeValidator.isValidFormat(resolved)) {
-            throw new BadRequestException(
-                    "Invalid student code format.",
-                    List.of(new FieldViolation(FIELD_STUDENT_CODE, "must match HUST student code format"))
-            );
-        }
-        return resolved;
-    }
-
-    private String generateUniqueStudentCode(String googleSub) {
-        String candidate = "G_" + TokenService.sha256Hex(googleSub).substring(0, GOOGLE_CODE_PREFIX_LEN);
-        if (!appUserRepository.existsByUsernameOrStudentCode(candidate, candidate)) {
-            return candidate;
-        }
-        for (int attempt = 0; attempt < 5; attempt++) {
-            String fallback = "G_" + UUID.randomUUID().toString().replace("-", "").substring(0, GOOGLE_FALLBACK_LEN);
-            if (!appUserRepository.existsByUsernameOrStudentCode(fallback, fallback)) {
-                return fallback;
-            }
-        }
-        throw new ConflictException(CODE_DUPLICATE_USER, "Unable to allocate unique student code.");
     }
 
     private static String extractSubject(Authentication authentication) {
@@ -612,7 +682,8 @@ public class AuthService {
                 account.getAssignedCounterId(),
                 account.getCounterCode(),
                 account.getAuthProvider() != null ? account.getAuthProvider() : AppUserEntity.PROVIDER_LOCAL,
-                account.isMustSetPassword()
+                account.isMustSetPassword(),
+                account.getAvatarUrl()
         );
     }
 
@@ -621,18 +692,6 @@ public class AuthService {
             return role.substring(ROLE_PREFIX.length());
         }
         return role;
-    }
-
-    private static String normalizeEmail(String rawEmail) {
-        String trimmed = InputGuards.trimToNull(rawEmail);
-        return trimmed == null ? null : trimmed.toLowerCase(Locale.ROOT);
-    }
-
-    private static String truncate(String value, int maxLength) {
-        if (value == null || value.length() <= maxLength) {
-            return value;
-        }
-        return value.substring(0, maxLength);
     }
 
     public record AuthSessionResult(
@@ -651,10 +710,13 @@ public class AuthService {
     }
 
     public record AuthProvidersView(
-            boolean googleEnabled,
-            String googleMode,
             boolean registrationEnabled,
-            boolean demoQuickLoginEnabled
+            boolean demoQuickLoginEnabled,
+            boolean avatarUploadEnabled,
+            List<String> allowedEmailDomains
     ) {
+        public AuthProvidersView {
+            allowedEmailDomains = allowedEmailDomains == null ? List.of() : List.copyOf(allowedEmailDomains);
+        }
     }
 }

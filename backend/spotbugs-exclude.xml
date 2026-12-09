@@ -6,7 +6,7 @@
 
     <!-- Spring-injected framework/infrastructure beans intentionally retain shared bean references -->
     <Match>
-        <Class name="~vn\.edu\.hust\.powerlink\..*(Controller|Service|Filter|Config|Initializer|Handler|Sender|Resolver|Sweeper|CacheReader|Loader|Valve|Repository|Writer)(\$.*)?"/>
+        <Class name="~vn\.edu\.hust\.powerlink\..*(Controller|Service|Filter|Config|Initializer|Handler|Sender|Resolver|Sweeper|CacheReader|Loader|Valve|Repository|Writer|Listener)(\$.*)?"/>
         <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
     </Match>
 

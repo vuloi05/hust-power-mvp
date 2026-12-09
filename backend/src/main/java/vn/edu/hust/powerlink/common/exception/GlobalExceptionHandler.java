@@ -6,6 +6,8 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
@@ -13,6 +15,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -30,6 +33,10 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import vn.edu.hust.powerlink.security.SecurityHeaders;
 
@@ -161,6 +168,36 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ProblemDetail> handleMaxUploadSizeExceeded(
+            MaxUploadSizeExceededException ex,
+            HttpServletRequest request
+    ) {
+        log.debug("Upload exceeded max size limit: {}", ex.getClass().getSimpleName());
+        ProblemDetail problem = writer.buildProblemDetail(
+                HttpStatus.CONTENT_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                "payload-too-large",
+                null,
+                request,
+                List.of(new FieldViolation("file", "must not exceed 2 MB")),
+                List.of()
+        );
+        return problemResponse(HttpStatus.CONTENT_TOO_LARGE, problem);
+    }
+
+    @ExceptionHandler({MultipartException.class, MissingServletRequestPartException.class})
+    public ResponseEntity<ProblemDetail> handleMultipartException(
+            Exception ex,
+            HttpServletRequest request
+    ) {
+        log.debug("Malformed multipart request: {}", ex.getClass().getSimpleName());
+        return validationResponse(
+                request,
+                List.of(new FieldViolation("file", "valid multipart image file is required"))
+        );
+    }
+
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ProblemDetail> handleUnreadableBody(
             HttpMessageNotReadableException ex,
@@ -173,40 +210,47 @@ public class GlobalExceptionHandler {
         );
     }
 
-    @ExceptionHandler(NoResourceFoundException.class)
-    public ResponseEntity<ProblemDetail> handleNotFound(
-            NoResourceFoundException ex,
-            HttpServletRequest request
-    ) {
-        log.debug("No resource found: {}", ex.getResourcePath());
-        ProblemDetail problem = writer.buildProblemDetail(
+    @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+    public void handleNotFound(
+            Exception ex,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) throws IOException {
+        log.debug("No resource found: {}", ex.getClass().getSimpleName());
+        // Write directly so Accept: text/html never triggers HttpMediaTypeNotAcceptableException (406).
+        SecurityHeaders.applyMissing(response);
+        writer.writeProblemResponse(
+                response,
+                request,
                 HttpStatus.NOT_FOUND,
                 "RESOURCE_NOT_FOUND",
-                "resource-not-found",
-                null,
-                request,
-                List.of(),
-                List.of()
+                "resource-not-found"
         );
-        return problemResponse(HttpStatus.NOT_FOUND, problem);
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
-    public ResponseEntity<ProblemDetail> handleMethodNotSupported(
+    public void handleMethodNotSupported(
             HttpRequestMethodNotSupportedException ex,
-            HttpServletRequest request
-    ) {
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) throws IOException {
         log.debug("Unsupported HTTP method: {}", ex.getMethod());
-        ProblemDetail problem = writer.buildProblemDetail(
+        SecurityHeaders.applyMissing(response);
+        Set<HttpMethod> supported = ex.getSupportedHttpMethods();
+        if (supported != null && !supported.isEmpty()) {
+            String allowHeader = supported.stream()
+                    .map(method -> method.name())
+                    .sorted()
+                    .collect(Collectors.joining(", "));
+            response.setHeader(HttpHeaders.ALLOW, allowHeader);
+        }
+        writer.writeProblemResponse(
+                response,
+                request,
                 HttpStatus.METHOD_NOT_ALLOWED,
                 "METHOD_NOT_ALLOWED",
-                "method-not-allowed",
-                null,
-                request,
-                List.of(),
-                List.of()
+                "method-not-allowed"
         );
-        return problemResponse(HttpStatus.METHOD_NOT_ALLOWED, problem);
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
@@ -320,6 +364,7 @@ public class GlobalExceptionHandler {
     private ResponseEntity<ProblemDetail> problemResponse(HttpStatus status, ProblemDetail body) {
         return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .cacheControl(CacheControl.noStore())
                 .body(body);
     }
 

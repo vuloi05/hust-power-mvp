@@ -11,6 +11,9 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.DefaultApplicationArguments;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -37,10 +40,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "true",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.example.com/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "",
                 false,
                 true
@@ -95,10 +96,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "true",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.example.com/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "StrongAdmin#2026",
                 false,
                 true
@@ -184,10 +183,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "false",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "http://localhost:3000/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "StrongAdmin#2026",
                 true,
                 true
@@ -237,10 +234,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "true",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.example.com/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "StrongAdmin#2026",
                 true,
                 true
@@ -272,10 +267,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "false",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.example.com/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "StrongAdmin#2026",
                 false,
                 true
@@ -308,10 +301,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "auto",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.example.com/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "StrongAdmin#2026",
                 false,
                 true
@@ -321,9 +312,15 @@ class ProdSecurityGuardrailsTest {
         AuthController controller = new AuthController(
                 mock(TokenService.class),
                 mock(AuthService.class),
-                mock(GoogleOAuthService.class),
+                mock(AuthAvatarService.class),
+                mock(EmailVerificationService.class),
                 props,
-                prodEnv
+                prodEnv,
+                new vn.edu.hust.powerlink.common.exception.ProblemResponseWriter(
+                        FIXED_CLOCK,
+                        tools.jackson.databind.json.JsonMapper.builder().build()
+                ),
+                mock(RefreshTokenService.class)
         );
         MockHttpServletRequest plainHttpRequest = new MockHttpServletRequest("POST", "/api/v1/auth/logout");
         plainHttpRequest.setSecure(false);
@@ -348,10 +345,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "auto",
                 "Lax",
-                "sandbox",
-                "",
-                "",
-                "http://localhost:3000/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "",
                 true,
                 true,
@@ -401,10 +396,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "true",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.example.com/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "StrongAdmin#2026",
                 false,
                 true,
@@ -443,7 +436,6 @@ class ProdSecurityGuardrailsTest {
     @Test
     void safeDefaultsAreDisabledAndBootstrapDoesNotOverwriteExistingBcryptHashes() {
         PowerlinkSecurityProperties defaults = new PowerlinkSecurityProperties("secret", 240L, 480L, "");
-        assertThat(defaults.googleMode()).isEqualTo("disabled");
         assertThat(defaults.demoSeedAuthEnabled()).isFalse();
 
         PowerlinkMailProperties mailDefaults = new PowerlinkMailProperties(
@@ -481,10 +473,8 @@ class ProdSecurityGuardrailsTest {
                 7L,
                 "true",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "https://hustpower.id.vn/api/v1/auth/google/callback",
+                PowerlinkSecurityProperties.DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                PowerlinkSecurityProperties.DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "EnvAdminPass#2026",
                 false,
                 true
@@ -503,5 +493,34 @@ class ProdSecurityGuardrailsTest {
 
         assertThat(encoder.matches("OperatorCustomAdmin#999", admin.getPasswordHash())).isTrue();
         assertThat(encoder.matches("OperatorCustomStaff#999", staff.getPasswordHash())).isTrue();
+    }
+
+    @Test
+    void ignoresLegacyExternalProviderPropertiesDuringConfigurationBinding() {
+        String legacyPrefix = "powerlink.security." + "micro" + "soft-";
+        new ApplicationContextRunner()
+                .withUserConfiguration(SecurityPropsTestConfig.class)
+                .withPropertyValues(
+                        "powerlink.security.auth-secret=0123456789abcdef0123456789abcdef",
+                        "powerlink.security.student-token-ttl-minutes=240",
+                        "powerlink.security.staff-token-ttl-minutes=480",
+                        "powerlink.security.staff-bootstrap-password=",
+                        legacyPrefix + "mode=sandbox",
+                        legacyPrefix + "tenant-id=legacy-tenant",
+                        legacyPrefix + "client-id=legacy-client",
+                        legacyPrefix + "client-secret=legacy-secret",
+                        legacyPrefix + "redirect-uri=http://localhost:3000/callback"
+                )
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    PowerlinkSecurityProperties props = context.getBean(PowerlinkSecurityProperties.class);
+                    assertThat(props.authSecret()).isEqualTo("0123456789abcdef0123456789abcdef");
+                    assertThat(props.effectiveJwtIssuer()).isEqualTo("hust-power");
+                });
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(PowerlinkSecurityProperties.class)
+    static class SecurityPropsTestConfig {
     }
 }

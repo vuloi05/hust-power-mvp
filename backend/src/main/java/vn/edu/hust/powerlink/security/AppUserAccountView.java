@@ -16,6 +16,8 @@ public interface AppUserAccountView {
 
     String getEmail();
 
+    boolean isEmailVerified();
+
     String getAuthProvider();
 
     boolean isMustSetPassword();
@@ -25,6 +27,8 @@ public interface AppUserAccountView {
     Long getAssignedCounterId();
 
     String getCounterCode();
+
+    String getAvatarUrl();
 
     boolean isEnabled();
 }

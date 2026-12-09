@@ -1,5 +1,8 @@
 package vn.edu.hust.powerlink.config;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
@@ -16,15 +19,16 @@ public record PowerlinkSecurityProperties(
         long jwtRefreshTtlDays,
         String cookieSecure,
         String cookieSameSite,
-        String googleMode,
-        String googleClientId,
-        String googleClientSecret,
-        String googleRedirectUri,
+        String allowedHustEmailDomains,
+        long emailVerificationTtlHours,
         String adminBootstrapPassword,
         boolean demoSeedAuthEnabled,
         boolean registrationEnabled,
         String studentBootstrapPassword
 ) {
+
+    public static final String DEFAULT_ALLOWED_EMAIL_DOMAINS = "sis.hust.edu.vn";
+    public static final long DEFAULT_EMAIL_VERIFICATION_TTL_HOURS = 24L;
 
     @ConstructorBinding
     public PowerlinkSecurityProperties {
@@ -48,10 +52,8 @@ public record PowerlinkSecurityProperties(
                 7L,
                 "auto",
                 "Lax",
-                "disabled",
-                "",
-                "",
-                "http://localhost:3000/api/v1/auth/google/callback",
+                DEFAULT_ALLOWED_EMAIL_DOMAINS,
+                DEFAULT_EMAIL_VERIFICATION_TTL_HOURS,
                 "",
                 false,
                 true,
@@ -71,10 +73,8 @@ public record PowerlinkSecurityProperties(
             long jwtRefreshTtlDays,
             String cookieSecure,
             String cookieSameSite,
-            String googleMode,
-            String googleClientId,
-            String googleClientSecret,
-            String googleRedirectUri,
+            String allowedHustEmailDomains,
+            long emailVerificationTtlHours,
             String adminBootstrapPassword,
             boolean demoSeedAuthEnabled,
             boolean registrationEnabled
@@ -91,10 +91,8 @@ public record PowerlinkSecurityProperties(
                 jwtRefreshTtlDays,
                 cookieSecure,
                 cookieSameSite,
-                googleMode,
-                googleClientId,
-                googleClientSecret,
-                googleRedirectUri,
+                allowedHustEmailDomains,
+                emailVerificationTtlHours,
                 adminBootstrapPassword,
                 demoSeedAuthEnabled,
                 registrationEnabled,
@@ -130,5 +128,36 @@ public record PowerlinkSecurityProperties(
             return "None";
         }
         return "Lax";
+    }
+
+    public List<String> effectiveAllowedHustEmailDomains() {
+        if (allowedHustEmailDomains == null || allowedHustEmailDomains.isBlank()) {
+            return List.of(DEFAULT_ALLOWED_EMAIL_DOMAINS);
+        }
+        List<String> parsed = Arrays.stream(allowedHustEmailDomains.split(","))
+                .map(domain -> domain.trim().toLowerCase(Locale.ROOT))
+                .filter(domain -> !domain.isEmpty())
+                .distinct()
+                .toList();
+        return parsed.isEmpty() ? List.of(DEFAULT_ALLOWED_EMAIL_DOMAINS) : parsed;
+    }
+
+    public boolean isAllowedHustEmail(String email) {
+        if (email == null || email.isBlank()) {
+            return false;
+        }
+        String normalized = email.trim().toLowerCase(Locale.ROOT);
+        int atIdx = normalized.indexOf('@');
+        if (atIdx <= 0 || atIdx != normalized.lastIndexOf('@') || atIdx >= normalized.length() - 1) {
+            return false;
+        }
+        String domain = normalized.substring(atIdx + 1);
+        return effectiveAllowedHustEmailDomains().contains(domain);
+    }
+
+    public long effectiveEmailVerificationTtlHours() {
+        return emailVerificationTtlHours > 0L
+                ? emailVerificationTtlHours
+                : DEFAULT_EMAIL_VERIFICATION_TTL_HOURS;
     }
 }

@@ -180,6 +180,114 @@ final class ProblemLocalization {
                     "The request Content-Type is not supported; please send application/json.",
                     "指定されたContent-Typeには対応していません。application/json形式で送信してください。"
             )),
+            Map.entry("CURRENT_PASSWORD_INVALID", new LocalizedCopy(
+                    "Mật khẩu hiện tại không đúng",
+                    "Current password is incorrect",
+                    "現在のパスワードが正しくありません",
+                    "Mật khẩu hiện tại không khớp. Vui lòng kiểm tra lại và thử lại.",
+                    "The current password you entered is incorrect. Please check and try again.",
+                    "入力された現在のパスワードが正しくありません。確認してもう一度お試しください。"
+            )),
+            Map.entry("PASSWORD_REUSE", new LocalizedCopy(
+                    "Mật khẩu mới trùng với mật khẩu hiện tại",
+                    "New password must differ from current password",
+                    "新しいパスワードは現在のパスワードと異なる必要があります",
+                    "Vui lòng chọn mật khẩu mới khác với mật khẩu hiện tại của bạn.",
+                    "Please choose a new password that is different from your current password.",
+                    "現在のパスワードとは異なる新しいパスワードを設定してください。"
+            )),
+            Map.entry("PASSWORD_TOO_WEAK", new LocalizedCopy(
+                    "Mật khẩu mới chưa đủ mạnh",
+                    "New password does not meet security policy",
+                    "新しいパスワードがセキュリティ要件を満たしていません",
+                    "Mật khẩu phải dài 8–72 ký tự, không trùng tên đăng nhập/MSSV hoặc mật khẩu phổ biến.",
+                    "Password must be 8–72 bytes, not contain username/student code, "
+                            + "and not be a common password.",
+                    "パスワードは8〜72バイトで、ユーザー名・学籍番号や一般的な文字列を含めないでください。"
+            )),
+            Map.entry("PASSWORD_SETUP_REQUIRED", new LocalizedCopy(
+                    "Tài khoản cần thiết lập mật khẩu lần đầu",
+                    "Initial password setup required",
+                    "初期パスワードの設定が必要です",
+                    "Tài khoản này chưa có mật khẩu nội bộ. Vui lòng dùng tính năng thiết lập mật khẩu.",
+                    "This account has no local password yet. "
+                            + "Please use the initial password setup flow.",
+                    "このアカウントにはローカルパスワードが未設定です。初期パスワード設定を行ってください。"
+            )),
+            Map.entry("EMAIL_NOT_VERIFIED", new LocalizedCopy(
+                    "Email chưa được xác minh",
+                    "Email not verified",
+                    "メール未認証",
+                    "Vui lòng xác minh địa chỉ email trường trước khi đăng nhập.",
+                    "Please verify your HUST school email address before signing in.",
+                    "サインインする前に大学のメールアドレスを認証してください。"
+            )),
+            Map.entry("EMAIL_VERIFICATION_INVALID", new LocalizedCopy(
+                    "Liên kết xác minh email không hợp lệ",
+                    "Invalid or expired verification link",
+                    "メール認証リンクが無効です",
+                    "Liên kết xác minh email không đúng, đã được sử dụng hoặc đã hết hạn.",
+                    "The email verification link is invalid, already used, or has expired.",
+                    "メール認証リンクが無効、使用済み、または有効期限切れです。"
+            )),
+            Map.entry("INVALID_HUST_EMAIL_DOMAIN", new LocalizedCopy(
+                    "Email không thuộc tên miền sinh viên HUST",
+                    "Invalid HUST student email domain",
+                    "許可されていないメールアドレスです",
+                    "Vui lòng sử dụng địa chỉ email sinh viên HUST thuộc tên miền được phép.",
+                    "Please use an email address from an allowed HUST student domain.",
+                    "許可されたHUST学生用ドメインのメールアドレスを使用してください。"
+            )),
+            Map.entry("EMAIL_STUDENT_CODE_MISMATCH", new LocalizedCopy(
+                    "Email chưa khớp với mã số sinh viên",
+                    "Email does not match student code",
+                    "メールと学籍番号が一致しません",
+                    "Phần tên email sinh viên HUST phải chứa 6 chữ số cuối của mã số sinh viên.",
+                    "The HUST email local part must contain the last 6 digits of your student code.",
+                    "HUST学生メールのローカル部には学籍番号の下6桁が含まれている必要があります。"
+            )),
+            Map.entry("STUDENT_CODE_CONFLICT", new LocalizedCopy(
+                    "Mã số sinh viên không khả dụng",
+                    "Student code unavailable",
+                    "この学籍番号は使用できません",
+                    "Không thể hoàn tất liên kết với mã số sinh viên này. "
+                            + "Vui lòng kiểm tra lại hoặc liên hệ quầy hỗ trợ.",
+                    "Unable to complete onboarding with this student code. "
+                            + "Please verify your code or contact support.",
+                    "この学籍番号では連携を完了できませんでした。番号を確認するかサポート窓口へお問い合わせください。"
+            )),
+            Map.entry("EXTENSION_WINDOW_NOT_OPEN", new LocalizedCopy(
+                    "Chưa đến cửa sổ gia hạn 5 phút cuối",
+                    "Extension window is not open yet",
+                    "延長可能な残り時間ウィンドウ外です",
+                    "Chỉ có thể gia hạn lượt mượn trong 5 phút cuối trước hạn trả.",
+                    "Loans can only be extended within the final 5 minutes before the due time.",
+                    "貸出の延長は返却期限の残り5分以内でのみ行えます。"
+            )),
+            Map.entry("MEDIA_UPLOAD_NOT_CONFIGURED", new LocalizedCopy(
+                    "Tính năng tải ảnh đại diện chưa được cấu hình",
+                    "Avatar upload is not configured",
+                    "アバターアップロード機能が未設定です",
+                    "Máy chủ chưa cấu hình dịch vụ lưu trữ ảnh đại diện.",
+                    "The server has not configured cloud media storage for avatar uploads.",
+                    "サーバーにアバター画像ストレージが設定されていません。"
+            )),
+            Map.entry("MEDIA_UPLOAD_FAILED", new LocalizedCopy(
+                    "Không thể tải ảnh đại diện lúc này",
+                    "Media upload failed",
+                    "メディアのアップロードに失敗しました",
+                    "Dịch vụ lưu trữ ảnh tạm thời gián đoạn. Vui lòng thử lại sau.",
+                    "The media storage service is temporarily unavailable. Please try again later.",
+                    "メディアストレージサービスが一時的に利用できません。しばらくしてから再試行してください。"
+            )),
+            Map.entry("PAYLOAD_TOO_LARGE", new LocalizedCopy(
+                    "Tệp tải lên vượt quá dung lượng cho phép",
+                    "Uploaded payload exceeds size limit",
+                    "アップロードされたファイルがサイズ上限を超えています",
+                    "Kích thước tệp ảnh đại diện không được vượt quá 2 MB.",
+                    "The uploaded avatar file must not exceed 2 MB.",
+                    "アップロードするアバター画像は2MB以下にしてください。"
+            )),
             Map.entry("INTERNAL_ERROR", DEFAULT_COPY)
     );
 

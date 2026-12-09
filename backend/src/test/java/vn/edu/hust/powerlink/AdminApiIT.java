@@ -842,6 +842,16 @@ class AdminApiIT {
         restTestClient.patch().uri("/api/v1/admin/lending-settings")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                 .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("maxLoanDurationMinutes", 100))
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR")
+                .jsonPath("$.violations[0].field").isEqualTo("maxLoanDurationMinutes");
+
+        restTestClient.patch().uri("/api/v1/admin/lending-settings")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("allowWalkInUnregisteredCheckout", true))
                 .exchange()
                 .expectStatus().isOk()

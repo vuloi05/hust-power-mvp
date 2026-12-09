@@ -37,6 +37,7 @@ import tools.jackson.databind.json.JsonMapper;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 import vn.edu.hust.powerlink.security.BearerAuthFilter;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
+import vn.edu.hust.powerlink.support.TestStudentAuthHelper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
@@ -47,7 +48,8 @@ class PasswordResetIT {
 
     private static final String TEST_STUDENT = "20249501";
     private static final String TEST_EMAIL = "reset.it249501@sis.hust.edu.vn";
-    private static final String GOOGLE_EMAIL = "google.reset@sis.hust.edu.vn";
+    private static final String PENDING_STUDENT = "20249502";
+    private static final String PENDING_EMAIL = "pending.reset249502@sis.hust.edu.vn";
 
     @LocalServerPort
     private int port;
@@ -77,13 +79,13 @@ class PasswordResetIT {
         String studentHash = passwordEncoder.encode(securityProperties.studentBootstrapPassword());
         String staffHash = passwordEncoder.encode(securityProperties.staffBootstrapPassword());
         jdbcTemplate.update("DELETE FROM password_reset_tokens WHERE user_id IN "
-                + "(SELECT id FROM app_users WHERE username IN (?, '20235768', 'counter_staff') "
+                + "(SELECT id FROM app_users WHERE username IN (?, ?, '20235768', 'counter_staff') "
                 + "OR email IN (?, ?))",
-                TEST_STUDENT, TEST_EMAIL, GOOGLE_EMAIL);
+                TEST_STUDENT, PENDING_STUDENT, TEST_EMAIL, PENDING_EMAIL);
         jdbcTemplate.update("DELETE FROM user_refresh_tokens WHERE user_id IN "
-                + "(SELECT id FROM app_users WHERE username IN (?, '20235768', 'counter_staff') "
+                + "(SELECT id FROM app_users WHERE username IN (?, ?, '20235768', 'counter_staff') "
                 + "OR email IN (?, ?))",
-                TEST_STUDENT, TEST_EMAIL, GOOGLE_EMAIL);
+                TEST_STUDENT, PENDING_STUDENT, TEST_EMAIL, PENDING_EMAIL);
         jdbcTemplate.update(
                 "UPDATE app_users SET password_hash = ?, token_version = 1, must_set_password = FALSE "
                         + "WHERE username = '20235768'",
@@ -98,31 +100,24 @@ class PasswordResetIT {
                 staffHash
         );
         jdbcTemplate.update(
-                "DELETE FROM app_users WHERE username = ? OR email IN (?, ?)",
-                TEST_STUDENT, TEST_EMAIL, GOOGLE_EMAIL
+                "DELETE FROM app_users WHERE username IN (?, ?) OR email IN (?, ?)",
+                TEST_STUDENT, PENDING_STUDENT, TEST_EMAIL, PENDING_EMAIL
         );
     }
 
     @Test
     void endToEndPasswordResetByStudentCodeAndCaseInsensitiveEmailRevokesAllPriorSessions() {
-        EntityExchangeResult<byte[]> regRes = restTestClient.post().uri("/api/v1/auth/register")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of(
-                        "studentCode", TEST_STUDENT,
-                        "displayName", "Reset Lifecycle Student",
-                        "email", TEST_EMAIL,
-                        "password", "InitialPass@2026"
-                ))
-                .exchange()
-                .expectStatus().isCreated()
-                .expectBody()
-                .returnResult();
-
-        String oldAccessToken = jsonMapper.readTree(regRes.getResponseBody()).get("token").asString();
-        String oldRefreshCookie = extractCookiePair(
-                regRes.getResponseHeaders().get(HttpHeaders.SET_COOKIE),
-                BearerAuthFilter.REFRESH_COOKIE_NAME
-        );
+        TestStudentAuthHelper.RegisteredStudentSession session =
+                TestStudentAuthHelper.registerVerifyAndLoginStudent(
+                        restTestClient,
+                        jsonMapper,
+                        TEST_STUDENT,
+                        TEST_EMAIL,
+                        "Reset Lifecycle Student",
+                        "InitialPass@2026"
+                );
+        String oldAccessToken = session.accessToken();
+        String oldRefreshCookie = session.refreshCookiePair();
 
         // Request reset using uppercase email to verify case-insensitive resolution
         EntityExchangeResult<byte[]> forgotRes = restTestClient.post().uri("/api/v1/auth/forgot-password")
@@ -296,22 +291,27 @@ class PasswordResetIT {
     }
 
     @Test
-    void googleOnlyAccountResetUpgradesAuthProviderAndClearsMustSetPassword() {
-        EntityExchangeResult<byte[]> googleRes = restTestClient.post().uri("/api/v1/auth/google")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("sandboxEmail", GOOGLE_EMAIL, "sandboxName", "Google Reset Student"))
-                .exchange()
-                .expectStatus().isOk()
-                .expectBody()
-                .jsonPath("$.user.authProvider").isEqualTo("GOOGLE")
-                .jsonPath("$.user.mustSetPassword").isEqualTo(true)
-                .returnResult();
-
-        String googleUsername = jsonMapper.readTree(googleRes.getResponseBody()).get("user").get("username").asString();
+    void bootstrapPendingLocalAccountResetSetsPasswordAndClearsMustSetPassword() {
+        jdbcTemplate.update(
+                """
+                INSERT INTO app_users (
+                    username, password_hash, role, display_name, student_code,
+                    email, auth_provider, must_set_password, token_version, enabled,
+                    email_verified, email_verified_at
+                ) VALUES (
+                    ?, '!BOOTSTRAP_PENDING!', 'ROLE_STUDENT', 'Pending Local Reset Student', ?,
+                    ?, 'LOCAL', TRUE, 1, TRUE,
+                    TRUE, NOW()
+                )
+                """,
+                PENDING_STUDENT,
+                PENDING_STUDENT,
+                PENDING_EMAIL
+        );
 
         EntityExchangeResult<byte[]> forgotRes = restTestClient.post().uri("/api/v1/auth/forgot-password")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("identifier", GOOGLE_EMAIL))
+                .body(Map.of("identifier", PENDING_EMAIL))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -321,20 +321,20 @@ class PasswordResetIT {
         restTestClient.post().uri("/api/v1/auth/reset-password")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of(
-                        "identifier", GOOGLE_EMAIL,
+                        "identifier", PENDING_EMAIL,
                         "code", code,
-                        "newPassword", "GoogleNowLocal@2026"
+                        "newPassword", "PendingNowLocal@2026"
                 ))
                 .exchange()
                 .expectStatus().isOk();
 
         restTestClient.post().uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("username", googleUsername, "password", "GoogleNowLocal@2026"))
+                .body(Map.of("username", PENDING_STUDENT, "password", "PendingNowLocal@2026"))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.user.authProvider").isEqualTo("LOCAL_AND_GOOGLE")
+                .jsonPath("$.user.authProvider").isEqualTo("LOCAL")
                 .jsonPath("$.user.mustSetPassword").isEqualTo(false);
     }
 
@@ -515,18 +515,5 @@ class PasswordResetIT {
                 return futures.stream().map(future -> future.join().statusCode()).toList();
             }
         }
-    }
-
-    private static String extractCookiePair(List<String> setCookieHeaders, String cookieName) {
-        if (setCookieHeaders == null) {
-            return "";
-        }
-        for (String header : setCookieHeaders) {
-            if (header.startsWith(cookieName + "=")) {
-                int semi = header.indexOf(';');
-                return semi > 0 ? header.substring(0, semi) : header;
-            }
-        }
-        return "";
     }
 }

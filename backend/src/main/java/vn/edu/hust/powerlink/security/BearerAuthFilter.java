@@ -26,8 +26,10 @@ public class BearerAuthFilter extends OncePerRequestFilter {
 
     private static final String AUTH_ME_PATH = "/api/v1/auth/me";
     private static final String AUTH_SETUP_PASSWORD_PATH = "/api/v1/auth/setup-password";
+    private static final String AUTH_CHANGE_PASSWORD_PATH = "/api/v1/auth/change-password";
     private static final String STAFF_PREFIX = "/api/v1/staff";
     private static final String ADMIN_PREFIX = "/api/v1/admin";
+    private static final String ME_PREFIX = "/api/v1/me";
     private static final String STUDENT_PREFIX = "/api/v1/student";
     private static final String DESKS_PREFIX = "/api/v1/desks";
     private static final String STUDENT_DESKS_PREFIX = "/api/v1/student/desks";
@@ -246,10 +248,12 @@ public class BearerAuthFilter extends OncePerRequestFilter {
     }
 
     private boolean requiresValidTokenWhenPresent(String requestUri) {
-        return requestUri != null && (AUTH_ME_PATH.equals(requestUri)
+        return requestUri != null && (matchesPathPrefix(requestUri, AUTH_ME_PATH)
                 || AUTH_SETUP_PASSWORD_PATH.equals(requestUri)
+                || AUTH_CHANGE_PASSWORD_PATH.equals(requestUri)
                 || requestUri.startsWith(STAFF_PREFIX)
                 || requestUri.startsWith(ADMIN_PREFIX)
+                || matchesPathPrefix(requestUri, ME_PREFIX)
                 || requestUri.startsWith(STUDENT_PREFIX)
                 || requestUri.startsWith(DESKS_PREFIX)
                 || requestUri.startsWith(HOLDS_PREFIX)

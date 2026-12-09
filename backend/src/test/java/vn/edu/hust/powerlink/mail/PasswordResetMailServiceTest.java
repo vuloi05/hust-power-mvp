@@ -92,4 +92,56 @@ class PasswordResetMailServiceTest {
                 service.dispatchResetCode("anh@sis.hust.edu.vn", "Minh Anh", "ABCD2345", 15, "en"))
                 .isInstanceOf(MailDeliveryException.class);
     }
+
+    @Test
+    void dispatchAlreadyRegisteredNoticeRespectsModesAndLocalizesToSubmittedEmailOnly() {
+        PowerlinkMailProperties sandboxProps = new PowerlinkMailProperties(
+                "sandbox", "", 587, "", "", "no-reply@hustpower.id.vn", true, false
+        );
+        MailSender sandboxSender = mock(MailSender.class);
+        MockEnvironment devEnv = new MockEnvironment();
+        devEnv.setActiveProfiles("dev");
+        PasswordResetMailService sandboxService =
+                new PasswordResetMailService(sandboxProps, sandboxSender, devEnv);
+
+        PasswordResetMailService.DispatchResult sandboxRes = sandboxService.dispatchAlreadyRegisteredNotice(
+                "anh.nm235768@sis.hust.edu.vn", "Minh Anh", "vi"
+        );
+        assertThat(sandboxRes.deliveryMode()).isEqualTo(PasswordResetMailService.MODE_SANDBOX);
+        assertThat(sandboxRes.sandboxPreviewCode()).isNull();
+        verify(sandboxSender, never()).send(any());
+
+        PowerlinkMailProperties smtpProps = new PowerlinkMailProperties(
+                "smtp", "smtp.hust.edu.vn", 587, "user", "pass", "no-reply@hustpower.id.vn", true, false
+        );
+        MailSender smtpSender = mock(MailSender.class);
+        PasswordResetMailService smtpService =
+                new PasswordResetMailService(smtpProps, smtpSender, devEnv);
+
+        PasswordResetMailService.DispatchResult viRes = smtpService.dispatchAlreadyRegisteredNotice(
+                "submitted.235768@sis.hust.edu.vn", "Minh\r\nAnh", "vi"
+        );
+        PasswordResetMailService.DispatchResult enRes = smtpService.dispatchAlreadyRegisteredNotice(
+                "submitted.235768@sis.hust.edu.vn", "Minh Anh", "en"
+        );
+        PasswordResetMailService.DispatchResult jaRes = smtpService.dispatchAlreadyRegisteredNotice(
+                "submitted.235768@sis.hust.edu.vn", "Minh Anh", "ja"
+        );
+        assertThat(viRes.sandboxPreviewCode()).isNull();
+        assertThat(enRes.sandboxPreviewCode()).isNull();
+        assertThat(jaRes.sandboxPreviewCode()).isNull();
+
+        ArgumentCaptor<MailMessage> captor = ArgumentCaptor.forClass(MailMessage.class);
+        verify(smtpSender, org.mockito.Mockito.times(3)).send(captor.capture());
+        java.util.List<MailMessage> sent = captor.getAllValues();
+        assertThat(sent).extracting(msg -> msg.toEmail())
+                .containsExactly(
+                        "submitted.235768@sis.hust.edu.vn",
+                        "submitted.235768@sis.hust.edu.vn",
+                        "submitted.235768@sis.hust.edu.vn"
+                );
+        assertThat(sent.get(0).textBody()).contains("đã có tài khoản").doesNotContain("\r\nAnh");
+        assertThat(sent.get(1).textBody()).contains("already have a Hust Power account");
+        assertThat(sent.get(2).textBody()).contains("既に存在");
+    }
 }

@@ -37,6 +37,32 @@ public class RefreshTokenService {
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
+    @Transactional(readOnly = true)
+    public boolean hasUsableRefreshToken(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            return false;
+        }
+        String trimmedRefresh = rawRefreshToken.trim();
+        Optional<TokenService.VerifiedToken> verifiedOpt = tokenService.verifyRefreshToken(trimmedRefresh);
+        if (verifiedOpt.isEmpty()) {
+            return false;
+        }
+        TokenService.VerifiedToken verified = verifiedOpt.get();
+        String tokenHash = TokenService.sha256Hex(trimmedRefresh);
+        UserRefreshTokenEntity stored = refreshTokenRepository.findByTokenHash(tokenHash).orElse(null);
+        if (stored == null || stored.getRevokedAt() != null || stored.getReplacedByJti() != null) {
+            return false;
+        }
+        Instant now = Instant.now(clock);
+        if (!stored.getExpiresAt().isAfter(now)) {
+            return false;
+        }
+        AppUserAccountView account = appUserRepository.findAccountById(stored.getUserId()).orElse(null);
+        return account != null
+                && account.isEnabled()
+                && verified.tokenVersion() == account.getTokenVersion();
+    }
+
     @Transactional
     public TokenPair issueTokenPair(AppUserAccountView account) {
         String familyId = UUID.randomUUID().toString();
