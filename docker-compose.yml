@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: hust-power-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hust_power}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hust_power}
+      POSTGRES_DB: ${POSTGRES_DB:-hust_power}
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hust_power} -d ${POSTGRES_DB:-hust_power}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    container_name: hust-power-backend
+    environment:
+      PORT: 4000
+      TZ: Asia/Ho_Chi_Minh
+      DATABASE_URL: postgres://${POSTGRES_USER:-hust_power}:${POSTGRES_PASSWORD:-hust_power}@db:5432/${POSTGRES_DB:-hust_power}
+    ports:
+      - "4000:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: hust-power-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:

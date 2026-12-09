@@ -1,11 +1,3 @@
-.git/
-target/
-.mvn/
-.idea/
-*.iml
-*.log
-.DS_Store
+node_modules
 .env
-.env.*
-*.pem
-*.key
+*.log

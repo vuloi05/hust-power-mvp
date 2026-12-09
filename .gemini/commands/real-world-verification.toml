@@ -1,4 +1,0 @@
-description = "Run Iron Law verification, zero-warning lint gates, concurrency/Testcontainers tests, and 4-device/trilingual/WebGL-fallback /browser checks."
-prompt = """Read and follow @{.gemini/skills/real-world-verification/SKILL.md}, @{.gemini/rules/00-base-rules.md}, and @{.gemini/rules/09-research-and-verification.md} before executing this task:
-
-{{args}}"""

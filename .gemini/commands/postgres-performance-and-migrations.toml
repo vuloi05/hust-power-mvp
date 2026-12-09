@@ -1,4 +1,0 @@
-description = "Design and verify PostgreSQL 18.7 Flyway migrations, partial/covering indexes, atomic updates, and SKIP LOCKED sweepers."
-prompt = """Read and follow @{.gemini/skills/postgres-performance-and-migrations/SKILL.md} and @{.gemini/rules/04-backend-java-spring.md} before executing this task:
-
-{{args}}"""

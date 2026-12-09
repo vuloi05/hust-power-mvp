@@ -1,4 +1,0 @@
-description = "Execute peer review across scope, security/OWASP, 3D/Motion/SVG/4-device UI, DB concurrency, zero-warning lint, and mirror parity."
-prompt = """Read and follow @{.gemini/skills/code-review-checklist/SKILL.md} and @{.gemini/rules/03-code-quality-and-review.md} before executing this task:
-
-{{args}}"""

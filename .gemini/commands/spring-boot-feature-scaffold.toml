@@ -1,4 +1,0 @@
-description = "Scaffold or review Java 25 and Spring Boot 4.2.0 slices with Virtual Threads, HikariCP, Caffeine/Bucket4j, Security/OWASP, and zero-warning lint."
-prompt = """Read and follow @{.gemini/skills/spring-boot-feature-scaffold/SKILL.md}, @{.gemini/skills/postgres-performance-and-migrations/SKILL.md}, @{.gemini/rules/04-backend-java-spring.md}, and @{.gemini/rules/08-security-baseline.md} before executing this task:
-
-{{args}}"""
