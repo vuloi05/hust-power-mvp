@@ -17,6 +17,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -381,10 +382,13 @@ class ProfileChangePasswordAndAvatarIT {
         // 2. Concurrency: 2 parallel change-password requests with the same old password -> 1 x 200, 1 x 401.
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch go = new CountDownLatch(1);
+        Executor raceExecutor = RaceExecutors.virtualThreadPerTask("change-password-race");
         CompletableFuture<Integer> req1 = CompletableFuture.supplyAsync(() ->
-                executeChangePassword(sessionOneToken, "InitialPass@2026", "ConcurrentA#2026", ready, go));
+                executeChangePassword(sessionOneToken, "InitialPass@2026", "ConcurrentA#2026", ready, go),
+                raceExecutor);
         CompletableFuture<Integer> req2 = CompletableFuture.supplyAsync(() ->
-                executeChangePassword(sessionTwoToken, "InitialPass@2026", "ConcurrentB#2026", ready, go));
+                executeChangePassword(sessionTwoToken, "InitialPass@2026", "ConcurrentB#2026", ready, go),
+                raceExecutor);
         assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
         go.countDown();
         int status1 = req1.orTimeout(10, TimeUnit.SECONDS).join();

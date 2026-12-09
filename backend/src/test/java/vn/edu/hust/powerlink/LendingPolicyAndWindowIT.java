@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -260,6 +261,7 @@ class LendingPolicyAndWindowIT {
         CountDownLatch ready = new CountDownLatch(count);
         CountDownLatch go = new CountDownLatch(1);
         List<CompletableFuture<Integer>> futures = new java.util.ArrayList<>();
+        Executor raceExecutor = RaceExecutors.virtualThreadPerTask("extend-race");
         for (int i = 0; i < count; i++) {
             futures.add(CompletableFuture.supplyAsync(() -> {
                 ready.countDown();
@@ -278,7 +280,7 @@ class LendingPolicyAndWindowIT {
                         .returnResult(byte[].class)
                         .getStatus()
                         .value();
-            }));
+            }, raceExecutor));
         }
         assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
         go.countDown();

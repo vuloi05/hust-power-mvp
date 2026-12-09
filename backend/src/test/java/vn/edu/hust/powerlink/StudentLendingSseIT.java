@@ -519,7 +519,7 @@ class StudentLendingSseIT {
                     } catch (IOException | InterruptedException ex) {
                         throw new IllegalStateException("Concurrent checkout failed", ex);
                     }
-                }));
+                }, raceExecutor));
             }
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
             go.countDown();

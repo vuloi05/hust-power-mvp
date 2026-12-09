@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
@@ -779,6 +780,7 @@ class EmailVerificationIT {
         CountDownLatch ready = new CountDownLatch(threads);
         CountDownLatch start = new CountDownLatch(1);
         List<CompletableFuture<RaceResult>> futures = new ArrayList<>();
+        Executor raceExecutor = RaceExecutors.virtualThreadPerTask("register-race");
         for (int i = 0; i < threads; i++) {
             final int index = i;
             futures.add(CompletableFuture.supplyAsync(() -> {
@@ -812,7 +814,7 @@ class EmailVerificationIT {
                     }
                 }
                 return new RaceResult(res.getStatus().value(), token);
-            }));
+            }, raceExecutor));
         }
         assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
         start.countDown();
