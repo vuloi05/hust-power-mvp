@@ -2,11 +2,12 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from '../../api/problemDetail';
 import type { ForgotPasswordResponse } from '../../api/types';
 import { HustPowerLogo, Icon } from '../../components/Icon';
-import { translateProblemError, useI18n, type ThemeMode } from '../../i18n';
+import { useI18n, type ThemeMode } from '../../i18n';
 import { Link } from '../../router';
 import { LanguageSwitcher } from '../workspace/LanguageSwitcher';
 import { ThemeToggle } from '../workspace/ThemeToggle';
 import { useAuth } from './AuthContext';
+import { resolveAuthUiError, toAuthUiError, type AuthUiError } from './authUiError';
 
 export interface ForgotPasswordPageProps {
   readonly theme: ThemeMode;
@@ -40,12 +41,10 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
   const [isResending, setIsResending] = useState<boolean>(false);
   const submittingRef = useRef<boolean>(false);
 
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isRateLimitError, setIsRateLimitError] = useState<boolean>(false);
+  const [uiError, setUiError] = useState<AuthUiError | null>(null);
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number>(0);
   const [resentNotice, setResentNotice] = useState<boolean>(false);
   const [copiedPreview, setCopiedPreview] = useState<boolean>(false);
-  const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
 
   const copyTimerRef = useRef<number | null>(null);
 
@@ -71,15 +70,18 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
     if (error instanceof ApiError && error.code === 'RATE_LIMIT_EXCEEDED') {
       const waitSec = error.retryAfterSeconds ?? 30;
       setRetryAfterSeconds(waitSec);
-      setIsRateLimitError(true);
-    } else {
-      setIsRateLimitError(false);
     }
-    setErrorMessage(translateProblemError(t, error));
+    setUiError(toAuthUiError(error));
   };
 
   const rateLimited = retryAfterSeconds > 0;
-  const visibleErrorMessage = isRateLimitError && !rateLimited ? null : errorMessage;
+  const isRateLimitError = uiError?.kind === 'problem' && uiError.code === 'RATE_LIMIT_EXCEEDED';
+  const visibleUiError = isRateLimitError && !rateLimited ? null : uiError;
+  const visibleErrorMessage = resolveAuthUiError(
+    t,
+    visibleUiError,
+    rateLimited ? retryAfterSeconds : undefined,
+  );
   const busy = isSubmitting || isResending;
 
   const handleRequestSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -90,14 +92,12 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
 
     const trimmedIdentifier = identifier.trim();
     if (!trimmedIdentifier) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationForgotIdentifierRequired);
+      setUiError({ kind: 'key', key: 'auth.validationForgotIdentifierRequired' });
       return;
     }
 
     submittingRef.current = true;
-    setIsRateLimitError(false);
-    setErrorMessage(null);
+    setUiError(null);
     setResentNotice(false);
     setCopiedPreview(false);
     setIsSubmitting(true);
@@ -123,8 +123,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
     }
 
     submittingRef.current = true;
-    setIsRateLimitError(false);
-    setErrorMessage(null);
+    setUiError(null);
     setResentNotice(false);
     setCopiedPreview(false);
     setIsResending(true);
@@ -148,36 +147,31 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
 
     const trimmedCode = code.trim();
     if (trimmedCode.length < 6 || trimmedCode.length > 128) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationResetCodeRequired);
+      setUiError({ kind: 'key', key: 'auth.validationResetCodeRequired' });
       return;
     }
     if (
       newPassword.trim().length === 0 ||
       newPassword.length < 8 ||
-      newPassword.length > 100
+      newPassword.length > 72
     ) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationPasswordLength);
+      setUiError({ kind: 'key', key: 'auth.validationPasswordLength' });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationPasswordMismatch);
+      setUiError({ kind: 'key', key: 'auth.validationPasswordMismatch' });
       return;
     }
 
     submittingRef.current = true;
-    setIsRateLimitError(false);
-    setErrorMessage(null);
+    setUiError(null);
     setIsSubmitting(true);
     try {
-      const response = await auth.resetPassword({
+      await auth.resetPassword({
         identifier: submittedIdentifier,
         code: trimmedCode,
         newPassword,
       });
-      setResetSuccessMessage(response.message);
       setCode('');
       setNewPassword('');
       setConfirmPassword('');
@@ -239,11 +233,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
             <div className="pl-ws-action-banner is-error" role="alert">
               <div className="pl-ws-action-banner-copy">
                 <Icon name="pl-alert" size={16} />
-                <span>
-                  {rateLimited
-                    ? `${t.problemCodes.RATE_LIMIT_EXCEEDED} ${t.problemCodes.rateLimitRetryAfter(retryAfterSeconds)}`
-                    : visibleErrorMessage}
-                </span>
+                <span>{visibleErrorMessage}</span>
               </div>
             </div>
           )}
@@ -295,7 +285,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
                   <span>
                     {resentNotice
                       ? t.auth.forgotResentNotice
-                      : requestResponse.message || t.auth.forgotUniformSentMessage(expiresMinutes)}
+                      : t.auth.forgotUniformSentMessage(expiresMinutes)}
                   </span>
                 </div>
               </div>
@@ -317,8 +307,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
                       className="pl-btn pl-btn-primary pl-ws-compact-btn"
                       onClick={() => {
                         setCode(sandboxPreviewCode);
-                        setIsRateLimitError(false);
-                        setErrorMessage(null);
+                        setUiError(null);
                       }}
                     >
                       {t.auth.forgotSandboxFillButton}
@@ -350,8 +339,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
                     setCode('');
                     setNewPassword('');
                     setConfirmPassword('');
-                    setIsRateLimitError(false);
-                    setErrorMessage(null);
+                    setUiError(null);
                     setResentNotice(false);
                     setCopiedPreview(false);
                   }}
@@ -392,7 +380,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
                       onChange={(event) => setNewPassword(event.target.value)}
                       autoComplete="new-password"
                       minLength={8}
-                      maxLength={100}
+                      maxLength={72}
                       required
                     />
                     <button
@@ -419,7 +407,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
                     onChange={(event) => setConfirmPassword(event.target.value)}
                     autoComplete="new-password"
                     minLength={8}
-                    maxLength={100}
+                    maxLength={72}
                     required
                   />
                 </div>
@@ -463,9 +451,7 @@ export function ForgotPasswordPage({ theme, onToggleTheme }: ForgotPasswordPageP
                   <Icon name="pl-check" size={16} />
                   <div>
                     <strong>{t.auth.resetSuccessTitle}</strong>
-                    <p className="pl-note pl-ws-compact-note">
-                      {resetSuccessMessage || t.auth.resetSuccessMessage}
-                    </p>
+                    <p className="pl-note pl-ws-compact-note">{t.auth.resetSuccessMessage}</p>
                   </div>
                 </div>
               </div>

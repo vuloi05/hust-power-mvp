@@ -4,6 +4,7 @@ import {
   getActiveDesk,
   getCounters,
   getHealth,
+  getLendingPolicy,
   getLendingStatus,
   isAbortError,
   isValidStudentCode,
@@ -15,16 +16,28 @@ import { ApiError } from '../../api/problemDetail';
 import type {
   CounterSummary,
   DeskSessionResponse,
+  LendingPolicyResponse,
+  LendingSseEvent,
   LendingStatusResponse,
 } from '../../api/types';
 import { useClock, type NowMsProvider } from '../../config/clock';
 import { translateProblemError, useI18n, type ThemeMode } from '../../i18n';
 import { useLocation, useNavigate } from '../../router';
 import { useAuth } from '../auth';
+import { useLendingSseSync } from '../lending/useLendingSseSync';
 import type { ActionBanner, HealthState, StaffSession, WorkspaceTab } from './types';
 import { useTickNow } from './useTickNow';
 
 const THEME_STORAGE_KEY = 'powerlink.theme';
+const HEALTH_POLL_INTERVAL_MS = 60_000;
+const HEALTH_RETRY_DELAYS_MS = [2500, 5000] as const;
+const DEFAULT_LENDING_POLICY: LendingPolicyResponse = {
+  allowedDurationsMinutes: [30, 60, 90, 120],
+  defaultDurationMinutes: 120,
+  maxLoanDurationMinutes: 120,
+  extensionWindowMinutes: 5,
+  loanReminderMinutes: 5,
+};
 const EMPTY_LENDING_STATUS: LendingStatusResponse = {
   activeHold: null,
   activeLoan: null,
@@ -41,6 +54,13 @@ function readStoredTheme(): ThemeMode {
     }
   } catch {
     // Ignore storage read restrictions in private browsing contexts.
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  ) {
+    return 'dark';
   }
   return 'light';
 }
@@ -148,7 +168,12 @@ export function useWorkspaceController() {
 
   const [theme, setTheme] = useState<ThemeMode>(() => readStoredTheme());
   const [fallbackTab, setFallbackTab] = useState<WorkspaceTab>('outlet-map');
-  const [health, setHealth] = useState<HealthState>({ kind: 'checking' });
+  const [health, setHealth] = useState<HealthState>(() => ({
+    kind: 'checking',
+    onlineStatus:
+      typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'online',
+  }));
+  const [lendingPolicy, setLendingPolicy] = useState<LendingPolicyResponse>(DEFAULT_LENDING_POLICY);
 
   // Security rule: auth tokens and staffSession live strictly in React state memory.
   const [studentCode, setStudentCode] = useState<string>('');
@@ -168,6 +193,9 @@ export function useWorkspaceController() {
   const [lendingMutationSeq, setLendingMutationSeq] = useState<number>(0);
 
   const tRef = useRef(t);
+  const languageRef = useRef(language);
+  const authTokenRef = useRef<string | null>(auth.token);
+  const sseToastTimerRef = useRef<number | null>(null);
   const studentRefreshAbortRef = useRef<AbortController | null>(null);
   const leaveDeskAbortRef = useRef<AbortController | null>(null);
   const isLeavingDeskRef = useRef<boolean>(false);
@@ -195,10 +223,12 @@ export function useWorkspaceController() {
 
   useEffect(() => {
     tRef.current = t;
+    languageRef.current = language;
     apiBridge.setLanguage(language);
   }, [apiBridge, language, t]);
 
   useEffect(() => {
+    authTokenRef.current = auth.token;
     apiBridge.setAuthToken(auth.token);
   }, [apiBridge, auth.token]);
 
@@ -292,6 +322,10 @@ export function useWorkspaceController() {
     return () => {
       studentRefreshAbortRef.current?.abort();
       leaveDeskAbortRef.current?.abort();
+      if (sseToastTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(sseToastTimerRef.current);
+        sseToastTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -335,25 +369,89 @@ export function useWorkspaceController() {
     [apiBridge, nowMs],
   );
 
+  const healthAbortRef = useRef<AbortController | null>(null);
+  const healthRetryTimerRef = useRef<number | null>(null);
+  const healthPollTimerRef = useRef<number | null>(null);
+  const healthRetryCountRef = useRef<number>(0);
+  const refreshHealthRef = useRef<(signal?: AbortSignal) => Promise<void>>(async () => {});
+
+  const clearHealthTimers = useCallback(() => {
+    if (healthRetryTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(healthRetryTimerRef.current);
+      healthRetryTimerRef.current = null;
+    }
+    if (healthPollTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearInterval(healthPollTimerRef.current);
+      healthPollTimerRef.current = null;
+    }
+  }, []);
+
   const refreshHealth = useCallback(
     async (signal?: AbortSignal) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        healthRetryCountRef.current = 0;
+        setHealth({ kind: 'down', onlineStatus: 'offline' });
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+
+      let ownedController: AbortController | null = null;
+      let effectiveSignal = signal;
+      if (!effectiveSignal) {
+        healthAbortRef.current?.abort();
+        ownedController = new AbortController();
+        healthAbortRef.current = ownedController;
+        effectiveSignal = ownedController.signal;
+      }
+
       try {
-        const data = await getHealth(apiClient, signal);
+        const data = await getHealth(apiClient, effectiveSignal);
+        if (effectiveSignal.aborted) {
+          return;
+        }
         if (data.status === 'UP' && data.database?.status === 'UP') {
-          setHealth({ kind: 'up', data });
+          healthRetryCountRef.current = 0;
+          setHealth({ kind: 'up', onlineStatus: 'online', data });
         } else {
-          setHealth({ kind: 'down' });
+          healthRetryCountRef.current = 0;
+          setHealth({ kind: 'down', onlineStatus: 'server-unavailable' });
         }
       } catch (error) {
-        if (isAbortError(error)) {
+        if (isAbortError(error) || effectiveSignal.aborted) {
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          healthRetryCountRef.current = 0;
+          setHealth({ kind: 'down', onlineStatus: 'offline' });
           return;
         }
         const httpStatus = error instanceof ApiError && error.status > 0 ? error.status : undefined;
-        setHealth({ kind: 'down', httpStatus });
+        const attempt = healthRetryCountRef.current;
+        if (attempt < HEALTH_RETRY_DELAYS_MS.length && typeof window !== 'undefined') {
+          healthRetryCountRef.current = attempt + 1;
+          setHealth({ kind: 'checking', onlineStatus: 'reconnecting' });
+          const delay = HEALTH_RETRY_DELAYS_MS[attempt]!;
+          if (healthRetryTimerRef.current !== null) {
+            window.clearTimeout(healthRetryTimerRef.current);
+          }
+          healthRetryTimerRef.current = window.setTimeout(() => {
+            healthRetryTimerRef.current = null;
+            void refreshHealthRef.current();
+          }, delay);
+          return;
+        }
+        healthRetryCountRef.current = 0;
+        setHealth({ kind: 'down', onlineStatus: 'server-unavailable', httpStatus });
       }
     },
     [apiClient],
   );
+
+  useEffect(() => {
+    refreshHealthRef.current = refreshHealth;
+  }, [refreshHealth]);
 
   const refreshCounters = useCallback(
     async (signal?: AbortSignal) => {
@@ -371,6 +469,65 @@ export function useWorkspaceController() {
     },
     [apiClient],
   );
+
+  const refreshLendingPolicy = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const rawPolicy = await getLendingPolicy(apiClient, signal);
+        if (
+          rawPolicy &&
+          Array.isArray(rawPolicy.allowedDurationsMinutes) &&
+          rawPolicy.allowedDurationsMinutes.length > 0 &&
+          typeof rawPolicy.maxLoanDurationMinutes === 'number'
+        ) {
+          setLendingPolicy(rawPolicy);
+        }
+      } catch (error) {
+        if (!isAbortError(error)) {
+          // Non-fatal on background probe; preserve last valid lending policy.
+        }
+      }
+    },
+    [apiClient],
+  );
+
+  const prevTabForPolicyRef = useRef<WorkspaceTab>(activeTab);
+  useEffect(() => {
+    if (prevTabForPolicyRef.current === activeTab) {
+      return undefined;
+    }
+    prevTabForPolicyRef.current = activeTab;
+    if (activeTab !== 'lending' && activeTab !== 'staff') {
+      return undefined;
+    }
+    const controller = new AbortController();
+    async function syncPolicyOnTabEntry() {
+      try {
+        const rawPolicy = await getLendingPolicy(apiClient, controller.signal);
+        if (
+          !controller.signal.aborted &&
+          rawPolicy &&
+          Array.isArray(rawPolicy.allowedDurationsMinutes) &&
+          rawPolicy.allowedDurationsMinutes.length > 0 &&
+          typeof rawPolicy.maxLoanDurationMinutes === 'number'
+        ) {
+          setLendingPolicy(rawPolicy);
+        }
+      } catch (error) {
+        if (!isAbortError(error)) {
+          // Non-fatal on background probe; preserve last valid lending policy.
+        }
+      }
+    }
+    void syncPolicyOnTabEntry();
+    return () => {
+      controller.abort();
+    };
+  }, [activeTab, apiClient]);
+
+  useEffect(() => {
+    refreshHealthRef.current = refreshHealth;
+  }, [refreshHealth]);
 
   const refreshStudentState = useCallback(
     async (targetCode?: string | null, signal?: AbortSignal, expectedGen?: number) => {
@@ -420,13 +577,91 @@ export function useWorkspaceController() {
       }
 
       if (lendingResult.status === 'fulfilled') {
-        if (!isStale()) {
-          setLendingStatus(lendingResult.value);
+        const value = lendingResult.value;
+        if (
+          !isStale() &&
+          value &&
+          typeof value === 'object' &&
+          !Array.isArray(value) &&
+          'activeHold' in value &&
+          'activeLoan' in value &&
+          Array.isArray(value.history)
+        ) {
+          setLendingStatus(value);
         }
       }
     },
     [apiClient, auth.isProvided, auth.status],
   );
+
+  const showSseToast = useCallback((kind: ActionBanner['kind'], message: string) => {
+    const nextBanner: ActionBanner = { kind, message };
+    setActionBanner(nextBanner);
+    if (typeof window !== 'undefined') {
+      if (sseToastTimerRef.current !== null) {
+        window.clearTimeout(sseToastTimerRef.current);
+      }
+      sseToastTimerRef.current = window.setTimeout(() => {
+        sseToastTimerRef.current = null;
+        setActionBanner((prev) => (prev === nextBanner ? null : prev));
+      }, 6_000);
+    }
+  }, []);
+
+  const handleLendingSseEvent = useCallback(
+    (event: LendingSseEvent) => {
+      void refreshStudentState(activeStudentCodeRef.current || undefined);
+      void refreshCounters();
+
+      const lendingCopy = tRef.current.lending;
+      const counter = event.counterCode ?? '';
+      const serial = event.batterySerial ?? '';
+
+      switch (event.eventType) {
+        case 'LOAN_CHECKED_OUT':
+          showSseToast('success', lendingCopy.sseToastCheckedOut(serial, counter));
+          break;
+        case 'HOLD_EXPIRED':
+          showSseToast('info', lendingCopy.sseToastHoldExpired(counter));
+          break;
+        case 'HOLD_CANCELLED':
+          showSseToast('info', lendingCopy.sseToastHoldCancelled(counter));
+          break;
+        case 'LOAN_RETURNED':
+          showSseToast('success', lendingCopy.sseToastLoanReturned(counter));
+          break;
+        case 'LOAN_SWAPPED':
+          showSseToast('info', lendingCopy.sseToastLoanSwapped(serial, counter));
+          break;
+        case 'LOAN_EXTENDED':
+          showSseToast('success', lendingCopy.sseToastLoanExtended(counter));
+          break;
+        case 'HOLD_CREATED':
+        case 'LOAN_OVERDUE':
+          break;
+      }
+    },
+    [refreshCounters, refreshStudentState, showSseToast],
+  );
+
+  const handleLendingSseResync = useCallback(() => {
+    void refreshStudentState(activeStudentCodeRef.current || undefined);
+    void refreshCounters();
+  }, [refreshCounters, refreshStudentState]);
+
+  const sseSyncEnabled =
+    auth.isProvided && auth.status === 'authenticated' && auth.user?.role !== 'STAFF';
+  const sseSessionKey = `${auth.status}:${auth.user?.username ?? 'anon'}:${auth.user?.role ?? 'none'}`;
+
+  useLendingSseSync({
+    enabled: sseSyncEnabled,
+    sessionKey: sseSessionKey,
+    getAuthToken: () => authTokenRef.current,
+    refreshAuth: refreshAiAuthToken,
+    getLanguage: () => languageRef.current,
+    onEvent: handleLendingSseEvent,
+    onResync: handleLendingSseResync,
+  });
 
   // Sync workspace state with AuthContext when mounted inside AuthProvider.
   useEffect(() => {
@@ -498,38 +733,111 @@ export function useWorkspaceController() {
     const controller = new AbortController();
 
     async function probeInitialStartup() {
-      const [healthRes, countersRes] = await Promise.allSettled([
+      const [healthRes, countersRes, policyRes] = await Promise.allSettled([
         getHealth(apiClient, controller.signal),
         getCounters(undefined, apiClient, controller.signal),
+        getLendingPolicy(apiClient, controller.signal),
       ]);
 
       if (controller.signal.aborted) {
         return;
       }
 
-      if (healthRes.status === 'fulfilled') {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setHealth({ kind: 'down', onlineStatus: 'offline' });
+      } else if (healthRes.status === 'fulfilled') {
         const data = healthRes.value;
         if (data.status === 'UP' && data.database?.status === 'UP') {
-          setHealth({ kind: 'up', data });
+          setHealth({ kind: 'up', onlineStatus: 'online', data });
         } else {
-          setHealth({ kind: 'down' });
+          setHealth({ kind: 'down', onlineStatus: 'server-unavailable' });
         }
       } else if (!isAbortError(healthRes.reason)) {
         const httpStatus =
           healthRes.reason instanceof ApiError && healthRes.reason.status > 0
             ? healthRes.reason.status
             : undefined;
-        setHealth({ kind: 'down', httpStatus });
+        setHealth({ kind: 'down', onlineStatus: 'server-unavailable', httpStatus });
       }
 
       if (countersRes.status === 'fulfilled') {
         setCounters(countersRes.value);
       }
+      if (policyRes.status === 'fulfilled') {
+        const rawPolicy = policyRes.value;
+        if (
+          rawPolicy &&
+          Array.isArray(rawPolicy.allowedDurationsMinutes) &&
+          rawPolicy.allowedDurationsMinutes.length > 0 &&
+          typeof rawPolicy.maxLoanDurationMinutes === 'number'
+        ) {
+          setLendingPolicy(rawPolicy);
+        }
+      }
     }
 
     void probeInitialStartup();
-    return () => controller.abort();
-  }, [apiClient]);
+
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return () => controller.abort();
+    }
+
+    const startPollingIfVisible = () => {
+      if (document.hidden || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return;
+      }
+      if (healthPollTimerRef.current !== null) {
+        window.clearInterval(healthPollTimerRef.current);
+      }
+      healthPollTimerRef.current = window.setInterval(() => {
+        if (!document.hidden) {
+          void refreshHealth();
+        }
+      }, HEALTH_POLL_INTERVAL_MS);
+    };
+
+    const handleOffline = () => {
+      clearHealthTimers();
+      healthAbortRef.current?.abort();
+      healthRetryCountRef.current = 0;
+      setHealth({ kind: 'down', onlineStatus: 'offline' });
+    };
+
+    const handleOnline = () => {
+      healthRetryCountRef.current = 0;
+      setHealth({ kind: 'checking', onlineStatus: 'reconnecting' });
+      void refreshHealth();
+      startPollingIfVisible();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        clearHealthTimers();
+        healthAbortRef.current?.abort();
+      } else {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setHealth({ kind: 'down', onlineStatus: 'offline' });
+          return;
+        }
+        void refreshHealth();
+        startPollingIfVisible();
+      }
+    };
+
+    startPollingIfVisible();
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      controller.abort();
+      healthAbortRef.current?.abort();
+      clearHealthTimers();
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [apiClient, clearHealthTimers, refreshHealth]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -696,9 +1004,15 @@ export function useWorkspaceController() {
   }, []);
 
   const triggerRetryHealth = useCallback(() => {
-    setHealth({ kind: 'checking' });
+    clearHealthTimers();
+    healthRetryCountRef.current = HEALTH_RETRY_DELAYS_MS.length;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setHealth({ kind: 'down', onlineStatus: 'offline' });
+      return;
+    }
+    setHealth({ kind: 'checking', onlineStatus: 'reconnecting' });
     void refreshHealth();
-  }, [refreshHealth]);
+  }, [clearHealthTimers, refreshHealth]);
 
   const applyAiStateChanges = useCallback(
     (stateChanged: readonly string[]) => {
@@ -743,7 +1057,9 @@ export function useWorkspaceController() {
     logoutStaff,
     counters,
     countersLoading,
+    lendingPolicy,
     refreshCounters,
+    refreshLendingPolicy,
     activeDesk,
     setActiveDesk,
     lendingStatus,

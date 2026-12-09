@@ -18,15 +18,17 @@ import type {
   BatteryUnitDto,
   BatteryUnitStatus,
   BuildingSummary,
+  ChangePasswordRequest,
   CounterSummary,
   CurrentShiftsResponse,
   DeskNode,
   DeskSessionResponse,
+  FloorMapResponse,
   ForgotPasswordRequest,
   ForgotPasswordResponse,
-  GoogleAuthRequest,
   HealthResponse,
   HoldResponse,
+  LendingPolicyResponse,
   LendingStatusResponse,
   LoanResponse,
   LoanStatus,
@@ -35,8 +37,11 @@ import type {
   MeResponse,
   RawBuildingSummary,
   RegisterRequest,
+  RegisterResponse,
   ReportableDeskStatus,
   ReportTriageStatus,
+  ResendVerificationRequest,
+  ResendVerificationResponse,
   ResetPasswordRequest,
   ResetPasswordResponse,
   ReturnedUnitStatus,
@@ -45,18 +50,74 @@ import type {
   RoomsQueryParams,
   RoomsQueryResult,
   RoomSummary,
+  SessionProbeResponse,
   SetupPasswordRequest,
   ShiftCode,
+  StaffCheckoutPreview,
   StaffHoldView,
   StaffLendingSettingsView,
   StaffLoanLookupView,
   StaffLoginResponse,
+  UpdateProfileRequest,
+  VerifyEmailRequest,
+  VerifyEmailResponse,
 } from './types';
 
 export const STUDENT_CODE_REGEX = /^(20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$/;
+export const HUST_STUDENT_CODE_REGEX = /^20[1-3][0-9]{5}$/;
+export const DEFAULT_ALLOWED_HUST_EMAIL_DOMAINS: readonly string[] = ['sis.hust.edu.vn'];
 
 export function isValidStudentCode(value: string): boolean {
   return STUDENT_CODE_REGEX.test(value.trim());
+}
+
+export function isValidHustStudentCode(value: string): boolean {
+  return HUST_STUDENT_CODE_REGEX.test(value.trim());
+}
+
+export function isEmailLocalPartMatchingStudentCode(
+  email: string,
+  studentCode: string,
+): boolean {
+  const normalizedCode = studentCode.trim();
+  if (!HUST_STUDENT_CODE_REGEX.test(normalizedCode)) {
+    return false;
+  }
+  const normalizedEmail = email.trim();
+  const atIndex = normalizedEmail.indexOf('@');
+  if (
+    atIndex <= 0 ||
+    atIndex >= normalizedEmail.length - 1 ||
+    normalizedEmail.indexOf('@', atIndex + 1) !== -1
+  ) {
+    return false;
+  }
+  const localPart = normalizedEmail.slice(0, atIndex).trim().toLowerCase();
+  const plusIndex = localPart.indexOf('+');
+  // Strip Exchange Online +tag subaddressing so attacker+235768@... cannot spoof another student.
+  const baseLocalPart = plusIndex >= 0 ? localPart.slice(0, plusIndex) : localPart;
+  const lastSix = normalizedCode.slice(2);
+  return baseLocalPart.includes(lastSix);
+}
+
+export function isAllowedHustEmailDomain(
+  email: string,
+  allowedDomains?: readonly string[],
+): boolean {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || normalized.includes('#ext#')) {
+    return false;
+  }
+  const atIndex = normalized.indexOf('@');
+  if (atIndex <= 0 || atIndex >= normalized.length - 1 || normalized.indexOf('@', atIndex + 1) !== -1) {
+    return false;
+  }
+  const domain = normalized.slice(atIndex + 1);
+  const candidates =
+    allowedDomains && allowedDomains.length > 0
+      ? allowedDomains
+      : DEFAULT_ALLOWED_HUST_EMAIL_DOMAINS;
+  return candidates.some((allowed) => allowed.trim().toLowerCase() === domain);
 }
 
 // D9: Omit synthetic 'BETWEEN_SHIFTS' or blank shift codes before sending query/body to backend.
@@ -159,11 +220,73 @@ export function logout(
   });
 }
 
+export function getAuthSession(
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<SessionProbeResponse> {
+  return client.request<SessionProbeResponse>('/v1/auth/session', {
+    signal,
+    skipAuthRefresh: true,
+  });
+}
+
 export function getAuthMe(
   client: ApiClient = apiClient,
   signal?: AbortSignal,
 ): Promise<MeResponse> {
   return client.request<MeResponse>('/v1/auth/me', { signal });
+}
+
+export function updateProfile(
+  payload: UpdateProfileRequest,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<MeResponse> {
+  return client.request<MeResponse>('/v1/auth/me', {
+    method: 'PATCH',
+    body: { displayName: payload.displayName.trim() },
+    signal,
+  });
+}
+
+export function changePassword(
+  payload: ChangePasswordRequest,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<AuthResponse> {
+  return client.request<AuthResponse>('/v1/auth/change-password', {
+    method: 'POST',
+    body: {
+      currentPassword: payload.currentPassword,
+      newPassword: payload.newPassword,
+    },
+    signal,
+  });
+}
+
+export function uploadAvatar(
+  file: Blob,
+  filename = 'avatar.jpg',
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<MeResponse> {
+  const formData = new FormData();
+  formData.append('file', file, filename);
+  return client.request<MeResponse>('/v1/auth/me/avatar', {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+}
+
+export function deleteAvatar(
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<MeResponse> {
+  return client.request<MeResponse>('/v1/auth/me/avatar', {
+    method: 'DELETE',
+    signal,
+  });
 }
 
 export function getAuthProviders(
@@ -177,39 +300,46 @@ export function registerAccount(
   payload: RegisterRequest,
   client: ApiClient = apiClient,
   signal?: AbortSignal,
-): Promise<AuthResponse> {
+): Promise<RegisterResponse> {
   const username = payload.username?.trim();
   const studentCode = payload.studentCode?.trim();
-  const email = payload.email?.trim();
-  return client.request<AuthResponse>('/v1/auth/register', {
+  const email = payload.email.trim();
+  return client.request<RegisterResponse>('/v1/auth/register', {
     method: 'POST',
     body: {
       ...(username ? { username } : {}),
       ...(studentCode ? { studentCode } : {}),
       displayName: payload.displayName.trim(),
-      ...(email ? { email } : {}),
+      email,
       password: payload.password,
     },
     signal,
   });
 }
 
-export function signInWithGoogle(
-  payload: GoogleAuthRequest,
+export function verifyEmail(
+  payload: VerifyEmailRequest,
   client: ApiClient = apiClient,
   signal?: AbortSignal,
-): Promise<AuthResponse> {
-  const idToken = payload.idToken?.trim();
-  const sandboxEmail = payload.sandboxEmail?.trim();
-  const sandboxName = payload.sandboxName?.trim();
-  const sandboxSub = payload.sandboxSub?.trim();
-  return client.request<AuthResponse>('/v1/auth/google', {
+): Promise<VerifyEmailResponse> {
+  return client.request<VerifyEmailResponse>('/v1/auth/verify-email', {
     method: 'POST',
     body: {
-      ...(idToken ? { idToken } : {}),
-      ...(sandboxEmail ? { sandboxEmail } : {}),
-      ...(sandboxName ? { sandboxName } : {}),
-      ...(sandboxSub ? { sandboxSub } : {}),
+      token: payload.token.trim(),
+    },
+    signal,
+  });
+}
+
+export function resendVerification(
+  payload: ResendVerificationRequest,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<ResendVerificationResponse> {
+  return client.request<ResendVerificationResponse>('/v1/auth/resend-verification', {
+    method: 'POST',
+    body: {
+      identifier: payload.identifier.trim(),
     },
     signal,
   });
@@ -368,6 +498,23 @@ export function getRoomMap(
   });
 }
 
+export function getFloorMap(
+  buildingCode: string,
+  floorNumber: number,
+  shiftCode?: string | null,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<FloorMapResponse> {
+  return client.request<FloorMapResponse>('/v1/rooms/floor-map', {
+    query: {
+      buildingCode,
+      floorNumber,
+      shiftCode: sanitizeShiftCode(shiftCode),
+    },
+    signal,
+  });
+}
+
 function normalizeOptionalStudentCode(studentCode?: string | null): string | undefined {
   if (!studentCode) {
     return undefined;
@@ -469,12 +616,20 @@ export function getCounters(
   });
 }
 
+export function getLendingPolicy(
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<LendingPolicyResponse> {
+  return client.request<LendingPolicyResponse>('/v1/lending/policy', { signal });
+}
+
 export function createHold(
   payload: {
     readonly counterId: number;
     readonly studentCode?: string | null;
     readonly needExtensionCord: boolean;
     readonly laptopBatteryPercent?: number;
+    readonly requestedLoanMinutes?: number;
   },
   client: ApiClient = apiClient,
   signal?: AbortSignal,
@@ -489,6 +644,9 @@ export function createHold(
       needExtensionCord: payload.needExtensionCord,
       ...(payload.laptopBatteryPercent !== undefined
         ? { laptopBatteryPercent: payload.laptopBatteryPercent }
+        : {}),
+      ...(payload.requestedLoanMinutes !== undefined
+        ? { requestedLoanMinutes: payload.requestedLoanMinutes }
         : {}),
     },
     signal,
@@ -586,12 +744,50 @@ export function lookupStaffLoans(
   });
 }
 
+export function getStaffCheckoutPreview(
+  params: {
+    readonly counterId: number;
+    readonly studentCodeOrQr: string;
+    readonly holdId?: number;
+    readonly needExtensionCord?: boolean;
+    readonly requestedLoanMinutes?: number;
+  },
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<StaffCheckoutPreview> {
+  return client.request<StaffCheckoutPreview>('/v1/staff/checkout-preview', {
+    staffAuth: true,
+    query: {
+      counterId: params.counterId,
+      studentCodeOrQr: params.studentCodeOrQr.trim(),
+      holdId: params.holdId,
+      needExtensionCord: params.needExtensionCord,
+      requestedLoanMinutes: params.requestedLoanMinutes,
+    },
+    signal,
+  });
+}
+
+export function staffCancelHold(
+  holdId: number,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<HoldResponse> {
+  return client.request<HoldResponse>(`/v1/staff/holds/${holdId}/cancel`, {
+    method: 'POST',
+    staffAuth: true,
+    signal,
+  });
+}
+
 export function staffCheckoutLoan(
   payload: {
     readonly studentCodeOrQr: string;
     readonly counterId: number;
     readonly holdId?: number;
     readonly needExtensionCord?: boolean;
+    readonly requestedLoanMinutes?: number;
+    readonly expectedBatteryUnitId?: number;
   },
   client: ApiClient = apiClient,
   signal?: AbortSignal,

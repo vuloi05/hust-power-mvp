@@ -1,14 +1,28 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { isAbortError, isValidStudentCode } from '../../api';
+import {
+  isAbortError,
+  isAllowedHustEmailDomain,
+  isEmailLocalPartMatchingStudentCode,
+  isValidHustStudentCode,
+} from '../../api';
 import { ApiError } from '../../api/problemDetail';
-import type { AuthProvidersResponse, GoogleAuthRequest, UserRole } from '../../api/types';
-import { GoogleBrandMark, HustPowerLogo, Icon } from '../../components/Icon';
-import { translateProblemError, useI18n, type ThemeMode } from '../../i18n';
+import type {
+  AuthProvidersResponse,
+  RegisterResponse,
+  UserRole,
+} from '../../api/types';
+import { HustPowerLogo, Icon } from '../../components/Icon';
+import { useI18n, type ThemeMode } from '../../i18n';
 import { Link, Navigate, sanitizeNextPath, useNavigate, useSearchParams } from '../../router';
 import { LanguageSwitcher } from '../workspace/LanguageSwitcher';
 import { ThemeToggle } from '../workspace/ThemeToggle';
 import { getRoleHomeRoute, useAuth } from './AuthContext';
-import { GoogleSandboxModal } from './GoogleSandboxModal';
+import {
+  resolveAuthUiError,
+  toAuthUiError,
+  type AuthUiError,
+  type AuthValidationKey,
+} from './authUiError';
 
 export interface LoginPageProps {
   readonly theme: ThemeMode;
@@ -17,50 +31,18 @@ export interface LoginPageProps {
 
 type AuthTabMode = 'login' | 'register';
 
-const OAUTH_NEXT_STORAGE_KEY = 'powerlink.oauth.next';
+interface PendingVerificationState {
+  readonly response: RegisterResponse;
+  readonly identifier: string;
+}
+
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const DEFAULT_PROVIDERS: AuthProvidersResponse = {
-  googleEnabled: false,
-  googleMode: 'disabled',
   registrationEnabled: true,
   demoQuickLoginEnabled: false,
+  allowedEmailDomains: ['sis.hust.edu.vn'],
 };
-
-function storeOAuthNext(nextPath: string | null): void {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      if (nextPath) {
-        window.sessionStorage.setItem(OAUTH_NEXT_STORAGE_KEY, nextPath);
-      } else {
-        window.sessionStorage.removeItem(OAUTH_NEXT_STORAGE_KEY);
-      }
-    }
-  } catch {
-    // Ignore storage write errors in restricted contexts.
-  }
-}
-
-function readStoredOAuthNext(): string | null {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      return sanitizeNextPath(window.sessionStorage.getItem(OAUTH_NEXT_STORAGE_KEY));
-    }
-  } catch {
-    // Ignore storage read errors in restricted contexts.
-  }
-  return null;
-}
-
-function clearStoredOAuthNext(): void {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.removeItem(OAUTH_NEXT_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage remove errors in restricted contexts.
-  }
-}
 
 export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
   const { t } = useI18n();
@@ -86,25 +68,27 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [unverifiedLoginIdentifier, setUnverifiedLoginIdentifier] = useState<string | null>(null);
+  const [loginResendNotice, setLoginResendNotice] = useState<boolean>(false);
+  const [loginResendSandboxToken, setLoginResendSandboxToken] = useState<string | null>(null);
 
-  // Quick Register form state
+  // Register form state
   const [regDisplayName, setRegDisplayName] = useState<string>('');
   const [regStudentCode, setRegStudentCode] = useState<string>('');
   const [regEmail, setRegEmail] = useState<string>('');
   const [regPassword, setRegPassword] = useState<string>('');
   const [regConfirmPassword, setRegConfirmPassword] = useState<string>('');
   const [showRegPassword, setShowRegPassword] = useState<boolean>(false);
-
-  // Google sandbox modal state
-  const [isSandboxOpen, setIsSandboxOpen] = useState<boolean>(false);
+  const [pendingVerification, setPendingVerification] =
+    useState<PendingVerificationState | null>(null);
+  const [regResendNotice, setRegResendNotice] = useState<boolean>(false);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isResending, setIsResending] = useState<boolean>(false);
   const submittingRef = useRef<boolean>(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isRateLimitError, setIsRateLimitError] = useState<boolean>(false);
+  const [uiError, setUiError] = useState<AuthUiError | null>(null);
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number>(0);
 
-  const oauthParam = searchParams.get('oauth');
   const fetchAuthProviders = auth.fetchAuthProviders;
 
   useEffect(() => {
@@ -141,12 +125,6 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
     return () => window.clearInterval(timer);
   }, [retryAfterSeconds]);
 
-  useEffect(() => {
-    if (auth.status === 'authenticated' && auth.user) {
-      clearStoredOAuthNext();
-    }
-  }, [auth.status, auth.user]);
-
   if (auth.status === 'loading') {
     return (
       <div className="pl-auth-shell">
@@ -161,41 +139,44 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
   }
 
   if (auth.status === 'authenticated' && auth.user) {
-    const safeNext = sanitizeNextPath(searchParams.get('next')) ?? readStoredOAuthNext();
+    const safeNext = sanitizeNextPath(searchParams.get('next'));
     const destination = safeNext ?? getRoleHomeRoute(auth.user.role);
     return <Navigate to={destination} replace />;
   }
 
   const resolveDestination = (role: UserRole): string => {
-    const safeNext = sanitizeNextPath(searchParams.get('next')) ?? readStoredOAuthNext();
-    clearStoredOAuthNext();
+    const safeNext = sanitizeNextPath(searchParams.get('next'));
     return safeNext ?? getRoleHomeRoute(role);
   };
 
-  const handleAuthError = (error: unknown) => {
+  const handleAuthError = (error: unknown, overrideKey?: AuthValidationKey) => {
     if (error instanceof ApiError && error.code === 'RATE_LIMIT_EXCEEDED') {
       const waitSec = error.retryAfterSeconds ?? 30;
       setRetryAfterSeconds(waitSec);
-      setIsRateLimitError(true);
-    } else {
-      setIsRateLimitError(false);
     }
-    setErrorMessage(translateProblemError(t, error));
+    setUiError(overrideKey ? { kind: 'key', key: overrideKey } : toAuthUiError(error));
   };
 
   const performSignIn = async (targetUser: string, targetPass: string) => {
-    if (submittingRef.current || isSubmitting || retryAfterSeconds > 0) {
+    if (submittingRef.current || isSubmitting || isResending || retryAfterSeconds > 0) {
       return;
     }
     submittingRef.current = true;
-    setIsRateLimitError(false);
-    setErrorMessage(null);
+    setUiError(null);
+    setUnverifiedLoginIdentifier(null);
+    setLoginResendNotice(false);
+    setLoginResendSandboxToken(null);
     setIsSubmitting(true);
     try {
       const signedInUser = await auth.signIn(targetUser, targetPass);
       navigate(resolveDestination(signedInUser.role), { replace: true });
     } catch (error) {
-      handleAuthError(error);
+      if (error instanceof ApiError && error.code === 'EMAIL_NOT_VERIFIED') {
+        setUnverifiedLoginIdentifier(targetUser.trim());
+        handleAuthError(error, 'auth.emailNotVerifiedBanner');
+      } else {
+        handleAuthError(error);
+      }
     } finally {
       submittingRef.current = false;
       setIsSubmitting(false);
@@ -209,6 +190,7 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
       !password ||
       submittingRef.current ||
       isSubmitting ||
+      isResending ||
       retryAfterSeconds > 0
     ) {
       return;
@@ -216,9 +198,34 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
     void performSignIn(username, password);
   };
 
+  const handleResendFromLogin = async () => {
+    if (
+      !unverifiedLoginIdentifier ||
+      submittingRef.current ||
+      isSubmitting ||
+      isResending ||
+      retryAfterSeconds > 0
+    ) {
+      return;
+    }
+    submittingRef.current = true;
+    setLoginResendNotice(false);
+    setIsResending(true);
+    try {
+      const res = await auth.resendVerification(unverifiedLoginIdentifier);
+      setLoginResendNotice(true);
+      setLoginResendSandboxToken(res.sandboxPreviewToken?.trim() || null);
+    } catch (error) {
+      handleAuthError(error);
+    } finally {
+      submittingRef.current = false;
+      setIsResending(false);
+    }
+  };
+
   const handleRegisterSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submittingRef.current || isSubmitting || retryAfterSeconds > 0) {
+    if (submittingRef.current || isSubmitting || isResending || retryAfterSeconds > 0) {
       return;
     }
 
@@ -227,53 +234,59 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
     const trimmedEmail = regEmail.trim();
 
     if (trimmedName.length < 2 || trimmedName.length > 120) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationDisplayNameRequired);
+      setUiError({ kind: 'key', key: 'auth.validationDisplayNameRequired' });
       return;
     }
     if (!trimmedStudentCode) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationIdentifierRequired);
+      setUiError({ kind: 'key', key: 'auth.validationIdentifierRequired' });
       return;
     }
-    if (!isValidStudentCode(trimmedStudentCode)) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationStudentCodeInvalid);
+    if (!isValidHustStudentCode(trimmedStudentCode)) {
+      setUiError({ kind: 'key', key: 'auth.validationStudentCodeHust' });
       return;
     }
-    if (trimmedEmail && !EMAIL_PATTERN.test(trimmedEmail)) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationEmailInvalid);
+    if (!trimmedEmail || !EMAIL_PATTERN.test(trimmedEmail)) {
+      setUiError({ kind: 'key', key: 'auth.validationEmailInvalid' });
+      return;
+    }
+    if (!isAllowedHustEmailDomain(trimmedEmail, providers.allowedEmailDomains)) {
+      setUiError({ kind: 'key', key: 'auth.validationEmailDomainInvalid' });
+      return;
+    }
+    if (!isEmailLocalPartMatchingStudentCode(trimmedEmail, trimmedStudentCode)) {
+      setUiError({ kind: 'key', key: 'problem.EMAIL_STUDENT_CODE_MISMATCH' });
       return;
     }
     if (
       regPassword.trim().length === 0 ||
       regPassword.length < 8 ||
-      regPassword.length > 100
+      regPassword.length > 72
     ) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationPasswordLength);
+      setUiError({ kind: 'key', key: 'auth.validationPasswordLength' });
       return;
     }
     if (regPassword !== regConfirmPassword) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationPasswordMismatch);
+      setUiError({ kind: 'key', key: 'auth.validationPasswordMismatch' });
       return;
     }
 
     submittingRef.current = true;
-    setIsRateLimitError(false);
-    setErrorMessage(null);
+    setUiError(null);
+    setRegResendNotice(false);
     setIsSubmitting(true);
     try {
-      // Backend resolveRegistrationCode rejects conflicting username/studentCode; send unified studentCode only.
-      const registeredUser = await auth.registerAccount({
+      const registerResult = await auth.registerAccount({
         displayName: trimmedName,
         studentCode: trimmedStudentCode,
-        email: trimmedEmail || undefined,
+        email: trimmedEmail,
         password: regPassword,
       });
-      navigate(resolveDestination(registeredUser.role), { replace: true });
+      setRegPassword('');
+      setRegConfirmPassword('');
+      setPendingVerification({
+        response: registerResult,
+        identifier: trimmedStudentCode,
+      });
     } catch (error) {
       handleAuthError(error);
     } finally {
@@ -282,49 +295,55 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
     }
   };
 
-  const handleGoogleTrigger = () => {
-    if (submittingRef.current || isSubmitting || retryAfterSeconds > 0) {
-      return;
-    }
-    setIsRateLimitError(false);
-    setErrorMessage(null);
-    if (providers.googleMode === 'oauth2') {
-      storeOAuthNext(sanitizeNextPath(searchParams.get('next')));
-      window.location.assign('/api/v1/auth/google/authorize');
-      return;
-    }
-    if (providers.googleMode === 'sandbox') {
-      setIsSandboxOpen(true);
-    }
-  };
-
-  const handleGoogleSandboxSelect = async (payload: GoogleAuthRequest) => {
-    if (submittingRef.current || isSubmitting || retryAfterSeconds > 0) {
+  const handleResendFromPending = async () => {
+    if (
+      !pendingVerification ||
+      submittingRef.current ||
+      isSubmitting ||
+      isResending ||
+      retryAfterSeconds > 0
+    ) {
       return;
     }
     submittingRef.current = true;
-    setIsRateLimitError(false);
-    setErrorMessage(null);
-    setIsSubmitting(true);
+    setUiError(null);
+    setRegResendNotice(false);
+    setIsResending(true);
     try {
-      const signedInUser = await auth.signInWithGoogle(payload);
-      setIsSandboxOpen(false);
-      navigate(resolveDestination(signedInUser.role), { replace: true });
+      const res = await auth.resendVerification(pendingVerification.identifier);
+      setRegResendNotice(true);
+      setPendingVerification((prev) =>
+        prev
+          ? {
+              ...prev,
+              response: {
+                ...prev.response,
+                sandboxPreviewToken: res.sandboxPreviewToken ?? null,
+                expiresInHours: res.expiresInHours || prev.response.expiresInHours,
+                deliveryMode: res.deliveryMode || prev.response.deliveryMode,
+              },
+            }
+          : null,
+      );
     } catch (error) {
       handleAuthError(error);
     } finally {
       submittingRef.current = false;
-      setIsSubmitting(false);
+      setIsResending(false);
     }
   };
 
   const rateLimited = retryAfterSeconds > 0;
-  const visibleErrorMessage = isRateLimitError && !rateLimited ? null : errorMessage;
-  const activeError =
-    visibleErrorMessage ?? (oauthParam === 'error' ? t.auth.googleAuthError : null);
-  const showGoogleButton =
-    providers.googleEnabled && providers.googleMode !== 'disabled';
+  const isRateLimitError = uiError?.kind === 'problem' && uiError.code === 'RATE_LIMIT_EXCEEDED';
+  const visibleUiError = isRateLimitError && !rateLimited ? null : uiError;
+  const activeError = resolveAuthUiError(
+    t,
+    visibleUiError,
+    rateLimited ? retryAfterSeconds : undefined,
+  );
   const isRegisterActive = providers.registrationEnabled && tabMode === 'register';
+  const busy = isSubmitting || isResending;
+  const sandboxVerifyToken = pendingVerification?.response.sandboxPreviewToken?.trim() || null;
 
   return (
     <div className="pl-auth-shell">
@@ -362,8 +381,10 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                 className={`pl-auth-tab-btn ${!isRegisterActive ? 'is-active' : ''}`.trim()}
                 onClick={() => {
                   setTabMode('login');
-                  setIsRateLimitError(false);
-                  setErrorMessage(null);
+                  setUiError(null);
+                  setUnverifiedLoginIdentifier(null);
+                  setLoginResendNotice(false);
+                  setLoginResendSandboxToken(null);
                 }}
               >
                 {t.auth.tabSignIn}
@@ -376,8 +397,10 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                 className={`pl-auth-tab-btn ${isRegisterActive ? 'is-active' : ''}`.trim()}
                 onClick={() => {
                   setTabMode('register');
-                  setIsRateLimitError(false);
-                  setErrorMessage(null);
+                  setUiError(null);
+                  setUnverifiedLoginIdentifier(null);
+                  setLoginResendNotice(false);
+                  setLoginResendSandboxToken(null);
                 }}
               >
                 {t.auth.tabRegister}
@@ -389,12 +412,37 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
             <div className="pl-ws-action-banner is-error" role="alert">
               <div className="pl-ws-action-banner-copy">
                 <Icon name="pl-alert" size={16} />
-                <span>
-                  {rateLimited
-                    ? `${t.problemCodes.RATE_LIMIT_EXCEEDED} ${t.problemCodes.rateLimitRetryAfter(retryAfterSeconds)}`
-                    : activeError}
-                </span>
+                <span>{activeError}</span>
               </div>
+              {!isRegisterActive && unverifiedLoginIdentifier && (
+                <button
+                  type="button"
+                  className="pl-btn pl-ws-banner-cta"
+                  disabled={busy || rateLimited}
+                  onClick={() => void handleResendFromLogin()}
+                >
+                  {isResending
+                    ? t.auth.verifyEmailResendingButton
+                    : t.auth.verifyEmailResendButton}
+                </button>
+              )}
+            </div>
+          )}
+
+          {!isRegisterActive && loginResendNotice && (
+            <div className="pl-ws-action-banner is-info" role="status" aria-live="polite">
+              <div className="pl-ws-action-banner-copy">
+                <Icon name="pl-check" size={16} />
+                <span>{t.auth.verifyEmailResentNotice}</span>
+              </div>
+              {loginResendSandboxToken && (
+                <Link
+                  to={`/verify-email?token=${encodeURIComponent(loginResendSandboxToken)}`}
+                  className="pl-btn pl-btn-primary pl-ws-banner-cta"
+                >
+                  {t.auth.verifyEmailSandboxLink}
+                </Link>
+              )}
             </div>
           )}
 
@@ -418,9 +466,14 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                 </div>
 
                 <div className="pl-ws-form-row">
-                  <label htmlFor={passwordId} className="pl-ws-label">
-                    {t.auth.passwordLabel}
-                  </label>
+                  <div className="pl-auth-label-row">
+                    <label htmlFor={passwordId} className="pl-ws-label">
+                      {t.auth.passwordLabel}
+                    </label>
+                    <Link to="/forgot-password" className="pl-auth-forgot-link">
+                      {t.auth.forgotPasswordLink}
+                    </Link>
+                  </div>
                   <div className="pl-auth-password-wrap">
                     <input
                       id={passwordId}
@@ -441,17 +494,12 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                       <Icon name={showPassword ? 'pl-eye-off' : 'pl-eye'} size={16} />
                     </button>
                   </div>
-                  <div className="pl-auth-forgot-row">
-                    <Link to="/forgot-password" className="pl-auth-forgot-link">
-                      {t.auth.forgotPasswordLink}
-                    </Link>
-                  </div>
                 </div>
 
                 <button
                   type="submit"
                   className="pl-btn pl-btn-primary pl-ws-full-btn"
-                  disabled={isSubmitting || rateLimited}
+                  disabled={busy || rateLimited}
                 >
                   <Icon name="pl-user" size={16} />
                   <span>
@@ -459,24 +507,90 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                   </span>
                 </button>
               </form>
-
-              {showGoogleButton && (
-                <>
-                  <div className="pl-auth-divider" aria-hidden="true">
-                    <span>{t.auth.orDivider}</span>
+            </div>
+          ) : pendingVerification ? (
+            <div id={registerPanelId} role="tabpanel" className="pl-auth-panel-body">
+              <div className="pl-ws-action-banner is-info" role="status" aria-live="polite">
+                <div className="pl-ws-action-banner-copy">
+                  <Icon name="pl-check" size={16} />
+                  <div>
+                    <strong>{t.auth.verifyEmailPendingTitle}</strong>
+                    <p className="pl-note pl-ws-compact-note">
+                      {t.auth.verifyEmailUniformPendingMessage}
+                    </p>
                   </div>
+                </div>
+              </div>
 
-                  <button
-                    type="button"
-                    className="pl-btn pl-auth-google-btn pl-ws-full-btn"
-                    disabled={isSubmitting || rateLimited}
-                    onClick={handleGoogleTrigger}
-                  >
-                    <GoogleBrandMark size={18} />
-                    <span>{t.auth.continueWithGoogle}</span>
-                  </button>
-                </>
+              {regResendNotice && (
+                <div className="pl-ws-action-banner is-success" role="status" aria-live="polite">
+                  <div className="pl-ws-action-banner-copy">
+                    <Icon name="pl-check" size={16} />
+                    <span>{t.auth.verifyEmailResentNotice}</span>
+                  </div>
+                </div>
               )}
+
+              {sandboxVerifyToken && (
+                <div
+                  className="pl-auth-reset-preview"
+                  role="region"
+                  aria-label={t.auth.verifyEmailSandboxTitle}
+                >
+                  <span className="pl-ws-label">{t.auth.verifyEmailSandboxTitle}</span>
+                  <Link
+                    to={`/verify-email?token=${encodeURIComponent(sandboxVerifyToken)}`}
+                    className="pl-btn pl-btn-primary pl-ws-full-btn"
+                  >
+                    <Icon name="pl-check" size={16} />
+                    <span>{t.auth.verifyEmailSandboxLink}</span>
+                  </Link>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="pl-btn pl-ws-full-btn"
+                disabled={busy || rateLimited}
+                onClick={() => void handleResendFromPending()}
+              >
+                <Icon name="pl-refresh" size={16} />
+                <span>
+                  {isResending
+                    ? t.auth.verifyEmailResendingButton
+                    : rateLimited
+                      ? `${t.auth.verifyEmailResendButton} (${retryAfterSeconds}s)`
+                      : t.auth.verifyEmailResendButton}
+                </span>
+              </button>
+
+              <div className="pl-auth-reset-actions">
+                <button
+                  type="button"
+                  className="pl-btn pl-ws-compact-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setTabMode('login');
+                    setPendingVerification(null);
+                    setRegResendNotice(false);
+                    setUiError(null);
+                  }}
+                >
+                  {t.auth.backToSignIn}
+                </button>
+                <button
+                  type="button"
+                  className="pl-btn pl-ws-compact-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setPendingVerification(null);
+                    setRegResendNotice(false);
+                    setUiError(null);
+                  }}
+                >
+                  {t.auth.verifyEmailUseDifferentAccount}
+                </button>
+              </div>
             </div>
           ) : (
             <div id={registerPanelId} role="tabpanel" className="pl-auth-panel-body">
@@ -506,13 +620,14 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                   <input
                     id={regStudentCodeId}
                     type="text"
+                    inputMode="numeric"
                     className="pl-ws-input pl-tabular"
                     value={regStudentCode}
                     onChange={(event) => setRegStudentCode(event.target.value)}
                     placeholder={t.auth.studentCodePlaceholder}
                     aria-describedby={regStudentCodeHintId}
                     autoComplete="username"
-                    maxLength={20}
+                    maxLength={8}
                     required
                   />
                   <span id={regStudentCodeHintId} className="pl-note pl-ws-compact-note">
@@ -522,7 +637,7 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
 
                 <div className="pl-ws-form-row">
                   <label htmlFor={regEmailId} className="pl-ws-label">
-                    {t.auth.emailLabel}
+                    {t.auth.emailRequiredLabel}
                   </label>
                   <input
                     id={regEmailId}
@@ -533,6 +648,7 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                     placeholder={t.auth.emailPlaceholder}
                     autoComplete="email"
                     maxLength={160}
+                    required
                   />
                 </div>
 
@@ -549,7 +665,7 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                       onChange={(event) => setRegPassword(event.target.value)}
                       autoComplete="new-password"
                       minLength={8}
-                      maxLength={100}
+                      maxLength={72}
                       required
                     />
                     <button
@@ -576,7 +692,7 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                     onChange={(event) => setRegConfirmPassword(event.target.value)}
                     autoComplete="new-password"
                     minLength={8}
-                    maxLength={100}
+                    maxLength={72}
                     required
                   />
                 </div>
@@ -584,7 +700,7 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                 <button
                   type="submit"
                   className="pl-btn pl-btn-primary pl-ws-full-btn"
-                  disabled={isSubmitting || rateLimited}
+                  disabled={busy || rateLimited}
                 >
                   <Icon name="pl-check" size={16} />
                   <span>
@@ -592,41 +708,10 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                   </span>
                 </button>
               </form>
-
-              {showGoogleButton && (
-                <>
-                  <div className="pl-auth-divider" aria-hidden="true">
-                    <span>{t.auth.orDivider}</span>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="pl-btn pl-auth-google-btn pl-ws-full-btn"
-                    disabled={isSubmitting || rateLimited}
-                    onClick={handleGoogleTrigger}
-                  >
-                    <GoogleBrandMark size={18} />
-                    <span>{t.auth.continueWithGoogle}</span>
-                  </button>
-                </>
-              )}
             </div>
           )}
         </section>
       </main>
-
-      <GoogleSandboxModal
-        isOpen={isSandboxOpen && providers.googleMode === 'sandbox'}
-        isSubmitting={isSubmitting}
-        rateLimited={rateLimited}
-        errorMessage={
-          rateLimited
-            ? `${t.problemCodes.RATE_LIMIT_EXCEEDED} ${t.problemCodes.rateLimitRetryAfter(retryAfterSeconds)}`
-            : visibleErrorMessage
-        }
-        onClose={() => setIsSandboxOpen(false)}
-        onSelectAccount={handleGoogleSandboxSelect}
-      />
     </div>
   );
 }

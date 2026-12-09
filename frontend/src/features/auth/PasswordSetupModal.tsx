@@ -11,8 +11,9 @@ import { ApiError } from '../../api/problemDetail';
 import type { AuthUser } from '../../api/types';
 import { Icon } from '../../components/Icon';
 import { focusModalInitialElement, trapModalTabKey } from '../../components/Layout';
-import { translateProblemError, useI18n } from '../../i18n';
+import { useI18n } from '../../i18n';
 import { useAuth } from './AuthContext';
+import { resolveAuthUiError, toAuthUiError, type AuthUiError } from './authUiError';
 
 interface PasswordSetupModalBodyProps {
   readonly user: AuthUser;
@@ -32,8 +33,7 @@ function PasswordSetupModalBody({ user }: PasswordSetupModalBodyProps) {
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const submittingRef = useRef<boolean>(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isRateLimitError, setIsRateLimitError] = useState<boolean>(false);
+  const [uiError, setUiError] = useState<AuthUiError | null>(null);
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number>(0);
 
   useEffect(() => {
@@ -70,7 +70,13 @@ function PasswordSetupModalBody({ user }: PasswordSetupModalBodyProps) {
   }, []);
 
   const rateLimited = retryAfterSeconds > 0;
-  const visibleErrorMessage = isRateLimitError && !rateLimited ? null : errorMessage;
+  const isRateLimitError = uiError?.kind === 'problem' && uiError.code === 'RATE_LIMIT_EXCEEDED';
+  const visibleUiError = isRateLimitError && !rateLimited ? null : uiError;
+  const visibleErrorMessage = resolveAuthUiError(
+    t,
+    visibleUiError,
+    rateLimited ? retryAfterSeconds : undefined,
+  );
   const accountLabel = user.email ?? user.username;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -82,21 +88,18 @@ function PasswordSetupModalBody({ user }: PasswordSetupModalBodyProps) {
     if (
       newPassword.trim().length === 0 ||
       newPassword.length < 8 ||
-      newPassword.length > 100
+      newPassword.length > 72
     ) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationPasswordLength);
+      setUiError({ kind: 'key', key: 'auth.validationPasswordLength' });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setIsRateLimitError(false);
-      setErrorMessage(t.auth.validationPasswordMismatch);
+      setUiError({ kind: 'key', key: 'auth.validationPasswordMismatch' });
       return;
     }
 
     submittingRef.current = true;
-    setIsRateLimitError(false);
-    setErrorMessage(null);
+    setUiError(null);
     setIsSubmitting(true);
     try {
       await auth.setupPassword(newPassword);
@@ -105,11 +108,8 @@ function PasswordSetupModalBody({ user }: PasswordSetupModalBodyProps) {
     } catch (error) {
       if (error instanceof ApiError && error.code === 'RATE_LIMIT_EXCEEDED') {
         setRetryAfterSeconds(error.retryAfterSeconds ?? 30);
-        setIsRateLimitError(true);
-      } else {
-        setIsRateLimitError(false);
       }
-      setErrorMessage(translateProblemError(t, error));
+      setUiError(toAuthUiError(error));
     } finally {
       submittingRef.current = false;
       setIsSubmitting(false);
@@ -143,11 +143,7 @@ function PasswordSetupModalBody({ user }: PasswordSetupModalBodyProps) {
           <div className="pl-ws-action-banner is-error" role="alert">
             <div className="pl-ws-action-banner-copy">
               <Icon name="pl-alert" size={16} />
-              <span>
-                {rateLimited
-                  ? `${t.problemCodes.RATE_LIMIT_EXCEEDED} ${t.problemCodes.rateLimitRetryAfter(retryAfterSeconds)}`
-                  : visibleErrorMessage}
-              </span>
+              <span>{visibleErrorMessage}</span>
             </div>
           </div>
         )}
@@ -167,7 +163,7 @@ function PasswordSetupModalBody({ user }: PasswordSetupModalBodyProps) {
                 onChange={(event) => setNewPassword(event.target.value)}
                 autoComplete="new-password"
                 minLength={8}
-                maxLength={100}
+                maxLength={72}
                 required
               />
               <button
@@ -194,7 +190,7 @@ function PasswordSetupModalBody({ user }: PasswordSetupModalBodyProps) {
               onChange={(event) => setConfirmPassword(event.target.value)}
               autoComplete="new-password"
               minLength={8}
-              maxLength={100}
+              maxLength={72}
               required
             />
           </div>

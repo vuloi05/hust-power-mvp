@@ -1,5 +1,4 @@
 import { memo, useMemo } from 'react';
-import type { SuggestedCounter } from '../../api/problemDetail';
 import type { CounterSummary } from '../../api/types';
 import { ComplexSvg, Icon, StatusMarker } from '../../components/Icon';
 import { pickLocalizedLocationNote, useI18n } from '../../i18n';
@@ -48,13 +47,6 @@ export const CountersGrid = memo(function CountersGrid({
     return t.lending.gaming180wBody;
   };
 
-  const handleSwitchAlternative = (alt: SuggestedCounter | null) => {
-    if (!alt) {
-      return;
-    }
-    onSelectCounter(alt.counterId);
-  };
-
   return (
     <section className="pl-panel pl-ws-counters-panel" aria-labelledby="pl-counters-heading">
       <div className="pl-panel-header">
@@ -87,20 +79,23 @@ export const CountersGrid = memo(function CountersGrid({
       ) : (
         <div className="pl-ws-counters-grid">
           {counters.map((counter) => {
-            const isSelected = selectedCounter?.id === counter.id;
             const outOfStock = counter.availableBatteries <= 0;
+            const isSelected = selectedCounter?.id === counter.id && !outOfStock;
             return (
               <div
                 key={counter.id}
                 className={`pl-ws-counter-card ${isSelected ? 'is-selected' : ''} ${
-                  outOfStock ? 'is-empty' : ''
-                }`}
+                  outOfStock ? 'is-empty is-locked' : ''
+                }`.trim()}
               >
                 <button
                   type="button"
                   className="pl-ws-counter-select-btn"
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectCounter(counter.id)}
+                  disabled={outOfStock}
+                  aria-disabled={outOfStock || undefined}
+                  aria-pressed={outOfStock ? undefined : isSelected}
+                  onClick={outOfStock ? undefined : () => onSelectCounter(counter.id)}
+                  data-testid={`counter-card-${counter.code}`}
                 >
                   <div className="pl-ws-counter-head">
                     <strong className="pl-tabular">{counter.code}</strong>
@@ -154,25 +149,21 @@ export const CountersGrid = memo(function CountersGrid({
                       max={Math.max(1, counter.totalExtensionCords)}
                     />
                   </div>
+
+                  <p className="pl-ws-counter-action-hint">
+                    {outOfStock
+                      ? t.lending.counterLockedOutOfStockHint
+                      : t.lending.counterClickToHoldHint}
+                  </p>
                 </button>
 
                 {outOfStock && counter.nearestAvailableCounter && (
-                  <div className="pl-ws-counter-alt">
-                    <button
-                      type="button"
-                      className="pl-btn pl-ws-compact-btn"
-                      onClick={() =>
-                        handleSwitchAlternative(counter.nearestAvailableCounter)
-                      }
-                    >
-                      <Icon name="pl-chevron-right" size={16} />
-                      <span>
-                        {t.lending.switchCounterButton(
-                          counter.nearestAvailableCounter.counterCode,
-                        )}
-                      </span>
-                    </button>
-                  </div>
+                  <p className="pl-ws-counter-nearest-info">
+                    {t.lending.counterNearestStaticInfo(
+                      counter.nearestAvailableCounter.counterCode,
+                      counter.nearestAvailableCounter.availableBatteries,
+                    )}
+                  </p>
                 )}
               </div>
             );

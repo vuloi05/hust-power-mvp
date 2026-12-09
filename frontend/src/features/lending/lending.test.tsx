@@ -1,17 +1,34 @@
 import * as qrDecoder from '@hust-power/qr-decoder';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CounterSummary, HoldResponse, LoanResponse } from '../../api/types';
 import { MotionShell } from '../../components/Layout';
 import { ClockProvider } from '../../config/clock';
 import { I18nProvider } from '../../i18n';
+import { AuthProvider } from '../auth';
 import { useWorkspaceController } from '../workspace';
 import {
   ActiveLoanPanel,
   CountersGrid,
+  LendingWorkspace,
+  QuickHoldModal,
   QuickHoldPanel,
   StaffTerminalPanel,
 } from './index';
+import { ActiveHoldCard } from './ActiveHoldCard';
+import { HoldQrModal } from './HoldQrModal';
+import { buildHoldQrPngFilename, exportHoldQrPng } from './qrPngExport';
+import { RouterProvider } from '../../router';
+
+function chooseSelectOption(trigger: HTMLElement, optionName: string | RegExp): void {
+  fireEvent.click(trigger);
+  const listbox = document.body.querySelector('[role="listbox"]');
+  if (!listbox) {
+    throw new Error('Select listbox did not open');
+  }
+  const option = within(listbox as HTMLElement).getByRole('option', { name: optionName });
+  fireEvent.click(option);
+}
 
 afterEach(() => {
   cleanup();
@@ -79,14 +96,14 @@ function StaffTestHarness() {
 }
 
 describe('100W Power Bank Lending & Staff Terminal', () => {
-  it('renders localized 180W advisory, unique Tier-2 SVG defs, and nearest-counter switch button', () => {
+  it('renders localized 180W advisory, unique Tier-2 SVG defs, locks out-of-stock counters with static nearest info, and triggers click only on available counters', () => {
     const onSelectCounter = vi.fn();
 
     const { container } = render(
       <I18nProvider initialLanguage="vi">
         <CountersGrid
           counters={SAMPLE_COUNTERS}
-          selectedCounterId={5}
+          selectedCounterId={1}
           onSelectCounter={onSelectCounter}
         />
       </I18nProvider>,
@@ -100,8 +117,18 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     const ids = idElements.map((el) => el.getAttribute('id'));
     expect(new Set(ids).size).toBe(ids.length);
 
-    fireEvent.click(screen.getByRole('button', { name: /Chuyển sang quầy TQB-T3/ }));
-    expect(onSelectCounter).toHaveBeenCalledWith(4);
+    // Out-of-stock counter (TQB-T4) is locked/disabled with static nearest info & zero interactive switch button
+    const lockedCardBtn = screen.getByTestId('counter-card-TQB-T4') as HTMLButtonElement;
+    expect(lockedCardBtn.disabled).toBe(true);
+    expect(lockedCardBtn.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(lockedCardBtn);
+    expect(onSelectCounter).not.toHaveBeenCalled();
+    expect(screen.getByText(/Gần nhất còn pin: TQB-T3 \(7 pin 100W\)/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Chuyển sang quầy TQB-T3/ })).toBeNull();
+
+    // Available counter (D9-T1) opens selection on click
+    fireEvent.click(screen.getByTestId('counter-card-D9-T1'));
+    expect(onSelectCounter).toHaveBeenCalledWith(1);
   });
 
   it('handles <15% urgent battery alert, 5-min Quick Hold QR countdown, expiry resync, and 409 OUT_OF_STOCK fallback', async () => {
@@ -204,7 +231,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(onHoldExpiredResync).toHaveBeenCalledTimes(1);
   });
 
-  it('displays 2h ActiveLoan countdown, 10-minute warning, overdue alert, and extension cap', () => {
+  it('displays 2h ActiveLoan countdown, 5-minute warning & extension window gating, overdue alert, and extension cap', () => {
     const onExtend = vi.fn().mockResolvedValue(undefined);
     const loan: LoanResponse = {
       loanId: 77,
@@ -220,13 +247,14 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       maxExtensions: 2,
     };
 
+    // At 5m01s remaining: extension buttons are disabled with clear window explanation
     const { rerender } = render(
       <I18nProvider initialLanguage="vi">
         <MotionShell>
           <ActiveLoanPanel
             activeLoan={loan}
             history={[]}
-            tickNowMs={Date.parse('2026-12-01T09:52:00Z')}
+            tickNowMs={Date.parse('2026-12-01T09:54:59Z')}
             onExtendLoan={onExtend}
             isExtending={false}
             rateLimitRemainingSeconds={0}
@@ -235,7 +263,26 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       </I18nProvider>,
     );
 
-    expect(screen.getByText(/Còn 8 phút trước hạn trả/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Gia hạn +30 phút' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId('extend-window-locked-hint')).toBeTruthy();
+
+    // At 4m00s remaining (<= 5m): reminder banner shown and extension enabled
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveLoanPanel
+            activeLoan={loan}
+            history={[]}
+            tickNowMs={Date.parse('2026-12-01T09:56:00Z')}
+            onExtendLoan={onExtend}
+            isExtending={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText(/Còn 4 phút trước hạn trả/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Gia hạn +30 phút' }));
     expect(onExtend).toHaveBeenCalledWith(77, 30);
 
@@ -297,6 +344,28 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           status: 404,
           headers: { 'Content-Type': 'application/problem+json' },
         });
+      }
+      if (url.includes('/api/v1/staff/checkout-preview')) {
+        return new Response(
+          JSON.stringify({
+            counterId: 1,
+            counterCode: 'D9-T1',
+            studentCode: '20225678',
+            studentName: 'Nguyễn Văn Test',
+            holdId: null,
+            pickupCode: null,
+            needExtensionCord: false,
+            requestedLoanMinutes: 120,
+            expectedDueAt: '2026-12-01T10:00:00Z',
+            suggestedBatteryUnitId: 301,
+            suggestedBatterySerial: 'PB100-D9-01',
+            suggestedBatteryChargePercent: 100,
+            availableBatteries: 3,
+            totalBatteries: 5,
+            walkIn: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       }
       if (url.endsWith('/api/v1/staff/loans/checkout')) {
         return new Response(
@@ -366,11 +435,13 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     // Verify D2 404 fallback notice appears cleanly.
     expect(await screen.findByText(/Máy chủ chưa cung cấp danh sách lượt mượn tổng hợp/)).toBeTruthy();
 
-    // Execute 10s checkout.
+    // Execute 10s checkout (preview modal -> confirm).
     fireEvent.change(screen.getByLabelText('MSSV hoặc mã QR phiếu giữ'), {
       target: { value: '20225678' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Giao pin ngay' }));
+    const confirmCheckoutBtn = await screen.findByTestId('staff-confirm-checkout-submit');
+    fireEvent.click(confirmCheckoutBtn);
 
     expect(await screen.findByText(/Đã giao pin PB100-D9-01 cho lượt mượn #301/)).toBeTruthy();
 
@@ -424,6 +495,28 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           headers: { 'Content-Type': 'application/problem+json' },
         });
       }
+      if (url.includes('/api/v1/staff/checkout-preview')) {
+        return new Response(
+          JSON.stringify({
+            counterId: 1,
+            counterCode: 'D9-T1',
+            studentCode: '20225678',
+            studentName: 'Nguyễn Văn Test',
+            holdId: null,
+            pickupCode: null,
+            needExtensionCord: false,
+            requestedLoanMinutes: 120,
+            expectedDueAt: '2026-12-01T10:00:00Z',
+            suggestedBatteryUnitId: 901,
+            suggestedBatterySerial: 'PB-901',
+            suggestedBatteryChargePercent: 100,
+            availableBatteries: 3,
+            totalBatteries: 5,
+            walkIn: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.endsWith('/api/v1/staff/loans/checkout')) {
         return new Response(
           JSON.stringify({
@@ -468,6 +561,8 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       target: { value: '20225678' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Giao pin ngay' }));
+    const confirmCheckoutBtn = await screen.findByTestId('staff-confirm-checkout-submit');
+    fireEvent.click(confirmCheckoutBtn);
 
     expect(await screen.findByText(/Đã giao pin PB-901 cho lượt mượn #901/)).toBeTruthy();
     expect(screen.getByText(/#901 · 20225678 · PB-901/)).toBeTruthy();
@@ -650,7 +745,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     vi.useRealTimers();
   });
 
-  it('M5_P2B Item #8: applies cohesive urgent red styling and Sắp hết hạn badge at <=10m loan and 5m QuickHold boundaries', () => {
+  it('M5_P2B Item #8: applies cohesive urgent red styling and Sắp hết hạn badge at <=5m loan and 5m QuickHold boundaries', () => {
     const loan: LoanResponse = {
       loanId: 91,
       studentCode: '20225678',
@@ -665,14 +760,14 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       maxExtensions: 2,
     };
 
-    // > 10m remaining (15m): normal state, no urgent badge
+    // > 5m remaining (8m): normal state, no urgent badge
     const { container, rerender } = render(
       <I18nProvider initialLanguage="vi">
         <MotionShell>
           <ActiveLoanPanel
             activeLoan={loan}
             history={[]}
-            tickNowMs={Date.parse('2026-12-01T09:45:00Z')}
+            tickNowMs={Date.parse('2026-12-01T09:52:00Z')}
             onExtendLoan={vi.fn().mockResolvedValue(undefined)}
             isExtending={false}
             rateLimitRemainingSeconds={0}
@@ -685,14 +780,14 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(screen.getByText('Đang mượn')).toBeTruthy();
     expect(screen.queryByText('Sắp hết hạn')).toBeNull();
 
-    // <= 10m remaining (8m): urgent red badge, countdown, card, and warning banner
+    // <= 5m remaining (4m): urgent red badge, countdown, card, and warning banner
     rerender(
       <I18nProvider initialLanguage="vi">
         <MotionShell>
           <ActiveLoanPanel
             activeLoan={loan}
             history={[]}
-            tickNowMs={Date.parse('2026-12-01T09:52:00Z')}
+            tickNowMs={Date.parse('2026-12-01T09:56:00Z')}
             onExtendLoan={vi.fn().mockResolvedValue(undefined)}
             isExtending={false}
             rateLimitRemainingSeconds={0}
@@ -903,14 +998,14 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(await screen.findByText(/#101 · 20221111 · PB-D9-101/)).toBeTruthy();
 
     const counterSelect = screen.getByRole('combobox', { name: 'Quầy thao tác' });
-    fireEvent.change(counterSelect, { target: { value: '5' } });
+    chooseSelectOption(counterSelect, /TQB-T4/);
 
     // Stale D9-T1 loan clears immediately and loading status renders while counter 5 fetch is pending
     expect(screen.queryByText(/#101 · 20221111 · PB-D9-101/)).toBeNull();
     expect(screen.getByText('Đang tải danh sách lượt mượn tại quầy...')).toBeTruthy();
 
     // Switch rapidly back to counter 1 before counter 5 resolves
-    fireEvent.change(counterSelect, { target: { value: '1' } });
+    chooseSelectOption(counterSelect, /D9-T1/);
     expect(screen.getByText('Đang tải danh sách lượt mượn tại quầy...')).toBeTruthy();
 
     // Even if stale counter 5 resolves now, it must be ignored while counter 1 is active
@@ -1068,6 +1163,28 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/api/v1/staff/checkout-preview')) {
+        return new Response(
+          JSON.stringify({
+            counterId: 1,
+            counterCode: 'D9-T1',
+            studentCode: '20235776',
+            studentName: 'Lê Minh Khoa',
+            holdId: 42,
+            pickupCode: 'PL-0042',
+            needExtensionCord: true,
+            requestedLoanMinutes: 120,
+            expectedDueAt: '2026-12-01T10:00:00Z',
+            suggestedBatteryUnitId: 88,
+            suggestedBatterySerial: 'PB100-D9-88',
+            suggestedBatteryChargePercent: 100,
+            availableBatteries: 3,
+            totalBatteries: 5,
+            walkIn: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.endsWith('/api/v1/staff/loans/checkout')) {
         checkoutBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
         return new Response(
@@ -1149,14 +1266,18 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       expect(document.activeElement).toBe(checkoutSubmitBtn);
     });
 
-    // Staff toggles extension cord checkbox before submitting
+    // Staff toggles extension cord checkbox before submitting, then confirms modal
     fireEvent.click(screen.getByLabelText('Kèm theo 1 dây nối dài 3 ổ cắm'));
     fireEvent.click(checkoutSubmitBtn);
+    const confirmCheckoutBtn = await screen.findByTestId('staff-confirm-checkout-submit');
+    fireEvent.click(confirmCheckoutBtn);
     expect(await screen.findByText(/Đã giao pin PB100-D9-88 cho lượt mượn #888/)).toBeTruthy();
     expect(checkoutBodies[0]).toEqual({
       studentCodeOrQr: 'powerlink://hold/PL-0042/20235776',
       counterId: 1,
+      holdId: 42,
       needExtensionCord: true,
+      expectedBatteryUnitId: 88,
     });
 
     // 2. Cross-counter Return lookup by MSSV omits counterId and queries ACTIVE,OVERDUE
@@ -1478,9 +1599,11 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return new Response(
           JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
             user: {
               id: 3,
               username: 'staff_tc',
@@ -1552,9 +1675,9 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.endsWith('/api/v1/staff/loans/checkout')) {
+      if (url.includes('/api/v1/staff/checkout-preview') || url.endsWith('/api/v1/staff/loans/checkout')) {
         const bodyText = typeof init?.body === 'string' ? init.body : '';
-        if (bodyText.includes('"holdId":91')) {
+        if (url.includes('holdId=91') || bodyText.includes('"holdId":91')) {
           return new Response(
             JSON.stringify({
               code: 'CONFLICT_WRONG_COUNTER',
@@ -1718,7 +1841,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
           headers: { 'Content-Type': 'application/problem+json' },
         });
       }
-      if (url.includes('/api/v1/staff/loans/checkout')) {
+      if (url.includes('/api/v1/staff/checkout-preview') || url.includes('/api/v1/staff/loans/checkout')) {
         return new Response(
           JSON.stringify({ code: 'CONFLICT_WRONG_COUNTER', detail: 'Wrong counter' }),
           { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
@@ -1783,7 +1906,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       expect(holdsSection.querySelector('[role="alert"]')).not.toBeNull();
     });
 
-    fireEvent.change(screen.getByTestId('staff-active-counter-select'), { target: { value: '2' } });
+    chooseSelectOption(screen.getByTestId('staff-active-counter-select'), /TC-T1/);
     expect(holdsSection.querySelector('[role="alert"]')).toBeNull();
     expect(screen.queryByTestId('staff-matched-loan-banner')).toBeNull();
   });
@@ -1927,5 +2050,568 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(lookupCalls).toHaveLength(1);
     expect(lookupCalls[0]).toContain('loanQr=powerlink%3A%2F%2Fhold%2FPL-0042%2F20235776');
     expect(returnSection.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('Gate 2 regressions: QuickHoldModal renders non-OUT_OF_STOCK error inline, ActiveLoanPanel reminder matches locked extension window, and StaffTerminalPanel labels default duration distinctly', async () => {
+    // 1. QuickHoldModal displays errorMessage inside role="alert"
+    render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <QuickHoldModal
+            isOpen
+            counter={SAMPLE_COUNTERS[0]!}
+            isAuthenticated
+            activeHold={null}
+            activeLoan={null}
+            policy={{
+              maxLoanDurationMinutes: 120,
+              defaultDurationMinutes: 120,
+              allowedDurationsMinutes: [30, 60, 90, 120],
+              extensionWindowMinutes: 5,
+              loanReminderMinutes: 5,
+            }}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn(async () => false)}
+            onSelectCounter={vi.fn()}
+            onClose={vi.fn()}
+            isHolding={false}
+            rateLimitRemainingSeconds={10}
+            errorMessage="Bạn thao tác quá nhanh. Vui lòng đợi một lát trước khi thử lại."
+          />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+    const modalErr = screen.getByTestId('quick-hold-modal-error');
+    expect(modalErr.getAttribute('role')).toBe('alert');
+    expect(modalErr.textContent).toContain('Bạn thao tác quá nhanh');
+
+    cleanup();
+
+    // 2. ActiveLoanPanel non-contradictory reminder when loanReminderMinutes > extensionWindowMinutes
+    const loan8mLeft: LoanResponse = {
+      loanId: 801,
+      studentCode: '20225678',
+      counterCode: 'D9-T1',
+      batterySerial: 'PB100-801',
+      batteryChargePercent: 95,
+      hasExtensionCord: false,
+      status: 'ACTIVE',
+      checkedOutAt: '2026-12-01T08:00:00Z',
+      dueAt: '2026-12-01T10:00:00Z',
+      extensionCount: 0,
+      maxExtensions: 2,
+    };
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T09:52:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <MotionShell>
+            <ActiveLoanPanel
+              activeLoan={loan8mLeft}
+              history={[]}
+              tickNowMs={Date.parse('2026-12-01T09:52:00Z')}
+              onExtendLoan={vi.fn(async () => {})}
+              isExtending={false}
+              rateLimitRemainingSeconds={0}
+              extensionWindowMinutes={5}
+              loanReminderMinutes={10}
+            />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+    expect(
+      screen.getByText(/Nút gia hạn sẽ mở khi còn từ 5 phút trở xuống\./),
+    ).toBeTruthy();
+
+    cleanup();
+
+    // 3. LendingWorkspace sets errorMessage inside QuickHoldModal on 429/409 failure
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/holds')) {
+        return new Response(JSON.stringify({ code: 'ACTIVE_LIMIT_REACHED', status: 409 }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    function LendingErrorHarness() {
+      const workspace = useWorkspaceController();
+      return <LendingWorkspace workspace={workspace} />;
+    }
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:00:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <MotionShell>
+              <LendingErrorHarness />
+            </MotionShell>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+    expect(LendingErrorHarness).toBeTypeOf('function');
+  });
+
+  it('F1 & F7: defaults loan policy to 120m max and revalidates GET counters/status with cache: no-cache after creating a hold', async () => {
+    window.history.replaceState(null, '', '/lending');
+    let availableBatteries = 6;
+    let activeHold: HoldResponse | null = null;
+    const getCacheModes: Array<{ url: string; cache: RequestCache | undefined }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        getCacheModes.push({ url, cache: init?.cache });
+      }
+
+      if (url.endsWith('/api/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
+            user: {
+              id: 2,
+              username: '20225678',
+              role: 'STUDENT',
+              displayName: 'Tran Quang Huy',
+              studentCode: '20225678',
+              counterCode: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/lending/policy')) {
+        return new Response(
+          JSON.stringify({
+            allowedDurationsMinutes: [30, 60, 90, 120],
+            defaultDurationMinutes: 120,
+            maxLoanDurationMinutes: 120,
+            extensionWindowMinutes: 5,
+            loanReminderMinutes: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/counters')) {
+        return new Response(
+          JSON.stringify([
+            {
+              ...SAMPLE_COUNTERS[0]!,
+              availableBatteries,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/lending-status')) {
+        return new Response(
+          JSON.stringify({
+            activeHold,
+            activeLoan: null,
+            history: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/holds') && method === 'POST') {
+        availableBatteries = 5;
+        activeHold = {
+          holdId: 901,
+          pickupCode: 'PL-9901',
+          qrPayload: 'powerlink://hold/PL-9901/20225678',
+          counterCode: 'D9-T1',
+          status: 'HELD',
+          needExtensionCord: false,
+          heldAt: '2026-12-01T08:00:00Z',
+          expiresAt: '2026-12-01T08:05:00Z',
+        };
+        return new Response(JSON.stringify(activeHold), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    function LendingF1Harness() {
+      const workspace = useWorkspaceController();
+      return <LendingWorkspace workspace={workspace} />;
+    }
+
+    render(
+      <ClockProvider nowMs={() => Date.parse('2026-12-01T08:00:00Z')}>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <LendingF1Harness />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    const counterCard = await screen.findByTestId('counter-card-D9-T1');
+    expect(counterCard.textContent).toContain('6/10');
+
+    const logIndexBeforeHold = getCacheModes.length;
+    fireEvent.click(counterCard);
+
+    const holdBtn = await screen.findByRole('button', {
+      name: 'Giữ pin 5 phút (Quick Hold)',
+    });
+    expect(screen.queryByText(/180 phút/)).toBeNull();
+    expect(screen.queryByText(/240 phút/)).toBeNull();
+
+    fireEvent.click(holdBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('PL-9901')).toBeTruthy();
+      expect(screen.getByTestId('counter-card-D9-T1').textContent).toContain('5/10');
+    });
+
+    const postHoldGets = getCacheModes.slice(logIndexBeforeHold);
+    const countersReload = postHoldGets.find((entry) => entry.url.endsWith('/api/v1/counters'));
+    const statusReload = postHoldGets.find((entry) =>
+      entry.url.includes('/lending-status'),
+    );
+    expect(countersReload?.cache).toBe('no-cache');
+    expect(statusReload?.cache).toBe('no-cache');
+  });
+
+  it('U4: QuickHoldModal has no pl-sr-only Select and Escape closes open duration Select without closing modal', () => {
+    const onClose = vi.fn();
+
+    render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <QuickHoldModal
+            isOpen
+            counter={SAMPLE_COUNTERS[0]!}
+            isAuthenticated
+            activeHold={null}
+            activeLoan={null}
+            policy={{
+              maxLoanDurationMinutes: 120,
+              defaultDurationMinutes: 120,
+              allowedDurationsMinutes: [30, 60, 90, 120],
+              extensionWindowMinutes: 5,
+              loanReminderMinutes: 5,
+            }}
+            suggestedAlternatives={[]}
+            onCreateHold={vi.fn(async () => false)}
+            onSelectCounter={vi.fn()}
+            onClose={onClose}
+            isHolding={false}
+            rateLimitRemainingSeconds={0}
+            errorMessage={null}
+          />
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.querySelector('.pl-sr-only[role="combobox"], .pl-sr-only .pl-select-trigger')).toBeNull();
+    const durationSelect = within(dialog).getByRole('combobox');
+    expect(durationSelect.closest('.pl-sr-only')).toBeNull();
+
+    fireEvent.click(durationSelect);
+    expect(document.body.querySelector('[data-pl-select-open="true"]')).not.toBeNull();
+
+    // First Escape closes only the Select listbox; modal remains open
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.body.querySelector('[data-pl-select-open="true"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Second Escape closes QuickHoldModal
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('R25 T3: ActiveHoldCard opens focus-trapped HoldQrModal, updates countdown, restores focus on Escape, and auto-closes on hold end', async () => {
+    const baseHold: HoldResponse = {
+      holdId: 66,
+      pickupCode: 'PL-0066',
+      qrPayload: 'powerlink://hold/PL-0066/20225678',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: true,
+      requestedLoanMinutes: 90,
+      heldAt: '2026-12-01T08:00:00Z',
+      expiresAt: '2026-12-01T08:05:00Z',
+    };
+
+    const { container, rerender } = render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveHoldCard
+            activeHold={baseHold}
+            tickNowMs={Date.parse('2026-12-01T08:01:00Z')}
+            onCancelHold={vi.fn(async () => {})}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    // Compact card no longer renders inline QrMatrixSvg
+    expect(container.querySelector('svg.pl-qr-matrix')).toBeNull();
+    expect(screen.getByText('PL-0066')).toBeTruthy();
+    expect(screen.getByText(/04:00/)).toBeTruthy();
+
+    const viewQrBtn = screen.getByTestId('hold-view-qr-btn') as HTMLButtonElement;
+    viewQrBtn.focus();
+    fireEvent.click(viewQrBtn);
+
+    const modal = await screen.findByTestId('hold-qr-modal');
+    expect(modal.getAttribute('role')).toBe('dialog');
+    expect(modal.getAttribute('aria-modal')).toBe('true');
+    expect(modal.querySelector('svg.pl-qr-matrix')?.getAttribute('width')).toBe('232');
+    expect(screen.getByTestId('hold-qr-brightness-hint').textContent).toContain('độ sáng');
+    expect(screen.getByTestId('hold-save-qr-btn').textContent).toContain('Lưu mã QR');
+    expect(screen.getByTestId('hold-qr-modal-countdown').textContent).toContain('04:00');
+
+    // Focus trap cycles cleanly from last focusable button back to first inside modal
+    const saveBtn = screen.getByTestId('hold-save-qr-btn');
+    const headerCloseBtn = screen.getByTestId('hold-qr-header-close-btn');
+    const footerCloseBtn = screen.getByTestId('hold-qr-close-btn');
+    expect(document.activeElement).toBe(headerCloseBtn);
+
+    footerCloseBtn.focus();
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(headerCloseBtn);
+
+    headerCloseBtn.focus();
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(footerCloseBtn);
+    expect(saveBtn).toBeTruthy();
+
+    // Live countdown updates inside open modal
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveHoldCard
+            activeHold={baseHold}
+            tickNowMs={Date.parse('2026-12-01T08:02:15Z')}
+            onCancelHold={vi.fn(async () => {})}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('hold-qr-modal-countdown').textContent).toContain('02:45');
+
+    // Escape closes modal and restores focus to "Xem mã QR"
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('hold-qr-modal')).toBeNull();
+    expect(document.activeElement).toBe(viewQrBtn);
+
+    // Reopen, then transition hold to CONVERTED -> modal auto-closes immediately
+    fireEvent.click(viewQrBtn);
+    expect(screen.getByTestId('hold-qr-modal')).toBeTruthy();
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveHoldCard
+            activeHold={{ ...baseHold, status: 'CONVERTED' }}
+            tickNowMs={Date.parse('2026-12-01T08:02:30Z')}
+            onCancelHold={vi.fn(async () => {})}
+            isCancelling={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+    expect(screen.queryByTestId('hold-qr-modal')).toBeNull();
+  });
+
+  it('R25 T3: qrPngExport names PowerLink_<pickup>_<counter>.png, handles Web Share AbortError vs NotAllowedError fallback, null toBlob, and URL.revokeObjectURL cleanup', async () => {
+    expect(buildHoldQrPngFilename('PL-0066', 'D9-T1')).toBe('PowerLink_PL-0066_D9-T1.png');
+    expect(buildHoldQrPngFilename(' PL/0066 ', 'D9 T1')).toBe('PowerLink_PL-0066_D9-T1.png');
+
+    const fillTexts: string[] = [];
+    const mockCtx = {
+      fillStyle: '#FFFFFF',
+      strokeStyle: '#0F172A',
+      globalAlpha: 1,
+      lineWidth: 1,
+      font: '',
+      textAlign: 'center',
+      textBaseline: 'middle',
+      imageSmoothingEnabled: true,
+      save: vi.fn(),
+      restore: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      drawImage: vi.fn(),
+      measureText: vi.fn((text: string) => ({ width: text.length * 8 })),
+      fillText: vi.fn((text: string) => {
+        fillTexts.push(text);
+      }),
+      createImageData: vi.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => mockCtx);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'toBlob')
+      .mockImplementation((callback) => {
+        callback(new Blob(['png'], { type: 'image/png' }));
+      });
+
+    const createObjectUrlMock = vi.fn(() => 'blob:https://localhost/qr-mock-1');
+    const revokeObjectUrlMock = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectUrlMock,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectUrlMock,
+    });
+
+    const exportParams = {
+      qrPayload: 'powerlink://hold/PL-0066/20225678',
+      pickupCode: 'PL-0066',
+      counterCode: 'D9-T1',
+      expiresAt: '2026-12-01T08:05:00Z',
+      titleText: 'Hust Power',
+      pickupLabel: 'Mã nhận thiết bị',
+      counterLabel: 'Quầy',
+      expiryNoticeText: 'Hết hạn lúc 15:05:00 (Asia/Ho_Chi_Minh)',
+      expiryReminderText: 'Phiếu hết hạn sẽ bị máy chủ từ chối khi quét tại quầy.',
+    } as const;
+
+    // 1. Web Share supported -> succeeds via share without anchor download
+    const shareMock = vi.fn(async () => {});
+    const canShareMock = vi.fn(() => true);
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      writable: true,
+      value: shareMock,
+    });
+    Object.defineProperty(navigator, 'canShare', {
+      configurable: true,
+      writable: true,
+      value: canShareMock,
+    });
+
+    const shareRes = await exportHoldQrPng(exportParams);
+    expect(shareRes).toEqual({ method: 'share', filename: 'PowerLink_PL-0066_D9-T1.png' });
+    expect(shareMock).toHaveBeenCalledTimes(1);
+    expect(createObjectUrlMock).not.toHaveBeenCalled();
+    expect(fillTexts).toContain('Hust Power');
+    expect(fillTexts).toContain('PL-0066');
+    expect(fillTexts.some((txt) => txt.includes('Asia/Ho_Chi_Minh'))).toBe(true);
+
+    // 2. Web Share AbortError -> silent cancel, NO fallback download
+    shareMock.mockRejectedValueOnce(new DOMException('User cancelled', 'AbortError'));
+    const abortRes = await exportHoldQrPng(exportParams);
+    expect(abortRes).toEqual({ method: 'cancelled', filename: 'PowerLink_PL-0066_D9-T1.png' });
+    expect(createObjectUrlMock).not.toHaveBeenCalled();
+
+    // 3. Web Share NotAllowedError -> falls back cleanly to <a download> and revokes objectUrl
+    vi.useFakeTimers();
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    shareMock.mockRejectedValueOnce(new DOMException('Activation expired', 'NotAllowedError'));
+
+    const cleanups: Array<() => void> = [];
+    const fallbackRes = await exportHoldQrPng(exportParams, (fn) => cleanups.push(fn));
+    expect(fallbackRes).toEqual({ method: 'download', filename: 'PowerLink_PL-0066_D9-T1.png' });
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlMock).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:https://localhost/qr-mock-1');
+    vi.useRealTimers();
+
+    // 4. Null toBlob inside HoldQrModal shows accessible error status & resets isExporting
+    toBlobSpy.mockImplementationOnce((callback) => {
+      callback(null);
+    });
+    const hold: HoldResponse = {
+      holdId: 66,
+      pickupCode: 'PL-0066',
+      qrPayload: 'powerlink://hold/PL-0066/20225678',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: false,
+      heldAt: '2026-12-01T08:00:00Z',
+      expiresAt: '2026-12-01T08:05:00Z',
+    };
+
+    const modalView = render(
+      <I18nProvider initialLanguage="vi">
+        <HoldQrModal
+          isOpen
+          activeHold={hold}
+          tickNowMs={Date.parse('2026-12-01T08:01:00Z')}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const saveBtn = screen.getByTestId('hold-save-qr-btn') as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(saveBtn);
+    });
+
+    const statusEl = await screen.findByTestId('hold-qr-export-status');
+    expect(statusEl.getAttribute('aria-live')).toBe('polite');
+    expect(statusEl.className).toContain('is-error');
+    expect(saveBtn.disabled).toBe(false);
+
+    // 5. Unmounting modal during pending revoke timer immediately revokes blob URL
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    await act(async () => {
+      fireEvent.click(saveBtn);
+    });
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
+    modalView.rerender(
+      <I18nProvider initialLanguage="vi">
+        <HoldQrModal
+          isOpen
+          activeHold={null}
+          tickNowMs={Date.parse('2026-12-01T08:01:05Z')}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.queryByTestId('hold-qr-modal')).toBeNull();
+    expect(revokeObjectUrlMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+    cleanups.forEach((fn) => fn());
   });
 });

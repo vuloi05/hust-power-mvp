@@ -1,17 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../../api';
-import type { AuthUser, GoogleAuthRequest } from '../../api/types';
-import { I18nProvider } from '../../i18n';
+import type { AuthUser } from '../../api/types';
+import { I18nProvider, useI18n } from '../../i18n';
 import { RouterProvider, Routes, useLocation } from '../../router';
 import {
   AuthProvider,
   ForbiddenPage,
   ForgotPasswordPage,
-  GoogleSandboxModal,
   LoginPage,
   NotFoundPage,
   PasswordSetupModal,
+  VerifyEmailPage,
   useAuth,
 } from './index';
 
@@ -27,15 +27,34 @@ function LocationProbe() {
   return <span data-testid="current-url">{loc.pathname + loc.search}</span>;
 }
 
+function LanguageTestControls() {
+  const { setLanguage } = useI18n();
+  return (
+    <div>
+      <button type="button" onClick={() => setLanguage('vi')}>
+        lang-vi
+      </button>
+      <button type="button" onClick={() => setLanguage('en')}>
+        lang-en
+      </button>
+      <button type="button" onClick={() => setLanguage('ja')}>
+        lang-ja
+      </button>
+    </div>
+  );
+}
+
 describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
-  it('hydrates session across reload via /api/v1/auth/me without kicking authenticated ADMIN off /admin/users', async () => {
+  it('hydrates session across reload via /api/v1/auth/session without kicking authenticated ADMIN off /admin/users', async () => {
     window.history.replaceState(null, '', '/admin/users');
     const client = createApiClient({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url.endsWith('/api/v1/auth/me')) {
+        if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
           return new Response(
             JSON.stringify({
+              authenticated: true,
+              canRefresh: true,
               user: {
                 id: 4,
                 username: 'admin_hust',
@@ -79,6 +98,12 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     const client = createApiClient({
       fetchImpl: async (input, init) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -88,10 +113,9 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/providers')) {
           return new Response(
             JSON.stringify({
-              googleEnabled: false,
-              googleMode: 'disabled',
               registrationEnabled: true,
               demoQuickLoginEnabled: true,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -172,6 +196,8 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       fetchImpl: async () =>
         new Response(
           JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
             user: {
               id: 1,
               username: '20235768',
@@ -219,9 +245,11 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     const client = createApiClient({
       fetchImpl: async (input, init) => {
         const url = String(input);
-        if (url.endsWith('/api/v1/auth/me')) {
+        if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
           return new Response(
             JSON.stringify({
+              authenticated: true,
+              canRefresh: true,
               user: {
                 id: 1,
                 username: '20235768',
@@ -325,13 +353,20 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     expect(screen.getByTestId('current-url').textContent).toBe('/login');
   });
 
-  it('F10: Quick Register validates mismatch/409 DUPLICATE_USER and logs new student into /map on 201', async () => {
+  it('F10 + U5: Quick Register enforces HUST 20[1-3]xxxxx MSSV, allowed HUST email domain, and renders PENDING_VERIFICATION without auto-login', async () => {
     window.history.replaceState(null, '', '/login');
     const registerBodies: Array<Record<string, unknown>> = [];
+    const resendBodies: Array<Record<string, unknown>> = [];
 
     const client = createApiClient({
       fetchImpl: async (input, init) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -341,10 +376,9 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/providers')) {
           return new Response(
             JSON.stringify({
-              googleEnabled: true,
-              googleMode: 'sandbox',
               registrationEnabled: true,
-              demoQuickLoginEnabled: true,
+              demoQuickLoginEnabled: false,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -353,28 +387,44 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
           const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
           registerBodies.push(body);
           if (body.studentCode === '20235768') {
-            return new Response(JSON.stringify({ code: 'DUPLICATE_USER', status: 409 }), {
-              status: 409,
-              headers: { 'Content-Type': 'application/problem+json' },
-            });
+            return new Response(
+              JSON.stringify({
+                pendingVerification: true,
+                studentCode: '20235768',
+                emailMasked: 'an***@sis.hust.edu.vn',
+                deliveryMode: 'sandbox',
+                sandboxPreviewToken: null,
+                expiresInHours: 24,
+                message:
+                  'Nếu đây là tài khoản mới, vui lòng kiểm tra email trường để xác minh trước khi đăng nhập.',
+              }),
+              { status: 201, headers: { 'Content-Type': 'application/json' } },
+            );
           }
           return new Response(
             JSON.stringify({
-              token: 'jwt-new-student',
-              expiresAt: '2026-12-03T00:00:00Z',
-              user: {
-                id: 99,
-                username: String(body.studentCode ?? body.username),
-                role: 'STUDENT',
-                displayName: String(body.displayName),
-                studentCode: String(body.studentCode),
-                email: body.email ?? null,
-                counterCode: null,
-                authProvider: 'LOCAL',
-                mustSetPassword: false,
-              },
+              pendingVerification: true,
+              studentCode: String(body.studentCode ?? '20238888'),
+              emailMasked: 'c***@sis.hust.edu.vn',
+              deliveryMode: 'sandbox',
+              sandboxPreviewToken: 'verify-sandbox-tok-1',
+              expiresInHours: 24,
+              message:
+                'Nếu đây là tài khoản mới, vui lòng kiểm tra email trường để xác minh trước khi đăng nhập.',
             }),
             { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/resend-verification')) {
+          resendBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              status: 'PENDING_VERIFICATION',
+              emailMasked: 'c***@sis.hust.edu.vn',
+              expiresInHours: 24,
+              sandboxPreviewToken: 'verify-sandbox-tok-2',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
         return new Response(null, { status: 404 });
@@ -389,6 +439,7 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
             <Routes
               routes={[
                 { path: '/login', element: <LoginPage theme="light" onToggleTheme={vi.fn()} /> },
+                { path: '/verify-email', element: <div>Verify Route</div> },
                 { path: '/map', element: <div>Map Home Ready</div> },
               ]}
             />
@@ -401,8 +452,11 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     fireEvent.click(registerTab);
 
     fireEvent.change(screen.getByLabelText('Họ và tên'), { target: { value: 'Le Van Cuong' } });
-    fireEvent.change(screen.getByLabelText('MSSV hoặc mã định danh'), {
-      target: { value: 'abc' },
+    fireEvent.change(screen.getByLabelText('Mã số sinh viên'), {
+      target: { value: '20999999' },
+    });
+    fireEvent.change(screen.getByLabelText('Email trường'), {
+      target: { value: 'cuong.lv238888@sis.hust.edu.vn' },
     });
     fireEvent.change(screen.getByLabelText('Mật khẩu mới (tối thiểu 8 ký tự)'), {
       target: { value: 'StudentPass@2026' },
@@ -410,58 +464,117 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     fireEvent.change(screen.getByLabelText('Xác nhận mật khẩu'), {
       target: { value: 'StudentPass@2026' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Tạo tài khoản & Đăng nhập' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
 
-    // Invalid identifier format (< 6 chars or dots) is rejected before hitting backend
+    // Invalid MSSV pattern (not 20[1-3]xxxxx) is rejected before hitting backend
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByText(/8 chữ số HUST/)).toBeTruthy();
+    expect(screen.getByText(/8 chữ số hợp lệ/)).toBeTruthy();
     expect(registerBodies).toHaveLength(0);
 
-    fireEvent.change(screen.getByLabelText('MSSV hoặc mã định danh'), {
+    // Non-HUST email domain is rejected before hitting backend
+    fireEvent.change(screen.getByLabelText('Mã số sinh viên'), {
       target: { value: '20235768' },
+    });
+    fireEvent.change(screen.getByLabelText('Email trường'), {
+      target: { value: 'cuong@gmail.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
+    expect(await screen.findByText(/email trường hợp lệ/)).toBeTruthy();
+    expect(registerBodies).toHaveLength(0);
+
+    // Mismatched email local-part or +tag spoof is rejected client-side before hitting backend
+    fireEvent.change(screen.getByLabelText('Email trường'), {
+      target: { value: 'cuong.lv238888@sis.hust.edu.vn' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
+    expect(await screen.findByText(/6 chữ số cuối của mã số sinh viên/)).toBeTruthy();
+    expect(registerBodies).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText('Email trường'), {
+      target: { value: 'attacker+235768@sis.hust.edu.vn' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
+    expect(await screen.findByText(/6 chữ số cuối của mã số sinh viên/)).toBeTruthy();
+    expect(registerBodies).toHaveLength(0);
+
+    // Valid HUST email + mismatched password -> client-side validation
+    fireEvent.change(screen.getByLabelText('Email trường'), {
+      target: { value: 'anh.nm235768@sis.hust.edu.vn' },
     });
     fireEvent.change(screen.getByLabelText('Xác nhận mật khẩu'), {
       target: { value: 'Mismatch@2026' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Tạo tài khoản & Đăng nhập' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText('Mật khẩu xác nhận không khớp.')).toBeTruthy();
     expect(registerBodies).toHaveLength(0);
 
-    // Fix confirmation -> hit 409 DUPLICATE_USER
+    // Fix confirmation on existing verified studentCode (20235768) -> uniform 201 with sandboxPreviewToken=null (no 409 enumeration)
     fireEvent.change(screen.getByLabelText('Xác nhận mật khẩu'), {
       target: { value: 'StudentPass@2026' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Tạo tài khoản & Đăng nhập' }));
-    expect(await screen.findByText(/đã tồn tại trong hệ thống/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
+    expect(await screen.findByText('Kiểm tra email trường để xác minh tài khoản')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Nếu đây là tài khoản mới, vui lòng kiểm tra email trường để xác minh trước khi đăng nhập.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Mở trang xác minh email' })).toBeNull();
 
-    // Use unique MSSV -> 201 and redirect to /map without sending conflicting username
-    fireEvent.change(screen.getByLabelText('MSSV hoặc mã định danh'), {
+    // Switch back and register unique MSSV + matching HUST email -> 201 with sandbox link & resend CTA (no auto-login to /map)
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản khác' }));
+    fireEvent.change(screen.getByLabelText('Mã số sinh viên'), {
       target: { value: '20238888' },
     });
-    fireEvent.change(screen.getByLabelText('Email (tùy chọn)'), {
+    fireEvent.change(screen.getByLabelText('Email trường'), {
       target: { value: 'cuong.lv238888@sis.hust.edu.vn' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Tạo tài khoản & Đăng nhập' }));
+    fireEvent.change(screen.getByLabelText('Mật khẩu mới (tối thiểu 8 ký tự)'), {
+      target: { value: 'StudentPass@2026' },
+    });
+    fireEvent.change(screen.getByLabelText('Xác nhận mật khẩu'), {
+      target: { value: 'StudentPass@2026' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
 
-    expect(await screen.findByText('Map Home Ready')).toBeTruthy();
-    expect(screen.getByTestId('current-url').textContent).toBe('/map');
+    expect(await screen.findByText('Kiểm tra email trường để xác minh tài khoản')).toBeTruthy();
+    expect(screen.getByText(/Nếu đây là tài khoản mới/)).toBeTruthy();
+    expect(screen.getByTestId('current-url').textContent).toBe('/login');
+    expect(screen.queryByText('Map Home Ready')).toBeNull();
     expect(registerBodies[1]).toMatchObject({
       displayName: 'Le Van Cuong',
       studentCode: '20238888',
       email: 'cuong.lv238888@sis.hust.edu.vn',
     });
     expect('username' in (registerBodies[1] ?? {})).toBe(false);
+
+    const sandboxLink = screen.getByRole('link', { name: 'Mở trang xác minh email' });
+    expect(sandboxLink.getAttribute('href')).toBe('/verify-email?token=verify-sandbox-tok-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi lại email xác minh' }));
+    expect(await screen.findByText('Đã gửi lại liên kết xác minh email mới.')).toBeTruthy();
+    expect(resendBodies[0]).toEqual({ identifier: '20238888' });
   });
 
-  it('F10: Google Sandbox Sign-In triggers non-dismissible PasswordSetupModal for first-time user and enforces across F5 reload', async () => {
+  it('F10 + U7: Local Sign-In with mustSetPassword=true triggers non-dismissible PasswordSetupModal and enforces across F5 reload', async () => {
     window.history.replaceState(null, '', '/login');
     const serverState: { user: AuthUser | null } = { user: null };
 
     const client = createApiClient({
-      fetchImpl: async (input, init) => {
+      fetchImpl: async (input) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({
+              authenticated: Boolean(serverState.user),
+              canRefresh: Boolean(serverState.user),
+              user: serverState.user,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           if (!serverState.user) {
             return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
@@ -477,33 +590,28 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/providers')) {
           return new Response(
             JSON.stringify({
-              googleEnabled: true,
-              googleMode: 'sandbox',
               registrationEnabled: true,
               demoQuickLoginEnabled: false,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
-        if (url.endsWith('/api/v1/auth/google')) {
-          const body = JSON.parse(String(init?.body)) as {
-            sandboxEmail?: string;
-            sandboxName?: string;
-          };
+        if (url.endsWith('/api/v1/auth/login')) {
           serverState.user = {
             id: 51,
-            username: 'minh_google',
+            username: '20237777',
             role: 'STUDENT',
-            displayName: body.sandboxName ?? 'Nguyen Nhat Minh',
+            displayName: 'Nguyen Nhat Minh',
             studentCode: '20237777',
-            email: body.sandboxEmail ?? 'minh.google.new@sis.hust.edu.vn',
+            email: 'minh.nn237777@sis.hust.edu.vn',
             counterCode: null,
-            authProvider: 'GOOGLE',
+            authProvider: 'LOCAL',
             mustSetPassword: true,
           };
           return new Response(
             JSON.stringify({
-              token: 'google-jwt-1',
+              token: 'local-setup-jwt-1',
               expiresAt: '2026-12-03T00:00:00Z',
               user: serverState.user,
             }),
@@ -513,12 +621,12 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/setup-password')) {
           serverState.user = {
             ...serverState.user!,
-            authProvider: 'LOCAL_AND_GOOGLE',
+            authProvider: 'LOCAL',
             mustSetPassword: false,
           };
           return new Response(
             JSON.stringify({
-              token: 'google-jwt-2',
+              token: 'local-setup-jwt-2',
               expiresAt: '2026-12-03T00:00:00Z',
               user: serverState.user,
             }),
@@ -545,13 +653,14 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       </I18nProvider>,
     );
 
-    const googleBtn = await screen.findByRole('button', { name: 'Tiếp tục với Google' });
-    // Demo disclosure must be hidden when demoQuickLoginEnabled === false
+    const usernameInput = (await screen.findByLabelText(
+      'Tên đăng nhập, MSSV hoặc Email',
+    )) as HTMLInputElement;
     expect(screen.queryByText('Tài khoản trải nghiệm nhanh')).toBeNull();
 
-    fireEvent.click(googleBtn);
-    expect(await screen.findByText('Chọn tài khoản Google (Sandbox)')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /minh\.google\.new@sis\.hust\.edu\.vn/ }));
+    fireEvent.change(usernameInput, { target: { value: '20237777' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'TempPass@2026' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập' }));
 
     expect(await screen.findByText('Map Workspace')).toBeTruthy();
     expect(await screen.findByText('Thiết lập mật khẩu mới cho tài khoản')).toBeTruthy();
@@ -587,10 +696,10 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
 
     expect(await screen.findByText('Thiết lập mật khẩu mới cho tài khoản')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Mật khẩu mới (tối thiểu 8 ký tự)'), {
-      target: { value: 'NewGooglePass@2026' },
+      target: { value: 'NewLocalPass@2026' },
     });
     fireEvent.change(screen.getByLabelText('Nhập lại mật khẩu mới'), {
-      target: { value: 'NewGooglePass@2026' },
+      target: { value: 'NewLocalPass@2026' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu mật khẩu & Tiếp tục' }));
 
@@ -600,8 +709,7 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     expect(serverState.user?.mustSetPassword).toBe(false);
   });
 
-  it('F10: handles /login?oauth=error and /login?oauth=success + single-flight 401 refresh across 3 concurrent requests', async () => {
-    window.history.replaceState(null, '', '/login?oauth=error');
+  it('R24: /login ignores legacy external-provider query params with zero alert banners and deduplicates concurrent 401 refreshes', async () => {
     let refreshCallCount = 0;
     let refreshAllowed = false;
     let meAuthenticated = false;
@@ -620,6 +728,16 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     const client = createApiClient({
       fetchImpl: async (input) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({
+              authenticated: meAuthenticated,
+              canRefresh: meAuthenticated,
+              user: meAuthenticated ? baseUser : null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           if (!meAuthenticated) {
             return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
@@ -631,6 +749,16 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
+        }
+        if (url.endsWith('/api/v1/auth/providers')) {
+          return new Response(
+            JSON.stringify({
+              registrationEnabled: true,
+              demoQuickLoginEnabled: false,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
         }
         if (url.endsWith('/api/v1/auth/refresh')) {
           if (!refreshAllowed) {
@@ -654,37 +782,45 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       },
     });
 
-    const errRender = render(
-      <I18nProvider initialLanguage="vi">
-        <RouterProvider>
-          <AuthProvider client={client}>
-            <Routes
-              routes={[
-                { path: '/login', element: <LoginPage theme="light" onToggleTheme={vi.fn()} /> },
-                { path: '/map', element: <div>Map OAuth OK</div> },
-              ]}
-            />
-          </AuthProvider>
-        </RouterProvider>
-      </I18nProvider>,
-    );
+    const legacyBrand = ['micro', 'soft'].join('');
+    for (const legacyPath of [
+      `/login?${legacyBrand}=1`,
+      `/login?error=${legacyBrand}_denied`,
+      '/login?oauth=error&reason=forbidden_role',
+      '/login?oauth=pending',
+    ]) {
+      window.history.replaceState(null, '', legacyPath);
+      const legacyRender = render(
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <AuthProvider client={client}>
+              <Routes
+                routes={[
+                  { path: '/login', element: <LoginPage theme="light" onToggleTheme={vi.fn()} /> },
+                ]}
+              />
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>,
+      );
 
-    expect(
-      await screen.findByText('Không thể hoàn tất đăng nhập Google. Vui lòng thử lại.'),
-    ).toBeTruthy();
-    errRender.unmount();
+      expect(await screen.findByLabelText('Tên đăng nhập, MSSV hoặc Email')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Đăng nhập' })).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      legacyRender.unmount();
+    }
 
-    // Now test /login?oauth=success + single-flight refresh deduplication across 3 concurrent callers
+    // Now test single-flight refresh deduplication across 3 concurrent callers
     meAuthenticated = true;
     refreshAllowed = true;
     refreshCallCount = 0;
-    window.history.replaceState(null, '', '/login?oauth=success');
+    window.history.replaceState(null, '', '/login');
 
     function ConcurrentRefreshProbe() {
       const auth = useAuth();
       return (
         <div>
-          <span>Map OAuth OK</span>
+          <span>Map Refresh OK</span>
           <button
             type="button"
             onClick={() => {
@@ -724,123 +860,25 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     });
   });
 
-  it('Iter2: GoogleSandboxModal blocks double-submit, enforces 429 rateLimited, and resets state on close', async () => {
-    const onSelectAccount = vi.fn(async () => {});
-    const onClose = vi.fn();
-
-    const { rerender } = render(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-
-    const emailInput = screen.getByLabelText('Google Email') as HTMLInputElement;
-    const nameInput = screen.getByLabelText('Google Display Name') as HTMLInputElement;
-    fireEvent.change(emailInput, { target: { value: 'bad-email' } });
-    fireEvent.change(nameInput, { target: { value: 'Draft Name' } });
-    const customForm = emailInput.closest('form')!;
-    fireEvent.submit(customForm);
-    expect(await screen.findByText('Please enter a valid email address.')).toBeTruthy();
-    expect(onSelectAccount).not.toHaveBeenCalled();
-
-    // Closing and reopening clears custom inputs and localError
-    rerender(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen={false}
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-    rerender(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-
-    const reopenedEmail = screen.getByLabelText('Google Email') as HTMLInputElement;
-    const reopenedName = screen.getByLabelText('Google Display Name') as HTMLInputElement;
-    expect(reopenedEmail.value).toBe('');
-    expect(reopenedName.value).toBe('');
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    // Double-submit guard when isSubmitting === true
-    fireEvent.change(reopenedEmail, { target: { value: 'student@sis.hust.edu.vn' } });
-    rerender(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-    fireEvent.submit(reopenedEmail.closest('form')!);
-    expect(onSelectAccount).not.toHaveBeenCalled();
-
-    // Rate-limit guard disables all presets and custom submit when rateLimited === true
-    rerender(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited
-          errorMessage="Too many requests"
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-    const presetButtons = screen.getAllByRole('button', { name: /@sis\.hust\.edu\.vn/ });
-    for (const btn of presetButtons) {
-      expect((btn as HTMLButtonElement).disabled).toBe(true);
-    }
-    const submitBtn = screen.getByRole('button', {
-      name: 'Continue with this account',
-    }) as HTMLButtonElement;
-    expect(submitBtn.disabled).toBe(true);
-    fireEvent.submit(reopenedEmail.closest('form')!);
-    expect(onSelectAccount).not.toHaveBeenCalled();
-  });
-
   it('Iter2: PasswordSetupModal auto-focuses first input and traps Tab / Shift+Tab inside dialog', async () => {
     window.history.replaceState(null, '', '/map');
     const client = createApiClient({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url.endsWith('/api/v1/auth/me')) {
+        if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
           return new Response(
             JSON.stringify({
+              authenticated: true,
+              canRefresh: true,
               user: {
                 id: 51,
-                username: 'minh_google',
+                username: 'minh_local_setup',
                 role: 'STUDENT',
                 displayName: 'Nguyen Nhat Minh',
                 studentCode: '20237777',
-                email: 'minh.google.new@sis.hust.edu.vn',
+                email: 'minh.nn237777@sis.hust.edu.vn',
                 counterCode: null,
-                authProvider: 'GOOGLE',
+                authProvider: 'LOCAL',
                 mustSetPassword: true,
               },
             }),
@@ -884,6 +922,12 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     const client = createApiClient({
       fetchImpl: async (input) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -893,10 +937,9 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/providers')) {
           return new Response(
             JSON.stringify({
-              googleEnabled: false,
-              googleMode: 'disabled',
               registrationEnabled: true,
               demoQuickLoginEnabled: true,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -965,19 +1008,19 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     expect(screen.getByTestId('refresh-guard-token').textContent).toBe('NONE');
   });
 
-  it('Iter3: prevents same-tick double-click race on GoogleSandboxModal preset and bounds sandboxSub <= 128 & Quick Register displayName >= 2', async () => {
+  it('Iter3: Quick Register enforces displayName >= 2 client-side before hitting backend', async () => {
     window.history.replaceState(null, '', '/login');
-    const googleRequests: Array<{
-      sandboxEmail?: string;
-      sandboxName?: string;
-      sandboxSub?: string;
-    }> = [];
     const registerRequests: Array<unknown> = [];
-    const googleResolvers: Array<(res: Response) => void> = [];
 
     const client = createApiClient({
       fetchImpl: async (input, init) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -987,10 +1030,9 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/providers')) {
           return new Response(
             JSON.stringify({
-              googleEnabled: true,
-              googleMode: 'sandbox',
               registrationEnabled: true,
               demoQuickLoginEnabled: false,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -998,18 +1040,6 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/register')) {
           registerRequests.push(JSON.parse(String(init?.body ?? '{}')));
           return new Response(null, { status: 201 });
-        }
-        if (url.endsWith('/api/v1/auth/google')) {
-          googleRequests.push(
-            JSON.parse(String(init?.body ?? '{}')) as {
-              sandboxEmail?: string;
-              sandboxName?: string;
-              sandboxSub?: string;
-            },
-          );
-          return new Promise<Response>((resolve) => {
-            googleResolvers.push(resolve);
-          });
         }
         return new Response(null, { status: 404 });
       },
@@ -1030,15 +1060,17 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       </I18nProvider>,
     );
 
-    // 1. Quick Register rejects 1-char displayName client-side without hitting backend
     const registerTab = await screen.findByRole('tab', { name: 'Quick Register' });
     fireEvent.click(registerTab);
     const regNameInput = screen.getByLabelText('Full Name') as HTMLInputElement;
     expect(regNameInput.minLength).toBe(2);
     expect(regNameInput.maxLength).toBe(120);
     fireEvent.change(regNameInput, { target: { value: 'A' } });
-    fireEvent.change(screen.getByLabelText('Student ID (MSSV) or Username'), {
+    fireEvent.change(screen.getByLabelText('HUST Student Code'), {
       target: { value: '20239901' },
+    });
+    fireEvent.change(screen.getByLabelText('HUST Email'), {
+      target: { value: 'student.a@sis.hust.edu.vn' },
     });
     fireEvent.change(screen.getByLabelText('New Password (min 8 chars)'), {
       target: { value: 'StudentPass@2026' },
@@ -1049,239 +1081,6 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     fireEvent.submit(regNameInput.closest('form')!);
     expect(await screen.findByText('Please enter your full name.')).toBeTruthy();
     expect(registerRequests).toHaveLength(0);
-
-    // 2. Same-tick double-click on GoogleSandboxModal preset sends only 1 POST /api/v1/auth/google
-    fireEvent.click(screen.getByRole('tab', { name: 'Sign in' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }));
-    const presetBtn = (await screen.findByRole('button', {
-      name: /minh\.google\.new@sis\.hust\.edu\.vn/,
-    })) as HTMLButtonElement;
-
-    act(() => {
-      presetBtn.click();
-      presetBtn.click();
-    });
-
-    await waitFor(() => {
-      expect(googleRequests).toHaveLength(1);
-    });
-    expect(googleResolvers).toHaveLength(1);
-
-    // Resolve first request as 401 so modal remains usable for custom email length test
-    googleResolvers[0]?.(
-      new Response(JSON.stringify({ code: 'INVALID_CREDENTIALS', status: 401 }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/problem+json' },
-      }),
-    );
-
-    const emailInput = (await screen.findByLabelText('Google Email')) as HTMLInputElement;
-    const nameInput = screen.getByLabelText('Google Display Name') as HTMLInputElement;
-    await waitFor(() => {
-      expect(emailInput.disabled).toBe(false);
-    });
-    expect(emailInput.maxLength).toBe(160);
-    expect(nameInput.maxLength).toBe(120);
-
-    // 3. 150-char email produces sandboxSub <= 128 chars
-    const longEmail = `${'a'.repeat(138)}@sis.hust.vn`;
-    expect(longEmail.length).toBe(150);
-    fireEvent.change(emailInput, { target: { value: longEmail } });
-    fireEvent.submit(emailInput.closest('form')!);
-
-    await waitFor(() => {
-      expect(googleRequests).toHaveLength(2);
-    });
-    expect(googleRequests[1]?.sandboxEmail).toBe(longEmail);
-    expect(googleRequests[1]?.sandboxSub?.length).toBeLessThanOrEqual(128);
-    expect(googleRequests[1]?.sandboxSub?.length).toBe(128);
-
-    googleResolvers[1]?.(
-      new Response(
-        JSON.stringify({
-          token: 'google-jwt-ok',
-          expiresAt: '2026-12-03T00:00:00Z',
-          user: {
-            id: 52,
-            username: 'long_google',
-            role: 'STUDENT',
-            displayName: 'Long Email Student',
-            studentCode: '20237778',
-            email: longEmail,
-            counterCode: null,
-            authProvider: 'GOOGLE',
-            mustSetPassword: false,
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
-
-    expect(await screen.findByText('Map Ready')).toBeTruthy();
-  });
-
-  it('Iter4: GoogleSandboxModal produces distinct 128-char sandboxSub values for 150-char emails sharing a 120-char prefix and blocks close while pending', async () => {
-    const selectedPayloads: GoogleAuthRequest[] = [];
-    const resolvers: Array<() => void> = [];
-    const onSelectAccount = vi.fn(
-      (payload: GoogleAuthRequest) =>
-        new Promise<void>((resolve) => {
-          selectedPayloads.push(payload);
-          resolvers.push(resolve);
-        }),
-    );
-    const onClose = vi.fn();
-
-    render(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-
-    const sharedPrefix120 = 'p'.repeat(120);
-    const emailOne = `${sharedPrefix120}alpha${'x'.repeat(13)}@sis.hust.vn`;
-    const emailTwo = `${sharedPrefix120}bravo${'x'.repeat(13)}@sis.hust.vn`;
-    expect(emailOne).toHaveLength(150);
-    expect(emailTwo).toHaveLength(150);
-    expect(emailOne.slice(0, 120)).toBe(emailTwo.slice(0, 120));
-
-    const emailInput = screen.getByLabelText('Google Email') as HTMLInputElement;
-    const customForm = emailInput.closest('form')!;
-
-    fireEvent.change(emailInput, { target: { value: emailOne } });
-    fireEvent.submit(customForm);
-    await waitFor(() => {
-      expect(selectedPayloads).toHaveLength(1);
-    });
-
-    // While pendingRef.current is true (even before parent flips isSubmitting), close buttons must be blocked
-    const closeButtons = screen.getAllByRole('button', { name: 'Close' });
-    for (const btn of closeButtons) {
-      fireEvent.click(btn);
-    }
-    expect(onClose).not.toHaveBeenCalled();
-
-    // Once in-flight request resolves, close works again
-    await act(async () => {
-      resolvers[0]?.();
-    });
-    fireEvent.click(closeButtons[0]!);
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    fireEvent.change(emailInput, { target: { value: emailTwo } });
-    fireEvent.submit(customForm);
-    await waitFor(() => {
-      expect(selectedPayloads).toHaveLength(2);
-    });
-    await act(async () => {
-      resolvers[1]?.();
-    });
-
-    const subOne = selectedPayloads[0]?.sandboxSub;
-    const subTwo = selectedPayloads[1]?.sandboxSub;
-    expect(subOne).toBeDefined();
-    expect(subTwo).toBeDefined();
-    expect(subOne?.length).toBe(128);
-    expect(subTwo?.length).toBe(128);
-    expect(subOne).not.toBe(subTwo);
-  });
-
-  it('M3: GoogleSandboxModal Escape calls stopPropagation, closes when idle, and stays open when submitting or pending', async () => {
-    const onClose = vi.fn();
-    let resolvePending: (() => void) | undefined;
-    const onSelectAccount = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolvePending = resolve;
-        }),
-    );
-
-    const { rerender } = render(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-
-    const idleEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
-    const idleStopSpy = vi.spyOn(idleEscape, 'stopPropagation');
-    act(() => {
-      window.dispatchEvent(idleEscape);
-    });
-    expect(idleStopSpy).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-
-    const submittingEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
-    const submittingStopSpy = vi.spyOn(submittingEscape, 'stopPropagation');
-    act(() => {
-      window.dispatchEvent(submittingEscape);
-    });
-    expect(submittingStopSpy).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={onSelectAccount}
-        />
-      </I18nProvider>,
-    );
-
-    const presetBtn = screen.getByRole('button', {
-      name: /minh\.google\.new@sis\.hust\.edu\.vn/,
-    });
-    fireEvent.click(presetBtn);
-    await waitFor(() => {
-      expect(onSelectAccount).toHaveBeenCalledTimes(1);
-    });
-
-    const pendingEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
-    const pendingStopSpy = vi.spyOn(pendingEscape, 'stopPropagation');
-    act(() => {
-      window.dispatchEvent(pendingEscape);
-    });
-    expect(pendingStopSpy).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      resolvePending?.();
-    });
-    const settledEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
-    act(() => {
-      window.dispatchEvent(settledEscape);
-    });
-    expect(onClose).toHaveBeenCalledTimes(2);
   });
 
   it('T5: LoginPage never renders quick-demo disclosure even when /api/v1/auth/providers returns demoQuickLoginEnabled: true', async () => {
@@ -1291,6 +1090,12 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     const client = createApiClient({
       fetchImpl: async (input) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -1323,10 +1128,9 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       resolveProviders?.(
         new Response(
           JSON.stringify({
-            googleEnabled: false,
-            googleMode: 'disabled',
             registrationEnabled: true,
             demoQuickLoginEnabled: true,
+            allowedEmailDomains: ['sis.hust.edu.vn'],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
@@ -1338,111 +1142,17 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     expect(document.querySelector('details')).toBeNull();
   });
 
-  it('T5: GoogleSandboxModal traps Tab/Shift+Tab inside modal and calls stopImmediatePropagation on Escape', () => {
-    const onClose = vi.fn();
-    render(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={vi.fn().mockResolvedValue(undefined)}
-        />
-      </I18nProvider>,
-    );
-
-    const dialogCard = document.querySelector('.pl-auth-modal-card') as HTMLElement;
-    expect(dialogCard).not.toBeNull();
-    const focusables = Array.from(
-      dialogCard.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled])',
-      ),
-    );
-    expect(focusables.length).toBeGreaterThan(2);
-    const first = focusables[0]!;
-    const last = focusables[focusables.length - 1]!;
-
-    last.focus();
-    const forwardTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-    act(() => {
-      window.dispatchEvent(forwardTab);
-    });
-    expect(forwardTab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(first);
-
-    const backwardTab = new KeyboardEvent('keydown', {
-      key: 'Tab',
-      shiftKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      window.dispatchEvent(backwardTab);
-    });
-    expect(backwardTab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(last);
-
-    const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
-    const stopImmediateSpy = vi.spyOn(escEvent, 'stopImmediatePropagation');
-    act(() => {
-      window.dispatchEvent(escEvent);
-    });
-    expect(stopImmediateSpy).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('M4 Bug 2: GoogleSandboxModal portals to document.body, exposes exactly 1 Close button, and guards backdrop dismiss while submitting', () => {
-    const onClose = vi.fn();
-    const { container, rerender } = render(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting={false}
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={vi.fn().mockResolvedValue(undefined)}
-        />
-      </I18nProvider>,
-    );
-
-    const dialog = screen.getByRole('dialog');
-    expect(dialog.parentElement).toBe(document.body);
-    expect(container.querySelector('.pl-ws-modal-backdrop')).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(1);
-
-    const backdropDismiss = document.querySelector('.pl-ws-backdrop-dismiss') as HTMLElement;
-    expect(backdropDismiss).not.toBeNull();
-    expect(backdropDismiss.tagName).toBe('DIV');
-    expect(backdropDismiss.getAttribute('role')).toBe('presentation');
-
-    fireEvent.click(backdropDismiss);
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <I18nProvider initialLanguage="en">
-        <GoogleSandboxModal
-          isOpen
-          isSubmitting
-          rateLimited={false}
-          errorMessage={null}
-          onClose={onClose}
-          onSelectAccount={vi.fn().mockResolvedValue(undefined)}
-        />
-      </I18nProvider>,
-    );
-
-    fireEvent.click(document.querySelector('.pl-ws-backdrop-dismiss') as HTMLElement);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('R5: LoginPage renders official 4-color GoogleBrandMark, student-only placeholders, and Quên mật khẩu? link to /forgot-password', async () => {
+  it('R5 + U7: LoginPage renders single-provider local form, places Quên mật khẩu? inside label row, and omits external OAuth UI', async () => {
     window.history.replaceState(null, '', '/login');
     const client = createApiClient({
       fetchImpl: async (input) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -1452,10 +1162,9 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
         if (url.endsWith('/api/v1/auth/providers')) {
           return new Response(
             JSON.stringify({
-              googleEnabled: true,
-              googleMode: 'sandbox',
               registrationEnabled: true,
               demoQuickLoginEnabled: true,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -1464,7 +1173,7 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       },
     });
 
-    render(
+    const { container } = render(
       <I18nProvider initialLanguage="vi">
         <RouterProvider>
           <AuthProvider client={client}>
@@ -1483,23 +1192,21 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       </I18nProvider>,
     );
 
-    const googleButton = await screen.findByRole('button', { name: 'Tiếp tục với Google' });
-    const googlePaths = Array.from(googleButton.querySelectorAll('svg path'));
-    expect(googlePaths).toHaveLength(4);
-    expect(googlePaths.map((path) => path.getAttribute('fill'))).toEqual([
-      'var(--pl-brand-google-blue)',
-      'var(--pl-brand-google-green)',
-      'var(--pl-brand-google-yellow)',
-      'var(--pl-brand-google-red)',
-    ]);
-
-    const usernameInput = screen.getByLabelText('Tên đăng nhập, MSSV hoặc Email') as HTMLInputElement;
+    const usernameInput = (await screen.findByLabelText(
+      'Tên đăng nhập, MSSV hoặc Email',
+    )) as HTMLInputElement;
     expect(usernameInput.placeholder).toBe('Ví dụ: 20235768 hoặc email HUST');
     expect(usernameInput.placeholder).not.toContain('staff_d9');
     expect(screen.queryByText('Tài khoản trải nghiệm nhanh')).toBeNull();
+    const legacyBrand = ['micro', 'soft'].join('');
+    const legacyBrandTitle = ['Micro', 'soft'].join('');
+    expect(screen.queryByRole('button', { name: new RegExp(legacyBrandTitle, 'i') })).toBeNull();
+    expect(container.querySelector('.pl-auth-divider')).toBeNull();
+    expect(container.querySelector(`.pl-auth-${legacyBrand}-btn`)).toBeNull();
 
     const forgotLink = screen.getByRole('link', { name: 'Quên mật khẩu?' });
     expect(forgotLink.getAttribute('href')).toBe('/forgot-password');
+    expect(forgotLink.closest('.pl-auth-label-row')).not.toBeNull();
     fireEvent.click(forgotLink);
 
     expect(await screen.findByRole('heading', { name: 'Khôi phục mật khẩu Hust Power' })).toBeTruthy();
@@ -1513,6 +1220,12 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     const client = createApiClient({
       fetchImpl: async (input, init) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -1567,7 +1280,11 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     fireEvent.change(identifierInput, { target: { value: '  20235768  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Gửi mã xác nhận' }));
 
-    expect(await screen.findByText('Đã phát hành mã đặt lại mật khẩu.')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Nếu tài khoản tồn tại và đang hoạt động, mã xác nhận có hiệu lực 15 phút đã được tạo.',
+      ),
+    ).toBeTruthy();
     expect(screen.getByText('ABCD1234')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Điền mã' }));
@@ -1580,7 +1297,11 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     fireEvent.change(confirmPassInput, { target: { value: '  NewPass@2026  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Đặt lại mật khẩu' }));
 
-    expect(await screen.findByText('Mật khẩu đã được đặt lại thành công.')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Mật khẩu của bạn đã được cập nhật và các phiên đăng nhập cũ đã được thu hồi. Vui lòng đăng nhập lại bằng mật khẩu mới.',
+      ),
+    ).toBeTruthy();
     expect(container.querySelector('.pl-ws-action-banner.is-success')).not.toBeNull();
     expect(resetBodies).toEqual([
       {
@@ -1601,6 +1322,12 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     const client = createApiClient({
       fetchImpl: async (input) => {
         const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         if (url.endsWith('/api/v1/auth/me')) {
           return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
             status: 401,
@@ -1673,7 +1400,11 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
 
     // 2. Retry -> smtp mode (sandboxPreviewCode === null): no sandbox preview card rendered
     fireEvent.click(screen.getByRole('button', { name: 'Send Reset Code' }));
-    expect(await screen.findByText('If the account exists, a reset email was sent.')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'If a matching active account exists, a reset code valid for 15 minutes has been issued.',
+      ),
+    ).toBeTruthy();
     expect(screen.queryByText('Local Sandbox Reset Code')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Fill code' })).toBeNull();
 
@@ -1720,13 +1451,31 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     expect(screen.getByRole('button', { name: 'Send Reset Code' })).toBeTruthy();
   });
 
-  it('Item 1: hydrateSession sends skipAuthRefresh on /v1/auth/me so unauthenticated mount calls /v1/auth/refresh at most once', async () => {
+  it('F5: hydrateSession uses /v1/auth/session with zero 401 calls for guests and restores refreshable sessions cleanly', async () => {
     window.history.replaceState(null, '', '/map');
+    let sessionCalls = 0;
     let meCalls = 0;
     let refreshCalls = 0;
 
+    function AuthStatusProbe() {
+      const auth = useAuth();
+      return (
+        <div>
+          <span data-testid="hydrate-status">{auth.status}</span>
+          <span data-testid="hydrate-user">{auth.user?.username ?? ''}</span>
+        </div>
+      );
+    }
+
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session')) {
+        sessionCalls += 1;
+        return new Response(
+          JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.endsWith('/api/v1/auth/me')) {
         meCalls += 1;
         return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
@@ -1744,12 +1493,7 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
       return new Response(null, { status: 404 });
     });
 
-    function AuthStatusProbe() {
-      const auth = useAuth();
-      return <span data-testid="hydrate-status">{auth.status}</span>;
-    }
-
-    render(
+    const guestView = render(
       <I18nProvider initialLanguage="en">
         <RouterProvider>
           <AuthProvider>
@@ -1762,7 +1506,717 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('hydrate-status').textContent).toBe('unauthenticated');
     });
-    expect(meCalls).toBe(1);
+    expect(sessionCalls).toBe(1);
+    expect(meCalls).toBe(0);
+    expect(refreshCalls).toBe(0);
+    guestView.unmount();
+
+    sessionCalls = 0;
+    meCalls = 0;
+    refreshCalls = 0;
+    vi.restoreAllMocks();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session')) {
+        sessionCalls += 1;
+        return new Response(
+          JSON.stringify({ authenticated: false, canRefresh: true, user: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        meCalls += 1;
+        return new Response(JSON.stringify({ code: 'UNAUTHORIZED_STAFF', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        refreshCalls += 1;
+        return new Response(
+          JSON.stringify({
+            token: 'restored-jwt',
+            expiresAt: '2026-12-03T00:00:00Z',
+            user: {
+              id: 1,
+              username: '20235768',
+              role: 'STUDENT',
+              displayName: 'Nguyen Minh Anh',
+              studentCode: '20235768',
+              counterCode: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <RouterProvider>
+          <AuthProvider>
+            <AuthStatusProbe />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('hydrate-status').textContent).toBe('authenticated');
+    });
+    expect(screen.getByTestId('hydrate-user').textContent).toBe('20235768');
+    expect(sessionCalls).toBe(1);
+    expect(meCalls).toBe(0);
     expect(refreshCalls).toBe(1);
+  });
+
+  it('U5: VerifyEmailPage never auto-verifies on GET and verifies via POST on click; LoginPage shows EMAIL_NOT_VERIFIED resend CTA', async () => {
+    window.history.replaceState(null, '', '/verify-email?token=verify-tok-1');
+    const verifyBodies: Array<Record<string, unknown>> = [];
+    const resendBodies: Array<Record<string, unknown>> = [];
+
+    const client = createApiClient({
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/providers')) {
+          return new Response(
+            JSON.stringify({
+              registrationEnabled: true,
+              demoQuickLoginEnabled: false,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/verify-email') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          verifyBodies.push(body);
+          return new Response(
+            JSON.stringify({ verified: true, message: 'Email đã được xác minh.' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/login') && init?.method === 'POST') {
+          return new Response(JSON.stringify({ code: 'EMAIL_NOT_VERIFIED', status: 403 }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        if (url.endsWith('/api/v1/auth/resend-verification') && init?.method === 'POST') {
+          resendBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              status: 'PENDING_VERIFICATION',
+              emailMasked: 'a***@sis.hust.edu.vn',
+              expiresInHours: 24,
+              sandboxPreviewToken: 'verify-tok-resend',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    const verifyMount = render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <AuthProvider client={client}>
+            <Routes
+              routes={[
+                { path: '/verify-email', element: <VerifyEmailPage theme="light" onToggleTheme={vi.fn()} /> },
+                { path: '/login', element: <LoginPage theme="light" onToggleTheme={vi.fn()} /> },
+              ]}
+            />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const confirmBtn = await screen.findByRole('button', { name: 'Xác nhận email ngay' });
+    // GET load must NEVER auto-POST /api/v1/auth/verify-email (protects against email link scanners)
+    expect(verifyBodies).toHaveLength(0);
+
+    fireEvent.click(confirmBtn);
+    expect(await screen.findByText('Xác minh email thành công')).toBeTruthy();
+    expect(verifyBodies).toEqual([{ token: 'verify-tok-1' }]);
+    verifyMount.unmount();
+
+    // Test 403 EMAIL_NOT_VERIFIED login error -> renders resend CTA and dispatches POST /resend-verification
+    window.history.replaceState(null, '', '/login');
+    render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <AuthProvider client={client}>
+            <Routes
+              routes={[
+                { path: '/login', element: <LoginPage theme="light" onToggleTheme={vi.fn()} /> },
+              ]}
+            />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const loginInput = await screen.findByLabelText('Tên đăng nhập, MSSV hoặc Email');
+    fireEvent.change(loginInput, { target: { value: '20238888' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'StudentPass@2026' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập' }));
+
+    const resendBtn = await screen.findByRole('button', { name: 'Gửi lại email xác minh' });
+    expect(resendBtn.classList.contains('pl-ws-banner-cta')).toBe(true);
+    expect(resendBtn.classList.contains('pl-ws-compact-btn')).toBe(false);
+    expect(screen.getByText(/Tài khoản chưa xác minh email trường/)).toBeTruthy();
+
+    fireEvent.click(resendBtn);
+    expect(await screen.findByText('Đã gửi lại liên kết xác minh email mới.')).toBeTruthy();
+    expect(resendBodies).toEqual([{ identifier: '20238888' }]);
+
+    const sandboxVerifyLink = screen.getByRole('link', { name: 'Mở trang xác minh email' });
+    expect(sandboxVerifyLink.getAttribute('href')).toBe('/verify-email?token=verify-tok-resend');
+    expect(sandboxVerifyLink.classList.contains('pl-ws-banner-cta')).toBe(true);
+    expect(sandboxVerifyLink.classList.contains('pl-ws-compact-btn')).toBe(false);
+  });
+
+  it('P2: LoginPage re-translates login, register, and pending verification errors live across vi -> en -> ja', async () => {
+    window.history.replaceState(null, '', '/login');
+    let loginMode: 'invalid' | 'unverified' | 'ratelimit' = 'invalid';
+    let registerMode: 'conflict' | 'success' = 'conflict';
+
+    const client = createApiClient({
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/providers')) {
+          return new Response(
+            JSON.stringify({
+              registrationEnabled: true,
+              demoQuickLoginEnabled: false,
+              allowedEmailDomains: ['sis.hust.edu.vn'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/login')) {
+          if (loginMode === 'invalid') {
+            return new Response(JSON.stringify({ code: 'INVALID_CREDENTIALS', status: 401 }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/problem+json' },
+            });
+          }
+          if (loginMode === 'unverified') {
+            return new Response(JSON.stringify({ code: 'EMAIL_NOT_VERIFIED', status: 403 }), {
+              status: 403,
+              headers: { 'Content-Type': 'application/problem+json' },
+            });
+          }
+          return new Response(JSON.stringify({ code: 'RATE_LIMIT_EXCEEDED', status: 429 }), {
+            status: 429,
+            headers: {
+              'Content-Type': 'application/problem+json',
+              'Retry-After': '15',
+            },
+          });
+        }
+        if (url.endsWith('/api/v1/auth/register')) {
+          if (registerMode === 'conflict') {
+            return new Response(JSON.stringify({ code: 'DUPLICATE_USER', status: 409 }), {
+              status: 409,
+              headers: { 'Content-Type': 'application/problem+json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              pendingVerification: true,
+              studentCode: '20238888',
+              emailMasked: 'cu***@sis.hust.edu.vn',
+              deliveryMode: 'sandbox',
+              sandboxPreviewToken: 'verify-p2-tok',
+              expiresInHours: 24,
+              message:
+                'Nếu đây là tài khoản mới, vui lòng kiểm tra email trường để xác minh trước khi đăng nhập.',
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <AuthProvider client={client}>
+            <LanguageTestControls />
+            <Routes
+              routes={[
+                { path: '/login', element: <LoginPage theme="light" onToggleTheme={vi.fn()} /> },
+              ]}
+            />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const switchToLang = (lang: 'vi' | 'en' | 'ja') => {
+      fireEvent.click(screen.getByRole('button', { name: `lang-${lang}` }));
+    };
+
+    // 1. Login INVALID_CREDENTIALS re-translates vi -> en -> ja
+    const userInput = await screen.findByLabelText('Tên đăng nhập, MSSV hoặc Email');
+    fireEvent.change(userInput, { target: { value: '20235768' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'WrongPass@123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập' }));
+    expect(
+      await screen.findByText('Sai tên đăng nhập, mật khẩu hoặc tài khoản đang bị vô hiệu hóa.'),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText('Invalid username, password, or disabled account.'),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText('ユーザー名・パスワードが正しくないか、アカウントが無効です。'),
+    ).toBeTruthy();
+
+    // 2. Login EMAIL_NOT_VERIFIED re-translates ja -> vi -> en
+    loginMode = 'unverified';
+    fireEvent.click(screen.getByRole('button', { name: 'ログイン' }));
+    expect(
+      await screen.findByText(
+        '大学のメールアドレスが未認証です。受信トレイを確認するか認証メールを再送してください。',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('vi');
+    expect(
+      await screen.findByText(
+        'Tài khoản chưa xác minh email trường. Vui lòng kiểm tra hộp thư hoặc gửi lại email xác minh.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'Your HUST email is not verified yet. Check your inbox or resend the verification email.',
+      ),
+    ).toBeTruthy();
+
+    // 3. Login RATE_LIMIT_EXCEEDED re-translates en -> vi -> ja
+    loginMode = 'ratelimit';
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText(/Retry available in 15 seconds\./)).toBeTruthy();
+
+    switchToLang('vi');
+    expect(await screen.findByText(/Vui lòng thử lại sau 15 giây\./)).toBeTruthy();
+
+    switchToLang('ja');
+    expect(await screen.findByText(/15秒後に再試行できます。/)).toBeTruthy();
+
+    // Wait out countdown? No — unmount and remount fresh for Register & MS pending so rateLimit doesn't block
+    cleanup();
+    window.history.replaceState(null, '', '/login');
+    render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <AuthProvider client={client}>
+            <LanguageTestControls />
+            <Routes
+              routes={[
+                { path: '/login', element: <LoginPage theme="light" onToggleTheme={vi.fn()} /> },
+              ]}
+            />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    // 4. Register validation error + Register ProblemDetail error + pending verification banner
+    fireEvent.click(await screen.findByRole('tab', { name: 'Đăng ký nhanh' }));
+    fireEvent.change(screen.getByLabelText('Họ và tên'), { target: { value: 'Le Van Cuong' } });
+    fireEvent.change(screen.getByLabelText('Mã số sinh viên'), { target: { value: '20999999' } });
+    fireEvent.change(screen.getByLabelText('Email trường'), {
+      target: { value: 'cuong.lv238888@sis.hust.edu.vn' },
+    });
+    fireEvent.change(screen.getByLabelText('Mật khẩu mới (tối thiểu 8 ký tự)'), {
+      target: { value: 'StudentPass@2026' },
+    });
+    fireEvent.change(screen.getByLabelText('Xác nhận mật khẩu'), {
+      target: { value: 'StudentPass@2026' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
+    expect(
+      await screen.findByText(
+        'Mã số sinh viên phải gồm 8 chữ số hợp lệ của ĐHBK Hà Nội (ví dụ: 20235768).',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText('HUST Student Code must be a valid 8-digit code (e.g. 20235768).'),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText(
+        'HUST 学籍番号は 8 桁の有効な番号である必要があります（例: 20235768）。',
+      ),
+    ).toBeTruthy();
+
+    // Register ProblemDetail error (DUPLICATE_USER)
+    switchToLang('vi');
+    fireEvent.change(screen.getByLabelText('Mã số sinh viên'), { target: { value: '20238888' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
+    expect(
+      await screen.findByText('Tên đăng nhập hoặc mã sinh viên đã tồn tại trong hệ thống.'),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(await screen.findByText('Username or student code already exists.')).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText('ユーザー名または学籍番号がすでに登録されています。'),
+    ).toBeTruthy();
+
+    // Register pending verification banner re-translates cleanly
+    switchToLang('vi');
+    registerMode = 'success';
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng ký tài khoản' }));
+    expect(
+      await screen.findByText(
+        'Nếu đây là tài khoản mới, vui lòng kiểm tra email trường để xác minh trước khi đăng nhập.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'If this is a new account, check your school email to verify it before signing in.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText(
+        '新規アカウントの場合は、サインイン前に大学メールを確認して認証を完了してください。',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('P2: ForgotPasswordPage and VerifyEmailPage errors and status banners re-translate live across vi -> en -> ja', async () => {
+    window.history.replaceState(null, '', '/forgot-password');
+    let forgotCall = 0;
+    let resetCall = 0;
+    let verifyMode: 'invalid' | 'validation' | 'success' = 'invalid';
+
+    const client = createApiClient({
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/auth/session')) {
+          return new Response(
+            JSON.stringify({ authenticated: false, canRefresh: false, user: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/forgot-password')) {
+          forgotCall += 1;
+          if (forgotCall === 1) {
+            return new Response(JSON.stringify({ code: 'MAIL_DELIVERY_FAILED', status: 503 }), {
+              status: 503,
+              headers: { 'Content-Type': 'application/problem+json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              accepted: true,
+              expiresInMinutes: 15,
+              deliveryMode: 'smtp',
+              sandboxPreviewCode: null,
+              message: 'Nếu tài khoản tồn tại, email đã được gửi.',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/reset-password')) {
+          resetCall += 1;
+          if (resetCall === 1) {
+            return new Response(JSON.stringify({ code: 'INVALID_RESET_CODE', status: 400 }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/problem+json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({ reset: true, message: 'Mật khẩu đã được đặt lại.' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/v1/auth/verify-email')) {
+          if (verifyMode === 'invalid') {
+            return new Response(
+              JSON.stringify({ code: 'EMAIL_VERIFICATION_INVALID', status: 400 }),
+              { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
+            );
+          }
+          if (verifyMode === 'validation') {
+            return new Response(JSON.stringify({ code: 'VALIDATION_ERROR', status: 400 }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/problem+json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({ verified: true, message: 'Email đã được xác minh.' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    const forgotMount = render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <AuthProvider client={client}>
+            <LanguageTestControls />
+            <Routes
+              routes={[
+                {
+                  path: '/forgot-password',
+                  element: <ForgotPasswordPage theme="light" onToggleTheme={vi.fn()} />,
+                },
+              ]}
+            />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    const switchToLang = (lang: 'vi' | 'en' | 'ja') => {
+      fireEvent.click(screen.getByRole('button', { name: `lang-${lang}` }));
+    };
+
+    // Request validation error (whitespace identifier)
+    const idInput = await screen.findByLabelText('MSSV, Tên đăng nhập hoặc Email');
+    fireEvent.change(idInput, { target: { value: '   ' } });
+    fireEvent.submit(idInput.closest('form')!);
+    expect(await screen.findByText('Vui lòng nhập MSSV, tên đăng nhập hoặc email.')).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText('Please enter your Student ID, username, or email.'),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText('学籍番号・ユーザー名・メールアドレスを入力してください。'),
+    ).toBeTruthy();
+
+    // Request ProblemDetail error (503 MAIL_DELIVERY_FAILED)
+    switchToLang('vi');
+    fireEvent.change(idInput, { target: { value: '20235768' } });
+    fireEvent.submit(idInput.closest('form')!);
+    expect(
+      await screen.findByText('Không thể gửi email xác nhận lúc này. Vui lòng thử lại sau.'),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText('Unable to send reset email right now. Please try again later.'),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText('確認メールを送信できませんでした。時間をおいて再試行してください。'),
+    ).toBeTruthy();
+
+    // Step 2 uniform sent banner + reset validation error + reset ProblemDetail + reset success
+    switchToLang('vi');
+    fireEvent.submit(idInput.closest('form')!);
+    expect(
+      await screen.findByText(
+        'Nếu tài khoản tồn tại và đang hoạt động, mã xác nhận có hiệu lực 15 phút đã được tạo.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'If a matching active account exists, a reset code valid for 15 minutes has been issued.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText(
+        '該当する有効なアカウントが存在する場合、15分間有効な確認コードを発行しました。',
+      ),
+    ).toBeTruthy();
+
+    // Reset validation error (code too short)
+    switchToLang('vi');
+    const codeInput = screen.getByLabelText('Mã xác nhận');
+    fireEvent.change(codeInput, { target: { value: '12' } });
+    fireEvent.submit(codeInput.closest('form')!);
+    expect(await screen.findByText('Mã xác nhận phải dài từ 6 đến 128 ký tự.')).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText('Reset code must be between 6 and 128 characters.'),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(await screen.findByText('確認コードは 6〜128 文字で入力してください。')).toBeTruthy();
+
+    // Reset ProblemDetail error (INVALID_RESET_CODE)
+    switchToLang('vi');
+    fireEvent.change(codeInput, { target: { value: 'WRONG123' } });
+    fireEvent.change(screen.getByLabelText('Mật khẩu mới (tối thiểu 8 ký tự)'), {
+      target: { value: 'ValidPass@2026' },
+    });
+    fireEvent.change(screen.getByLabelText('Nhập lại mật khẩu mới'), {
+      target: { value: 'ValidPass@2026' },
+    });
+    fireEvent.submit(codeInput.closest('form')!);
+    expect(
+      await screen.findByText(
+        'Mã khôi phục mật khẩu không đúng, đã hết hạn hoặc đã vượt quá số lần thử.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'Reset code is invalid, expired, or has exceeded maximum attempts.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText(
+        '再設定コードが無効、期限切れ、または試行回数の上限を超えました。',
+      ),
+    ).toBeTruthy();
+
+    // Reset success banner re-translates cleanly
+    switchToLang('vi');
+    fireEvent.submit(codeInput.closest('form')!);
+    expect(
+      await screen.findByText(
+        'Mật khẩu của bạn đã được cập nhật và các phiên đăng nhập cũ đã được thu hồi. Vui lòng đăng nhập lại bằng mật khẩu mới.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'Your password has been updated and prior sessions have been revoked. Please sign in with your new password.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText(
+        'パスワードを更新し、既存のログインセッションをすべて無効化しました。新しいパスワードでログインしてください。',
+      ),
+    ).toBeTruthy();
+
+    forgotMount.unmount();
+
+    // VerifyEmailPage: EMAIL_VERIFICATION_INVALID + VALIDATION_ERROR + success banner
+    window.history.replaceState(null, '', '/verify-email?token=verify-p2');
+    render(
+      <I18nProvider initialLanguage="vi">
+        <RouterProvider>
+          <AuthProvider client={client}>
+            <LanguageTestControls />
+            <Routes
+              routes={[
+                {
+                  path: '/verify-email',
+                  element: <VerifyEmailPage theme="light" onToggleTheme={vi.fn()} />,
+                },
+              ]}
+            />
+          </AuthProvider>
+        </RouterProvider>
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Xác nhận email ngay' }));
+    expect(
+      await screen.findByText(
+        'Liên kết xác minh không hợp lệ, đã được sử dụng hoặc đã hết hạn. Vui lòng đăng nhập để yêu cầu gửi lại email.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'This verification link is invalid, already used, or has expired. Return to Sign in to request a new link.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText(
+        '認証リンクが無効、使用済み、または有効期限切れです。ログイン画面から再送をリクエストしてください。',
+      ),
+    ).toBeTruthy();
+
+    // VerifyEmailPage: VALIDATION_ERROR maps to verifyEmailInvalidToken and updates across vi -> en -> ja
+    verifyMode = 'validation';
+    switchToLang('vi');
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận email ngay' }));
+    expect(
+      await screen.findByText(
+        'Liên kết xác minh không hợp lệ, đã được sử dụng hoặc đã hết hạn. Vui lòng đăng nhập để yêu cầu gửi lại email.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'This verification link is invalid, already used, or has expired. Return to Sign in to request a new link.',
+      ),
+    ).toBeTruthy();
+
+    // Success banner on VerifyEmailPage
+    verifyMode = 'success';
+    switchToLang('vi');
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận email ngay' }));
+    expect(
+      await screen.findByText(
+        'Địa chỉ email sinh viên HUST của bạn đã được xác minh. Bây giờ bạn có thể đăng nhập vào Hust Power.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('en');
+    expect(
+      await screen.findByText(
+        'Your HUST school email has been verified. You can now sign in to Hust Power.',
+      ),
+    ).toBeTruthy();
+
+    switchToLang('ja');
+    expect(
+      await screen.findByText(
+        'HUST 学生メールアドレスの認証が完了しました。Hust Power にサインインできます。',
+      ),
+    ).toBeTruthy();
   });
 });

@@ -11,5 +11,6 @@ export {
   parsePowerLinkQrPayload,
   type ParsedQrScan,
 } from './qrPayload';
+export { QuickHoldModal, type QuickHoldModalProps } from './QuickHoldModal';
 export { QuickHoldPanel, type QuickHoldPanelProps } from './QuickHoldPanel';
 export { StaffTerminalPanel, type StaffTerminalPanelProps } from './StaffTerminalPanel';

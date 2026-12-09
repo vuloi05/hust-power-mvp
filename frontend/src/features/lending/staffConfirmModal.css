@@ -1,0 +1,101 @@
+.pl-staff-confirm-card {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-3);
+}
+
+.pl-staff-confirm-subtitle {
+  margin: 2px 0 0;
+  font-size: var(--pl-text-xs);
+  color: var(--pl-text-secondary);
+}
+
+.pl-staff-confirm-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--pl-space-2);
+  margin: 0;
+  padding: var(--pl-space-3);
+  border-radius: var(--pl-radius-md);
+  border: 1px solid var(--pl-border-subtle);
+  background-color: var(--pl-bg-subtle);
+}
+
+@media (min-width: 520px) {
+  .pl-staff-confirm-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--pl-space-3);
+  }
+}
+
+.pl-staff-confirm-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pl-staff-confirm-item dt {
+  margin: 0;
+  font-size: var(--pl-text-xs);
+  color: var(--pl-text-secondary);
+}
+
+.pl-staff-confirm-item dd {
+  margin: 0;
+  font-size: var(--pl-text-sm);
+  font-weight: 600;
+  color: var(--pl-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pl-staff-confirm-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--pl-text-xs);
+  font-weight: 500;
+  color: var(--pl-text-secondary);
+}
+
+.pl-staff-confirm-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  padding-top: var(--pl-space-2);
+  border-top: 1px solid var(--pl-border-subtle);
+}
+
+.pl-staff-confirm-actions > .pl-btn {
+  width: 100%;
+  min-height: var(--pl-touch-min);
+}
+
+@media (min-width: 520px) {
+  .pl-staff-confirm-actions {
+    flex-direction: row-reverse;
+    justify-content: flex-start;
+  }
+
+  .pl-staff-confirm-actions > .pl-btn {
+    width: auto;
+    min-height: var(--pl-control-h);
+  }
+}
+
+.pl-staff-hold-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pl-space-2);
+}
+
+.pl-staff-hold-actions > .pl-btn {
+  min-height: var(--pl-control-h);
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .pl-staff-hold-actions > .pl-btn {
+    min-height: var(--pl-touch-min);
+  }
+}

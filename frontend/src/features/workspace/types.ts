@@ -3,10 +3,20 @@ import type { HealthResponse } from '../../api/types';
 
 export type WorkspaceTab = 'outlet-map' | 'lending' | 'staff' | 'admin';
 
+export type OnlineStatusKind = 'online' | 'reconnecting' | 'offline' | 'server-unavailable';
+
 export type HealthState =
-  | { readonly kind: 'checking' }
-  | { readonly kind: 'up'; readonly data: HealthResponse }
-  | { readonly kind: 'down'; readonly httpStatus?: number };
+  | { readonly kind: 'checking'; readonly onlineStatus?: OnlineStatusKind }
+  | {
+      readonly kind: 'up';
+      readonly onlineStatus?: OnlineStatusKind;
+      readonly data: HealthResponse;
+    }
+  | {
+      readonly kind: 'down';
+      readonly onlineStatus?: OnlineStatusKind;
+      readonly httpStatus?: number;
+    };
 
 export interface StaffSession {
   readonly token: string | null;
