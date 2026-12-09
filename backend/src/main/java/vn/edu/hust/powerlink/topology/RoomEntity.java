@@ -55,6 +55,9 @@ public class RoomEntity {
     @Column(name = "has_near_window", nullable = false)
     private boolean hasNearWindow;
 
+    @Column(name = "is_estimated", nullable = false)
+    private boolean estimated;
+
     protected RoomEntity() {
     }
 
@@ -108,5 +111,9 @@ public class RoomEntity {
 
     public boolean isHasNearWindow() {
         return hasNearWindow;
+    }
+
+    public boolean isEstimated() {
+        return estimated;
     }
 }

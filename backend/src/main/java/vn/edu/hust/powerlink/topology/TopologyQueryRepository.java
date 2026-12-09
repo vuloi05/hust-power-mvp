@@ -72,40 +72,45 @@ public class TopologyQueryRepository {
             OutletType outletType,
             String queryPattern
     ) {
-        StringBuilder scopedSubqueryFilter = new StringBuilder();
+        StringBuilder cteFilter = new StringBuilder();
         Map<String, Object> params = new ConcurrentHashMap<>();
         params.put("deskMinPorts", deskMinPorts);
 
         if (buildingId != null) {
-            scopedSubqueryFilter.append(" AND r0.building_id = :buildingId");
+            cteFilter.append(" AND r.building_id = :buildingId");
             params.put("buildingId", buildingId);
         }
         if (queryPattern != null && !queryPattern.isBlank()) {
-            scopedSubqueryFilter.append(" AND UPPER(r0.code) LIKE :queryPattern ESCAPE '\\'");
+            cteFilter.append(" AND UPPER(r.code) LIKE :queryPattern ESCAPE '\\'");
             params.put("queryPattern", queryPattern);
         }
 
+        // Share one scoped_rooms CTE across desk, outlet-type, and outer scans to avoid 3x rooms/buildings joins.
         StringBuilder sql = new StringBuilder("""
-                SELECT r.code,
-                       r.name_vi,
-                       r.name_en,
-                       r.name_ja,
-                       b.code AS building_code,
-                       r.floor_number,
-                       r.room_profile,
-                       r.capacity_seats,
-                       r.layout_width,
-                       r.layout_height,
-                       r.noise_level,
-                       r.has_near_window,
-                       COALESCE(ds.total_desks, 0) AS total_desks,
-                       COALESCE(ds.free_ports, 0) AS free_ports,
-                       COALESCE(ds.total_ports, 0) AS total_ports,
-                       COALESCE(ds.available_desks_count, 0) AS available_desks_count,
-                       ot.outlet_types
-                FROM rooms r
-                JOIN buildings b ON b.id = r.building_id
-                LEFT JOIN (
+                WITH scoped_rooms AS (
+                    SELECT r.id,
+                           r.code,
+                           r.name_vi,
+                           r.name_en,
+                           r.name_ja,
+                           b.id AS building_id,
+                           b.code AS building_code,
+                           r.floor_number,
+                           r.room_profile,
+                           r.capacity_seats,
+                           r.layout_width,
+                           r.layout_height,
+                           r.noise_level,
+                           r.has_near_window,
+                           r.is_estimated
+                    FROM rooms r
+                    JOIN buildings b ON b.id = r.building_id
+                    WHERE b.powerlink_enabled = TRUE
+                """);
+        sql.append(cteFilter);
+        sql.append("""
+                ),
+                ds AS (
                     SELECT d.room_id,
                            COUNT(*) AS total_desks,
                            COALESCE(SUM(CASE
@@ -120,42 +125,47 @@ public class TopologyQueryRepository {
                                  AND d.free_ports >= :deskMinPorts
                            ) AS available_desks_count
                     FROM desks d
-                    JOIN rooms r0 ON r0.id = d.room_id
-                    JOIN buildings b0 ON b0.id = r0.building_id
-                    WHERE b0.powerlink_enabled = TRUE
-                """);
-        sql.append(scopedSubqueryFilter);
-        sql.append("""
+                    JOIN scoped_rooms sr ON sr.id = d.room_id
                     GROUP BY d.room_id
-                ) ds ON ds.room_id = r.id
-                LEFT JOIN (
+                ),
+                ot AS (
                     SELECT d.room_id,
                            ARRAY_AGG(DISTINCT op.outlet_type ORDER BY op.outlet_type) AS outlet_types
                     FROM desks d
-                    JOIN rooms r0 ON r0.id = d.room_id
-                    JOIN buildings b0 ON b0.id = r0.building_id
+                    JOIN scoped_rooms sr ON sr.id = d.room_id
                     JOIN outlet_ports op ON op.desk_id = d.id
-                    WHERE b0.powerlink_enabled = TRUE
-                """);
-        sql.append(scopedSubqueryFilter);
-        sql.append("""
                     GROUP BY d.room_id
-                ) ot ON ot.room_id = r.id
-                WHERE b.powerlink_enabled = TRUE
+                )
+                SELECT sr.code,
+                       sr.name_vi,
+                       sr.name_en,
+                       sr.name_ja,
+                       sr.building_code,
+                       sr.floor_number,
+                       sr.room_profile,
+                       sr.capacity_seats,
+                       sr.layout_width,
+                       sr.layout_height,
+                       sr.noise_level,
+                       sr.has_near_window,
+                       sr.is_estimated,
+                       COALESCE(ds.total_desks, 0) AS total_desks,
+                       COALESCE(ds.free_ports, 0) AS free_ports,
+                       COALESCE(ds.total_ports, 0) AS total_ports,
+                       COALESCE(ds.available_desks_count, 0) AS available_desks_count,
+                       ot.outlet_types
+                FROM scoped_rooms sr
+                LEFT JOIN ds ON ds.room_id = sr.id
+                LEFT JOIN ot ON ot.room_id = sr.id
+                WHERE 1 = 1
                 """);
 
-        if (buildingId != null) {
-            sql.append(" AND r.building_id = :buildingId");
-        }
-        if (queryPattern != null && !queryPattern.isBlank()) {
-            sql.append(" AND UPPER(r.code) LIKE :queryPattern ESCAPE '\\'");
-        }
         if (outletType != null) {
             sql.append("""
                      AND EXISTS (
                          SELECT 1
                          FROM desks d2
-                         WHERE d2.room_id = r.id
+                         WHERE d2.room_id = sr.id
                            AND d2.has_outlet = TRUE
                            AND d2.status IN ('AVAILABLE', 'IN_USE')
                            AND d2.free_ports >= :deskMinPorts
@@ -176,9 +186,9 @@ public class TopologyQueryRepository {
         sql.append("""
                  ORDER BY (COALESCE(ds.available_desks_count, 0) > 0) DESC,
                           COALESCE(ds.free_ports, 0) DESC,
-                          b.id ASC,
-                          r.floor_number ASC,
-                          r.code ASC
+                          sr.building_id ASC,
+                          sr.floor_number ASC,
+                          sr.code ASC
                 """);
 
         return jdbcClient.sql(sql.toString())
@@ -231,7 +241,8 @@ public class TopologyQueryRepository {
                 availableDesks,
                 rs.getInt("total_desks"),
                 availableDesks,
-                mapOutletTypes(rs)
+                mapOutletTypes(rs),
+                rs.getBoolean("is_estimated")
         );
     }
 

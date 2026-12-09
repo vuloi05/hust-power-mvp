@@ -119,6 +119,12 @@ class RoomMapAndDeskLifecycleIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectHeader().exists(HttpHeaders.ETAG)
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v)
+                        .contains("no-cache")
+                        .contains("private")
+                        .doesNotContain("max-age=15")
+                        .doesNotContain("public")
+                        .doesNotContain("no-store"))
                 .expectBody()
                 .jsonPath("$.room.code").isEqualTo("D9-501")
                 .jsonPath("$.room.roomProfile").isEqualTo("LECTURE_TIERED")
@@ -136,7 +142,7 @@ class RoomMapAndDeskLifecycleIT {
         String etag = Objects.requireNonNull(
                 d9501Result.getResponseHeaders().getETag(),
                 "Missing ETag header");
-        assertThat(etag).isNotBlank();
+        assertThat(etag).isNotBlank().startsWith("W/\"");
         restTestClient.get().uri("/api/v1/rooms/D9-501/map")
                 .header(HttpHeaders.IF_NONE_MATCH, etag)
                 .exchange()
@@ -180,10 +186,23 @@ class RoomMapAndDeskLifecycleIT {
                 appUserRepository, tokenService, STUDENT_B
         );
 
-        // Warm rooms cache before check-in.
-        restTestClient.get().uri("/api/v1/rooms?buildingCode=D9")
-                .exchange()
-                .expectStatus().isOk();
+        // Warm rooms, floor-map, room-map, and buildings caches & capture ETags before check-in.
+        String buildingsEtagBefore = Objects.requireNonNull(
+                restTestClient.get().uri("/api/v1/topology/buildings")
+                        .exchange().expectStatus().isOk().expectBody().returnResult()
+                        .getResponseHeaders().getETag());
+        String roomsEtagBefore = Objects.requireNonNull(
+                restTestClient.get().uri("/api/v1/rooms?buildingCode=D9")
+                        .exchange().expectStatus().isOk().expectBody().returnResult()
+                        .getResponseHeaders().getETag());
+        String roomMapEtagBefore = Objects.requireNonNull(
+                restTestClient.get().uri("/api/v1/rooms/D9-306/map")
+                        .exchange().expectStatus().isOk().expectBody().returnResult()
+                        .getResponseHeaders().getETag());
+        String floorMapEtagBefore = Objects.requireNonNull(
+                restTestClient.get().uri("/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=3")
+                        .exchange().expectStatus().isOk().expectBody().returnResult()
+                        .getResponseHeaders().getETag());
 
         // Check-in for wrong shift CA_1 at pinned 10:00 ICT (CA_2) must fail 409 INVALID_STATE_TRANSITION.
         restTestClient.post()
@@ -215,6 +234,24 @@ class RoomMapAndDeskLifecycleIT {
 
         long sessionId = jsonMapper.readTree(checkInRes.getResponseBody()).get("sessionId").asLong();
         assertThat(getBuildingAvailablePorts("D9")).isEqualTo(initialD9Ports - 1);
+
+        // Post-mutation conditional GETs with stale ETags must return 200 OK with fresh ETags.
+        String buildingsEtagAfter = restTestClient.get().uri("/api/v1/topology/buildings")
+                .header(HttpHeaders.IF_NONE_MATCH, buildingsEtagBefore)
+                .exchange().expectStatus().isOk().expectBody().returnResult().getResponseHeaders().getETag();
+        assertThat(buildingsEtagAfter).isNotBlank().isNotEqualTo(buildingsEtagBefore);
+        String roomsEtagAfter = restTestClient.get().uri("/api/v1/rooms?buildingCode=D9")
+                .header(HttpHeaders.IF_NONE_MATCH, roomsEtagBefore)
+                .exchange().expectStatus().isOk().expectBody().returnResult().getResponseHeaders().getETag();
+        assertThat(roomsEtagAfter).isNotBlank().isNotEqualTo(roomsEtagBefore);
+        String roomMapEtagAfter = restTestClient.get().uri("/api/v1/rooms/D9-306/map")
+                .header(HttpHeaders.IF_NONE_MATCH, roomMapEtagBefore)
+                .exchange().expectStatus().isOk().expectBody().returnResult().getResponseHeaders().getETag();
+        assertThat(roomMapEtagAfter).isNotBlank().isNotEqualTo(roomMapEtagBefore);
+        String floorMapEtagAfter = restTestClient.get().uri("/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=3")
+                .header(HttpHeaders.IF_NONE_MATCH, floorMapEtagBefore)
+                .exchange().expectStatus().isOk().expectBody().returnResult().getResponseHeaders().getETag();
+        assertThat(floorMapEtagAfter).isNotBlank().isNotEqualTo(floorMapEtagBefore);
 
         // Active desk returns 200 for owner and 403 for different student or staff token.
         restTestClient.get().uri("/api/v1/students/" + STUDENT_A + "/active-desk")
@@ -809,6 +846,24 @@ class RoomMapAndDeskLifecycleIT {
                 .expectBody()
                 .jsonPath("$.status").isEqualTo("AVAILABLE")
                 .jsonPath("$.freePorts").isEqualTo(2);
+    }
+
+    @Test
+    void roomMapExposesIsEstimatedProvenanceForOriginalAndExpandedRooms() {
+        restTestClient.get().uri("/api/v1/rooms/D9-302/map")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.room.code").isEqualTo("D9-302")
+                .jsonPath("$.room.isEstimated").isEqualTo(false);
+
+        restTestClient.get().uri("/api/v1/rooms/TC-504/map")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.room.code").isEqualTo("TC-504")
+                .jsonPath("$.room.isEstimated").isEqualTo(true)
+                .jsonPath("$.desks.length()").isEqualTo(18);
     }
 
     private long getBuildingAvailablePorts(String buildingCode) {
