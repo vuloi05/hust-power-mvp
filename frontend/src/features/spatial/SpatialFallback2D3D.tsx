@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react';
+import type { RoomMapDetail } from '../../api/types';
 import { pickLocalizedName, useI18n } from '../../i18n';
 import { BuildingBlueprint2D } from './BuildingBlueprint2D';
 import { CampusBlueprint2D } from './CampusBlueprint2D';
+import { FloorBlueprint2D } from './FloorBlueprint2D';
 import { RoomBlueprint2D } from './RoomBlueprint2D';
 import type {
   CampusBuildingItem,
@@ -29,6 +31,10 @@ export interface SpatialFallback2D3DProps {
   readonly onSelectFloor: (floorNumber: number) => void;
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
+  readonly floorMapRooms?: readonly RoomMapDetail[];
+  readonly isFloorMapLoading?: boolean;
+  readonly floorMapError?: string | null;
+  readonly onRetryFloorMap?: () => void;
   readonly selectedRoom: RoomDetailItem | null;
   readonly desks: readonly DeskItem[];
   readonly selectedDeskId: number | null;
@@ -71,6 +77,10 @@ export function SpatialFallback2D3D({
   onSelectFloor,
   buildingRooms,
   buildingCounters,
+  floorMapRooms = [],
+  isFloorMapLoading = false,
+  floorMapError = null,
+  onRetryFloorMap,
   selectedRoom,
   desks,
   selectedDeskId,
@@ -94,6 +104,30 @@ export function SpatialFallback2D3D({
         buildingCounters={buildingCounters}
         onSelectRoom={onSelectRoom}
         onSelectCounter={onSelectCounter}
+        ariaLabel={ariaLabel}
+      />
+    );
+  }
+
+  if (level === 'floor') {
+    const floorNum = selectedFloorNumber ?? 1;
+    const floorCounters = buildingCounters.filter(
+      (counter) => counter.floorNumber === floorNum,
+    );
+    return (
+      <FloorBlueprint2D
+        mode={mode}
+        zoomScale={zoomScale}
+        buildingCode={selectedBuildingCode ?? 'D9'}
+        floorNumber={floorNum}
+        rooms={floorMapRooms}
+        counters={floorCounters}
+        activeUserDeskId={activeUserDeskId}
+        onSelectRoom={onSelectRoom}
+        onSelectCounter={onSelectCounter}
+        isLoading={isFloorMapLoading}
+        errorMessage={floorMapError}
+        onRetry={onRetryFloorMap}
         ariaLabel={ariaLabel}
       />
     );
@@ -134,7 +168,7 @@ export function SpatialFallback2D3D({
 
   return (
     <div
-      className="pl-spatial-viewport pl-spatial-viewport-frame"
+      className="pl-spatial-viewport pl-spatial-viewport-frame pl-spatial-fallback-shell"
       role="region"
       aria-label={ariaLabel}
       data-spatial-mode={mode}

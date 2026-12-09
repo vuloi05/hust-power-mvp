@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CurrentShiftsResponse, DeskSessionResponse, HoldResponse, LoanResponse } from '../../api/types';
 import { MotionShell } from '../../components/Layout';
@@ -6,6 +6,17 @@ import { ClockProvider } from '../../config/clock';
 import { I18nProvider } from '../../i18n';
 import { HUST_DEFAULT_BUILDINGS, SpatialStage, type DeskItem } from '../spatial';
 import { DeskInspectorDrawer, OutletFilterBar, PinnedActiveBar, ShiftStatusBar } from './index';
+
+function chooseSelectOption(triggerLabel: string | RegExp, optionName: string | RegExp): void {
+  const trigger = screen.getByRole('combobox', { name: triggerLabel });
+  fireEvent.click(trigger);
+  const listbox = document.body.querySelector('[role="listbox"]');
+  if (!listbox) {
+    throw new Error(`Select listbox did not open for trigger ${String(triggerLabel)}`);
+  }
+  const option = within(listbox as HTMLElement).getByRole('option', { name: optionName });
+  fireEvent.click(option);
+}
 
 afterEach(() => {
   cleanup();
@@ -88,11 +99,16 @@ describe('Outlet Map components', () => {
 
     expect(screen.getByText(/Đang trong giờ chuyển tiếp.*Ca 2/)).toBeTruthy();
 
-    const select = screen.getByRole('combobox') as HTMLSelectElement;
-    const optionValues = Array.from(select.options).map((o) => o.value);
-    expect(optionValues).not.toContain('BETWEEN_SHIFTS');
+    const select = screen.getByRole('combobox', { name: 'Chọn ca học để xem trạng thái ổ cắm' });
+    fireEvent.click(select);
+    const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+    expect(listbox).not.toBeNull();
+    const optionTexts = within(listbox)
+      .getAllByRole('option')
+      .map((o) => o.textContent ?? '');
+    expect(optionTexts).not.toContain('Chuyển tiếp giữa ca');
 
-    fireEvent.change(select, { target: { value: 'CA_2' } });
+    fireEvent.click(within(listbox).getByRole('option', { name: /^Ca 2/ }));
     expect(onSelectShift).toHaveBeenCalledWith('CA_2');
   });
 
@@ -126,16 +142,14 @@ describe('Outlet Map components', () => {
     expect(screen.getByText('2021****')).toBeTruthy();
     expect(screen.getByText('Khuyên dùng dây nối dài')).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('Số cổng cần dùng'), { target: { value: '2' } });
+    chooseSelectOption('Số cổng cần dùng', '2');
     fireEvent.click(screen.getByRole('button', { name: 'Nhận chỗ tại bàn này' }));
     expect(onCheckIn).toHaveBeenCalledWith(101, 2);
 
     // Report form is collapsed by default; expand it before submitting.
-    expect(screen.queryByLabelText('Trạng thái quan sát được')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Trạng thái quan sát được' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Báo cáo tình trạng bàn' }));
-    fireEvent.change(screen.getByLabelText('Trạng thái quan sát được'), {
-      target: { value: 'MAINTENANCE' },
-    });
+    chooseSelectOption('Trạng thái quan sát được', 'Hỏng / Bảo trì');
     fireEvent.change(screen.getByLabelText('Ghi chú ngắn (tùy chọn)'), {
       target: { value: 'Loose socket' },
     });
@@ -231,8 +245,7 @@ describe('Outlet Map components', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Báo cáo tình trạng bàn' }));
     const noteInput = screen.getByLabelText('Ghi chú ngắn (tùy chọn)') as HTMLInputElement;
-    const statusSelect = screen.getByLabelText('Trạng thái quan sát được') as HTMLSelectElement;
-    fireEvent.change(statusSelect, { target: { value: 'MAINTENANCE' } });
+    chooseSelectOption('Trạng thái quan sát được', 'Hỏng / Bảo trì');
     fireEvent.change(noteInput, { target: { value: 'Broken socket on A1' } });
     expect(noteInput.value).toBe('Broken socket on A1');
 
@@ -264,7 +277,9 @@ describe('Outlet Map components', () => {
     expect(screen.queryByLabelText('Ghi chú ngắn (tùy chọn)')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Báo cáo tình trạng bàn' }));
     expect((screen.getByLabelText('Ghi chú ngắn (tùy chọn)') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('Trạng thái quan sát được') as HTMLSelectElement).value).toBe('AVAILABLE');
+    expect(
+      screen.getByRole('combobox', { name: 'Trạng thái quan sát được' }).textContent,
+    ).toContain('Còn ổ trống');
   });
 
   it('M5_P2B Item #5: renders per-slot outlet breakdown, hardware summary, plugged-in badge, and center-desk no-ports fallback', async () => {
@@ -413,8 +428,8 @@ describe('Outlet Map components', () => {
     expect(onCheckIn).not.toHaveBeenCalled();
   });
 
-  it('M5_P2B Item #2: renders unified PinnedActiveBar with both active desk and urgent <10m 100W battery loan or hold', () => {
-    const fakeNow = Date.parse('2026-12-01T09:53:00Z');
+  it('M5_P2B Item #2: renders unified PinnedActiveBar with both active desk and urgent <=5m 100W battery loan or hold', () => {
+    const fakeNow = Date.parse('2026-12-01T09:56:00Z');
     const session: DeskSessionResponse = {
       sessionId: 55,
       deskId: 101,
@@ -445,7 +460,7 @@ describe('Outlet Map components', () => {
       status: 'HELD',
       needExtensionCord: false,
       heldAt: '2026-12-01T09:50:00Z',
-      expiresAt: '2026-12-01T09:55:00Z',
+      expiresAt: '2026-12-01T09:58:00Z',
     };
     const onJumpToLending = vi.fn();
 
@@ -470,7 +485,7 @@ describe('Outlet Map components', () => {
     expect(screen.getByText('Đang giữ bàn A1 · Phòng D9-306')).toBeTruthy();
     expect(screen.getByText('Đang mượn pin 100W (PB100-D9-05) · D9-T1')).toBeTruthy();
     expect(screen.getByText('Sắp hết hạn')).toBeTruthy();
-    expect(screen.getByText(/00:07:00/)).toBeTruthy();
+    expect(screen.getByText(/00:04:00/)).toBeTruthy();
     expect(container.querySelector('.pl-ws-pinned-bar.has-urgent')).not.toBeNull();
     expect(container.querySelector('[data-lending-urgency="expiring-soon"]')).not.toBeNull();
 
@@ -503,7 +518,7 @@ describe('Outlet Map components', () => {
     expect(container.querySelector('[data-lending-urgency="normal"]')).not.toBeNull();
     expect(screen.queryByText('Sắp hết hạn')).toBeNull();
 
-    const urgentHoldNow = Date.parse('2026-12-01T09:54:15Z');
+    const urgentHoldNow = Date.parse('2026-12-01T09:57:15Z');
     rerender(
       <ClockProvider nowMs={() => urgentHoldNow}>
         <I18nProvider initialLanguage="vi">
@@ -850,5 +865,141 @@ describe('Outlet Map components', () => {
     const checkInBtn = screen.getByRole('button', { name: 'Check in to this desk' }) as HTMLButtonElement;
     expect(checkInBtn.disabled).toBe(true);
     expect(screen.getByRole('status').textContent).toMatch(/outside|shift window|06:45|21:30/i);
+  });
+
+  it('U4: Escape while <Select> inside DeskInspectorDrawer is open closes only the Select without closing drawer', () => {
+    const onClose = vi.fn();
+
+    render(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <DeskInspectorDrawer
+            desk={SAMPLE_DESK}
+            roomCode="D9-306"
+            activeUserDeskId={null}
+            onClose={onClose}
+            onCheckIn={vi.fn().mockResolvedValue(undefined)}
+            onLeaveDesk={vi.fn().mockResolvedValue(undefined)}
+            onReport={vi.fn().mockResolvedValue(undefined)}
+            onJumpToLending={vi.fn()}
+            isCheckingIn={false}
+            isLeaving={false}
+            isReporting={false}
+            reportSuccess={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+
+    const portSelect = screen.getByRole('combobox', { name: 'Số cổng cần dùng' });
+    fireEvent.click(portSelect);
+    expect(document.body.querySelector('[data-pl-select-open="true"]')).not.toBeNull();
+
+    // First Escape closes the open Select listbox without dismissing DeskInspectorDrawer
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.body.querySelector('[data-pl-select-open="true"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Second Escape closes the drawer now that Select is closed
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('R23 P1 fail-first: ShiftStatusBar deduplicates shift time window in pill and Select options across vi/en/ja while keeping BETWEEN_SHIFTS and SELF_STUDY windows', () => {
+    const ca4Shifts: CurrentShiftsResponse = {
+      currentShift: {
+        id: 4,
+        code: 'CA_4',
+        nameVi: 'Ca 4',
+        nameEn: 'Shift 4',
+        nameJa: '4限',
+        startTime: '15:05',
+        endTime: '17:35',
+        active: true,
+      },
+      allShifts: [
+        ...SAMPLE_SHIFTS.allShifts,
+        {
+          id: 4,
+          code: 'CA_4',
+          nameVi: 'Ca 4',
+          nameEn: 'Shift 4',
+          nameJa: '4限',
+          startTime: '15:05',
+          endTime: '17:35',
+          active: true,
+        },
+        {
+          id: 5,
+          code: 'SELF_STUDY',
+          nameVi: 'Giờ tự học',
+          nameEn: 'Self-Study',
+          nameJa: '自習時間帯',
+          startTime: '17:45',
+          endTime: '21:30',
+          active: false,
+        },
+      ],
+    };
+
+    for (const lang of ['vi', 'en', 'ja'] as const) {
+      const { container, unmount } = render(
+        <I18nProvider initialLanguage={lang}>
+          <ShiftStatusBar
+            shiftsData={ca4Shifts}
+            selectedShiftCode=""
+            previewNextShift={false}
+            onSelectShift={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      const pill = container.querySelector('.pl-ws-shift-badges .pl-chip');
+      expect(pill).not.toBeNull();
+      const pillText = pill?.textContent ?? '';
+      // startTime (15:05) must appear exactly once, never duplicated
+      expect(pillText.match(/15:05/g) ?? []).toHaveLength(1);
+      expect(container.querySelector('.pl-ws-shift-window')).toBeNull();
+
+      const select = screen.getByRole('combobox');
+      fireEvent.click(select);
+      const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+      const optionTexts = within(listbox)
+        .getAllByRole('option')
+        .map((o) => o.textContent ?? '');
+      const ca4Option = optionTexts.find((text) => text.includes('15:05'));
+      expect(ca4Option).toBeTruthy();
+      expect(ca4Option!.match(/15:05/g) ?? []).toHaveLength(1);
+
+      const selfStudyOption = optionTexts.find((text) => text.includes('17:45'));
+      expect(selfStudyOption).toBeTruthy();
+      expect(selfStudyOption!).toContain('21:30');
+
+      unmount();
+    }
+
+    // BETWEEN_SHIFTS must preserve the time window inside .pl-ws-shift-window
+    const betweenView = render(
+      <I18nProvider initialLanguage="ja">
+        <ShiftStatusBar
+          shiftsData={SAMPLE_SHIFTS}
+          selectedShiftCode=""
+          previewNextShift
+          onSelectShift={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    const betweenChip = betweenView.container.querySelector('.pl-ws-shift-badges .pl-chip');
+    expect(betweenChip).not.toBeNull();
+    // Single text container span inside .pl-chip prevents flex two-column split at 375px
+    const directChildSpans = betweenView.container.querySelectorAll('.pl-ws-shift-badges .pl-chip > span');
+    expect(directChildSpans).toHaveLength(1);
+    const windowEl = betweenView.container.querySelector('.pl-ws-shift-window');
+    expect(windowEl).not.toBeNull();
+    expect(directChildSpans[0]!.contains(windowEl)).toBe(true);
+    expect(windowEl?.textContent).toContain('09:15');
+    expect(windowEl?.textContent).toContain('09:20');
+    betweenView.unmount();
   });
 });

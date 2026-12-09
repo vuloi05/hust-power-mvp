@@ -1868,6 +1868,15 @@ function parseFloorDigit(segment: string): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
+export function normalizeDeskCode(raw: string): string {
+  const upper = raw.trim().toUpperCase();
+  const match = upper.match(/^([A-Z]+)0*(\d+)$/);
+  if (match && match[1] && match[2]) {
+    return `${match[1]}${Number.parseInt(match[2], 10)}`;
+  }
+  return upper;
+}
+
 export function normalizeRoomSearchQuery(rawQuery: string): NormalizedRoomQuery {
   const trimmed = rawQuery.trim();
   if (!trimmed) {
@@ -1881,6 +1890,19 @@ export function normalizeRoomSearchQuery(rawQuery: string): NormalizedRoomQuery 
   }
 
   const upperCompact = trimmed.toUpperCase().replace(/\s+/g, ' ');
+
+  // Handle ROOM-DESK queries such as "D9-306-A01", "D9-306 A1", "TQB-301-B02", "D3,5-201-A1"
+  const roomDeskMatch = upperCompact.match(/^(.+?\d{2,3}[A-Z]?)[\s-]+([A-Z]\d{1,2})$/);
+  if (roomDeskMatch && roomDeskMatch[1] && roomDeskMatch[2]) {
+    const roomQuery = normalizeRoomSearchQuery(roomDeskMatch[1]);
+    if (roomQuery.buildingCode !== null) {
+      return {
+        ...roomQuery,
+        raw: rawQuery,
+        deskCode: normalizeDeskCode(roomDeskMatch[2]),
+      };
+    }
+  }
 
   // Handle D3,5 / D3-5 connector patterns such as "D3,5-201", "d3, 5 201", "D3,5"
   const d35Match = upperCompact.match(/^D3\s*[,.\-/]\s*5(?:\s*[- ]\s*([A-Z]?\d{3}[A-Z]?))?$/);

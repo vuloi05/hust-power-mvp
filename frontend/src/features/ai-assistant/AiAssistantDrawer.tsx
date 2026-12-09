@@ -210,6 +210,7 @@ function AiAssistantDrawerInner({
   const [isSending, setIsSending] = useState<boolean>(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
+  const focusHistoryOnOpenRef = useRef<'first' | 'last' | null>(null);
   const [prevOpenForHistory, setPrevOpenForHistory] = useState<boolean>(isOpen);
   if (prevOpenForHistory !== isOpen) {
     setPrevOpenForHistory(isOpen);
@@ -229,6 +230,57 @@ function AiAssistantDrawerInner({
   useLayoutEffect(() => {
     isHistoryOpenRef.current = isHistoryOpen;
   }, [isHistoryOpen]);
+
+  useEffect(() => {
+    if (!isHistoryOpen || typeof document === 'undefined') {
+      return;
+    }
+    const targetMode = focusHistoryOnOpenRef.current;
+    focusHistoryOnOpenRef.current = null;
+    if (!targetMode) {
+      return;
+    }
+    const items = historyPopoverRef.current?.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]:not([disabled])',
+    );
+    if (items && items.length > 0) {
+      const target = targetMode === 'last' ? items[items.length - 1] : items[0];
+      target?.focus();
+    }
+  }, [isHistoryOpen]);
+
+  const handleHistoryMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      historyPopoverRef.current?.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not([disabled])',
+      ) ?? [],
+    );
+    if (items.length === 0) {
+      if (event.key === 'Tab') {
+        setIsHistoryOpen(false);
+      }
+      return;
+    }
+    const activeIndex = items.findIndex((item) => item === document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const nextIndex = activeIndex >= 0 ? (activeIndex + 1) % items.length : 0;
+      items[nextIndex]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prevIndex =
+        activeIndex >= 0 ? (activeIndex - 1 + items.length) % items.length : items.length - 1;
+      items[prevIndex]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (event.key === 'Tab') {
+      setIsHistoryOpen(false);
+    }
+  };
 
   const aiRole = resolveAiRole(auth.status, auth.user?.role);
   const isAuthenticated = auth.status === 'authenticated' && auth.user !== null;
@@ -830,7 +882,21 @@ function AiAssistantDrawerInner({
                 aria-haspopup="menu"
                 aria-controls={historyMenuId}
                 disabled={isSending}
-                onClick={() => setIsHistoryOpen((prev) => !prev)}
+                onClick={() => {
+                  focusHistoryOnOpenRef.current = isHistoryOpen ? null : 'first';
+                  setIsHistoryOpen((prev) => !prev);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    focusHistoryOnOpenRef.current = 'first';
+                    setIsHistoryOpen(true);
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    focusHistoryOnOpenRef.current = 'last';
+                    setIsHistoryOpen(true);
+                  }
+                }}
               >
                 <Icon name="pl-clock" size={16} />
               </button>
@@ -862,7 +928,9 @@ function AiAssistantDrawerInner({
               id={historyMenuId}
               className="pl-ai-history-popover"
               role="menu"
+              tabIndex={-1}
               aria-label={t.ai.historySelectLabel}
+              onKeyDown={handleHistoryMenuKeyDown}
             >
               <button
                 type="button"
@@ -872,7 +940,10 @@ function AiAssistantDrawerInner({
                 onClick={handleNewConversation}
               >
                 <Icon name="pl-plus" size={16} />
-                <span>{t.ai.historyNewOption}</span>
+                <span className="pl-ai-history-item-title">{t.ai.historyNewOption}</span>
+                {conversationId === null && (
+                  <Icon name="pl-check" size={16} className="pl-ai-history-item-check" />
+                )}
               </button>
               {conversations.length === 0 ? (
                 <p className="pl-ai-history-empty">{t.ai.historyEmpty}</p>
@@ -893,6 +964,9 @@ function AiAssistantDrawerInner({
                   >
                     <Icon name="pl-clock" size={16} />
                     <span className="pl-ai-history-item-title">{conv.title}</span>
+                    {conversationId === conv.conversationId && (
+                      <Icon name="pl-check" size={16} className="pl-ai-history-item-check" />
+                    )}
                   </button>
                 ))
               )}

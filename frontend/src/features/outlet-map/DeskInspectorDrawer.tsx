@@ -11,7 +11,9 @@ import type {
 } from '../../api/types';
 import { hasActiveBrandSplash } from '../../components/BrandSplash';
 import { Icon, StatusMarker, type IconName, type LegendStatus } from '../../components/Icon';
+import { Select, type SelectOption } from '../../components/Select';
 import { formatLocaleTimestamp, useI18n } from '../../i18n';
+import { Link, useLocation } from '../../router';
 import type { DeskItem } from '../spatial';
 
 export interface DeskInspectorDrawerProps {
@@ -21,6 +23,7 @@ export interface DeskInspectorDrawerProps {
   readonly activeDesk?: DeskSessionResponse | null;
   readonly activeDeskPortCount?: number;
   readonly shiftsData?: CurrentShiftsResponse | null;
+  readonly isAuthenticated?: boolean;
   readonly onClose: () => void;
   readonly onCheckIn: (deskId: number, portCount: number) => Promise<void>;
   readonly onSwitchDesk?: (newDeskId: number, portCount: number) => Promise<void>;
@@ -103,6 +106,7 @@ interface DeskInspectorBodyProps {
   readonly activeDesk: DeskSessionResponse | null;
   readonly activeDeskPortCount: number;
   readonly shiftsData: CurrentShiftsResponse | null;
+  readonly isAuthenticated: boolean;
   readonly onClose: () => void;
   readonly onCheckIn: (deskId: number, portCount: number) => Promise<void>;
   readonly onSwitchDesk?: (newDeskId: number, portCount: number) => Promise<void>;
@@ -128,6 +132,7 @@ function DeskInspectorBody({
   activeDesk,
   activeDeskPortCount,
   shiftsData,
+  isAuthenticated,
   onClose,
   onCheckIn,
   onSwitchDesk,
@@ -142,6 +147,8 @@ function DeskInspectorBody({
   rateLimitRemainingSeconds,
 }: DeskInspectorBodyProps) {
   const { language, t } = useI18n();
+  const { pathname, search } = useLocation();
+  const loginReturnTarget = `/login?next=${encodeURIComponent(`${pathname}${search}`)}`;
   const portCountId = useId();
   const reportStatusId = useId();
   const reportNoteId = useId();
@@ -159,7 +166,9 @@ function DeskInspectorBody({
       if (event.key === 'Escape') {
         if (
           hasActiveBrandSplash() ||
-          (typeof document !== 'undefined' && document.querySelector('.pl-ai-drawer') !== null)
+          (typeof document !== 'undefined' &&
+            (document.querySelector('[data-pl-select-open="true"]') !== null ||
+              document.querySelector('.pl-ai-drawer') !== null))
         ) {
           return;
         }
@@ -177,6 +186,26 @@ function DeskInspectorBody({
 
   const maxSelectablePorts = Math.max(1, Math.min(4, desk.freePorts));
   const effectivePortCount = Math.min(Math.max(1, portCount), maxSelectablePorts);
+  const portCountOptions = useMemo<readonly SelectOption<string>[]>(
+    () =>
+      Array.from({ length: maxSelectablePorts }, (_, i) => {
+        const count = String(i + 1);
+        return { value: count, label: count };
+      }),
+    [maxSelectablePorts],
+  );
+  const reportStatusOptions = useMemo<readonly SelectOption<ReportableDeskStatus>[]>(
+    () => [
+      { value: 'AVAILABLE', label: t.outletMap.deskStatuses.AVAILABLE },
+      { value: 'IN_USE', label: t.outletMap.deskStatuses.IN_USE },
+      { value: 'MAINTENANCE', label: t.outletMap.deskStatuses.MAINTENANCE },
+    ],
+    [
+      t.outletMap.deskStatuses.AVAILABLE,
+      t.outletMap.deskStatuses.IN_USE,
+      t.outletMap.deskStatuses.MAINTENANCE,
+    ],
+  );
   const effectiveActiveDeskId =
     activeDesk?.status === 'ACTIVE' ? activeDesk.deskId : activeUserDeskId;
   const isUserHoldingThisDesk = effectiveActiveDeskId === desk.id;
@@ -376,73 +405,82 @@ function DeskInspectorBody({
 
           {canAcquireDesk && (
             <div className="pl-ws-action-box">
-              {isHoldingAnotherDesk && activeDesk && (
-                <p className="pl-ws-switch-notice" role="status">
-                  {t.outletMap.switchDeskNotice(activeDesk.deskCode, activeDesk.roomCode)}
-                </p>
-              )}
-              <div className="pl-ws-form-row">
-                <label htmlFor={portCountId} className="pl-ws-label">
-                  {t.outletMap.checkInPortCountLabel}
-                </label>
-                <select
-                  id={portCountId}
-                  className="pl-ws-select pl-tabular"
-                  value={effectivePortCount}
-                  onChange={(event) => setPortCount(Number(event.target.value))}
-                >
-                  {Array.from({ length: maxSelectablePorts }, (_, i) => i + 1).map((n) => (
-                    <option key={n} value={n}>
-                      {n}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {isHoldingAnotherDesk && onSwitchDesk ? (
-                <button
-                  type="button"
-                  className="pl-btn pl-btn-primary pl-ws-full-btn"
-                  onClick={() => void onSwitchDesk(desk.id, effectivePortCount)}
-                  disabled={
-                    isCheckingIn ||
-                    isLeaving ||
-                    isSwitchingDesk ||
-                    rateLimited ||
-                    !isCheckInWindowOpen
-                  }
-                >
-                  <Icon name="pl-swap" size={16} />
-                  <span>
-                    {isSwitchingDesk
-                      ? t.outletMap.switchingDeskButton
-                      : t.outletMap.switchDeskButton}
-                  </span>
-                </button>
+              {!isAuthenticated ? (
+                <div className="pl-ws-guest-gate" data-testid="inspector-guest-checkin-gate">
+                  <p className="pl-note">{t.outletMap.guestCheckInPrompt}</p>
+                  <Link to={loginReturnTarget} className="pl-btn pl-btn-primary pl-ws-full-btn">
+                    <Icon name="pl-user" size={16} />
+                    <span>{t.nav.menuSignIn}</span>
+                  </Link>
+                </div>
               ) : (
-                <button
-                  type="button"
-                  className="pl-btn pl-btn-primary pl-ws-full-btn"
-                  onClick={() => void onCheckIn(desk.id, effectivePortCount)}
-                  disabled={
-                    isCheckingIn ||
-                    isLeaving ||
-                    isSwitchingDesk ||
-                    rateLimited ||
-                    !isCheckInWindowOpen
-                  }
-                >
-                  <Icon name="pl-checkin" size={16} />
-                  <span>
-                    {isCheckingIn
-                      ? t.outletMap.checkingInButton
-                      : t.outletMap.checkInButton}
-                  </span>
-                </button>
-              )}
-              {!isCheckInWindowOpen && (
-                <p className="pl-ws-inline-error" role="status">
-                  {t.outletMap.checkInClosedOutsideWindows}
-                </p>
+                <>
+                  {isHoldingAnotherDesk && activeDesk && (
+                    <p className="pl-ws-switch-notice" role="status">
+                      {t.outletMap.switchDeskNotice(activeDesk.deskCode, activeDesk.roomCode)}
+                    </p>
+                  )}
+                  <div className="pl-ws-form-row">
+                    <label htmlFor={portCountId} className="pl-ws-label">
+                      {t.outletMap.checkInPortCountLabel}
+                    </label>
+                    <Select
+                      id={portCountId}
+                      className="pl-ws-select"
+                      tabular
+                      ariaLabel={t.outletMap.checkInPortCountLabel}
+                      options={portCountOptions}
+                      value={String(effectivePortCount)}
+                      onChange={(nextValue) => setPortCount(Number(nextValue))}
+                    />
+                  </div>
+                  {isHoldingAnotherDesk && onSwitchDesk ? (
+                    <button
+                      type="button"
+                      className="pl-btn pl-btn-primary pl-ws-full-btn"
+                      onClick={() => void onSwitchDesk(desk.id, effectivePortCount)}
+                      disabled={
+                        isCheckingIn ||
+                        isLeaving ||
+                        isSwitchingDesk ||
+                        rateLimited ||
+                        !isCheckInWindowOpen
+                      }
+                    >
+                      <Icon name="pl-swap" size={16} />
+                      <span>
+                        {isSwitchingDesk
+                          ? t.outletMap.switchingDeskButton
+                          : t.outletMap.switchDeskButton}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="pl-btn pl-btn-primary pl-ws-full-btn"
+                      onClick={() => void onCheckIn(desk.id, effectivePortCount)}
+                      disabled={
+                        isCheckingIn ||
+                        isLeaving ||
+                        isSwitchingDesk ||
+                        rateLimited ||
+                        !isCheckInWindowOpen
+                      }
+                    >
+                      <Icon name="pl-checkin" size={16} />
+                      <span>
+                        {isCheckingIn
+                          ? t.outletMap.checkingInButton
+                          : t.outletMap.checkInButton}
+                      </span>
+                    </button>
+                  )}
+                  {!isCheckInWindowOpen && (
+                    <p className="pl-ws-inline-error" role="status">
+                      {t.outletMap.checkInClosedOutsideWindows}
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -469,7 +507,17 @@ function DeskInspectorBody({
               </p>
             )}
 
-            {isReportOpen && (
+            {isReportOpen && !isAuthenticated && (
+              <div className="pl-ws-guest-gate" data-testid="inspector-guest-report-gate">
+                <p className="pl-note">{t.outletMap.guestReportPrompt}</p>
+                <Link to={loginReturnTarget} className="pl-btn pl-btn-primary pl-ws-full-btn">
+                  <Icon name="pl-user" size={16} />
+                  <span>{t.nav.menuSignIn}</span>
+                </Link>
+              </div>
+            )}
+
+            {isReportOpen && isAuthenticated && (
               <form className="pl-ws-report-form" onSubmit={handleReportSubmit}>
                 <h3 className="pl-ws-subheading">
                   <Icon name="pl-report" size={16} />
@@ -480,18 +528,14 @@ function DeskInspectorBody({
                   <label htmlFor={reportStatusId} className="pl-ws-label">
                     {t.outletMap.crowdReportStatusLabel}
                   </label>
-                  <select
+                  <Select
                     id={reportStatusId}
                     className="pl-ws-select"
+                    ariaLabel={t.outletMap.crowdReportStatusLabel}
+                    options={reportStatusOptions}
                     value={reportedStatus}
-                    onChange={(event) =>
-                      setReportedStatus(event.target.value as ReportableDeskStatus)
-                    }
-                  >
-                    <option value="AVAILABLE">{t.outletMap.deskStatuses.AVAILABLE}</option>
-                    <option value="IN_USE">{t.outletMap.deskStatuses.IN_USE}</option>
-                    <option value="MAINTENANCE">{t.outletMap.deskStatuses.MAINTENANCE}</option>
-                  </select>
+                    onChange={(nextValue) => setReportedStatus(nextValue)}
+                  />
                 </div>
 
                 <div className="pl-ws-form-row">
@@ -531,6 +575,7 @@ export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
   activeDesk = null,
   activeDeskPortCount = 1,
   shiftsData = null,
+  isAuthenticated = true,
   onClose,
   onCheckIn,
   onSwitchDesk,
@@ -566,6 +611,7 @@ export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
             activeDesk={activeDesk}
             activeDeskPortCount={activeDeskPortCount}
             shiftsData={shiftsData}
+            isAuthenticated={isAuthenticated}
             onClose={onClose}
             onCheckIn={onCheckIn}
             onSwitchDesk={onSwitchDesk}

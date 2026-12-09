@@ -2,6 +2,7 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { DeskStatus } from '../../api/types';
+import { useI18n } from '../../i18n';
 import {
   getBuildingArchitecturalPalette,
   rgbColor,
@@ -13,7 +14,8 @@ import {
   normalizeRoomSearchQuery,
   type PositionedDeskGeometry,
 } from './hustCampusLayout';
-import { createSpatialTextureBundle } from './spatialTextures';
+import { getSpatialCopy } from './spatialI18n';
+import { createSpatialTextureBundle, mountCanvasTextureWithFontRefresh } from './spatialTextures';
 
 export interface RoomBlueprint3DProps {
   readonly room: RoomDetailItem;
@@ -29,14 +31,6 @@ export interface RoomBlueprint3DProps {
 }
 
 const RoomInvalidateContext = createContext<(() => void) | undefined>(undefined);
-
-const DEFAULT_LANDMARK_LABELS: RoomLandmarkLabels = {
-  podiumBoard: 'LECTURE PODIUM / BOARD',
-  librarianZone: 'LIBRARIAN DESK',
-  entranceDoor: 'ENTRANCE DOOR',
-  corridorPowerWall: 'CORRIDOR WALL (CONCEALED POWER LINE)',
-  windowWall: 'WINDOW WALL',
-};
 
 const SOCKET_PORT_OFFSETS = [-0.28, 0, 0.28] as const;
 const SHELF_LEVELS = [0.36, 0.78, 1.2] as const;
@@ -81,7 +75,8 @@ export function createArchitecturalSignTexture(
   ctx.strokeRect(6, 6, canvas.width - 12, canvas.height - 12);
 
   ctx.fillStyle = fgStyle;
-  ctx.font = '700 28px "Inter", "Be Vietnam Pro", sans-serif';
+  ctx.font =
+    '700 28px "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, canvas.width / 2, canvas.height / 2, canvas.width - 36);
@@ -123,25 +118,11 @@ function ArchitecturalSignPlate({
       return undefined;
     }
 
-    const texture = createArchitecturalSignTexture(
-      text,
-      bgStyle,
-      fgStyle,
-      borderStyle,
+    return mountCanvasTextureWithFontRefresh(
+      material,
+      () => createArchitecturalSignTexture(text, bgStyle, fgStyle, borderStyle),
+      invalidate,
     );
-    if (!texture) {
-      return undefined;
-    }
-
-    material.map = texture;
-    material.needsUpdate = true;
-    invalidate?.();
-
-    return () => {
-      material.map = null;
-      material.needsUpdate = true;
-      texture.dispose();
-    };
   }, [bgStyle, borderStyle, fgStyle, invalidate, text]);
 
   return (
@@ -547,9 +528,23 @@ export function RoomBlueprint3D({
   palette,
   reducedMotion,
   hasActiveFilter = false,
-  landmarkLabels = DEFAULT_LANDMARK_LABELS,
+  landmarkLabels,
   onInvalidate,
 }: RoomBlueprint3DProps) {
+  const { language } = useI18n();
+  const resolvedLandmarkLabels = useMemo<RoomLandmarkLabels>(() => {
+    if (landmarkLabels) {
+      return landmarkLabels;
+    }
+    const level3 = getSpatialCopy(language).level3;
+    return {
+      podiumBoard: level3.podiumBoardLabel,
+      librarianZone: level3.librarianZoneLabel,
+      entranceDoor: level3.entranceDoorLabel,
+      corridorPowerWall: level3.corridorPowerWallLabel,
+      windowWall: level3.windowWallLandmarkLabel,
+    };
+  }, [landmarkLabels, language]);
   const buildingCode = resolveRoomBuildingCode(room);
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
@@ -1111,7 +1106,7 @@ export function RoomBlueprint3D({
           material={resources.doorSwingMat}
         />
         <ArchitecturalSignPlate
-          text={landmarkLabels.entranceDoor}
+          text={resolvedLandmarkLabels.entranceDoor}
           bgColor={palette.brandPrimary}
           fgColor={palette.textInverse}
           borderColor={palette.bgSurface}
@@ -1129,7 +1124,7 @@ export function RoomBlueprint3D({
           material={resources.conduitMat}
         />
         <ArchitecturalSignPlate
-          text={landmarkLabels.corridorPowerWall}
+          text={resolvedLandmarkLabels.corridorPowerWall}
           bgColor={palette.bgSurface}
           fgColor={palette.textPrimary}
           borderColor={palette.outletAvailable}
@@ -1179,7 +1174,7 @@ export function RoomBlueprint3D({
               />
             ))}
             <ArchitecturalSignPlate
-              text={landmarkLabels.windowWall}
+              text={resolvedLandmarkLabels.windowWall}
               bgColor={palette.bgSurface}
               fgColor={palette.textPrimary}
               borderColor={palette.powerbankReady}
@@ -1252,7 +1247,7 @@ export function RoomBlueprint3D({
               </group>
             )}
             <ArchitecturalSignPlate
-              text={landmarkLabels.podiumBoard}
+              text={resolvedLandmarkLabels.podiumBoard}
               bgColor={palette.bgSurface}
               fgColor={palette.textPrimary}
               borderColor={palette.outletAvailable}
@@ -1330,7 +1325,7 @@ export function RoomBlueprint3D({
               </group>
             )}
             <ArchitecturalSignPlate
-              text={landmarkLabels.librarianZone}
+              text={resolvedLandmarkLabels.librarianZone}
               bgColor={palette.bgSurface}
               fgColor={palette.textPrimary}
               borderColor={palette.brandPrimary}

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { en, ja, vi as viDict } from '../../i18n';
+import { vi as viDict } from '../../i18n';
+import { en } from '../../i18n/en';
+import { ja } from '../../i18n/ja';
 import type { DeskItem, RoomDetailItem } from './contracts';
 import {
   HUST_CAMPUS_BENCHES,
@@ -19,6 +21,7 @@ import {
   distancePointToSegment,
   findNearestPowerLinkBuilding,
   isPointInPolygon,
+  normalizeDeskCode,
   normalizeRoomSearchQuery,
   rotateLocalPoint,
 } from './hustCampusLayout';
@@ -522,5 +525,41 @@ describe('hustCampusLayout', () => {
       expect(block.width).toBeLessThanOrEqual(14);
       expect(block.depth).toBeLessThanOrEqual(13);
     }
+  });
+
+  it('Gate 2 regression: normalizes ROOM-DESK queries such as D9-306-A01 without breaking D9-T1 or C7-E301', () => {
+    expect(normalizeDeskCode('A01')).toBe('A1');
+    expect(normalizeDeskCode('b12')).toBe('B12');
+
+    expect(normalizeRoomSearchQuery('D9-306-A01')).toMatchObject({
+      canonicalRoomCode: 'D9-306',
+      buildingCode: 'D9',
+      floorNumber: 3,
+      deskCode: 'A1',
+      isContextualBuilding: false,
+    });
+
+    expect(normalizeRoomSearchQuery('TQB-301 B02')).toMatchObject({
+      canonicalRoomCode: 'TQB-301',
+      buildingCode: 'TQB',
+      floorNumber: 3,
+      deskCode: 'B2',
+      isContextualBuilding: false,
+    });
+
+    expect(normalizeRoomSearchQuery('D3,5-201-A1')).toMatchObject({
+      canonicalRoomCode: 'D3-5-201',
+      buildingCode: 'D3-5',
+      deskCode: 'A1',
+      isContextualBuilding: true,
+    });
+
+    const c7Res = normalizeRoomSearchQuery('C7-E301');
+    expect(c7Res).toMatchObject({
+      canonicalRoomCode: 'C7-E301',
+      buildingCode: 'C7',
+      isContextualBuilding: true,
+    });
+    expect(c7Res.deskCode).toBeUndefined();
   });
 });

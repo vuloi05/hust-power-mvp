@@ -37,7 +37,15 @@ function makeWorkspaceStub(overrides: Partial<WorkspaceController> = {}): Worksp
     logoutStaff: vi.fn(),
     counters: [],
     countersLoading: false,
+    lendingPolicy: {
+      allowedDurationsMinutes: [30, 60, 90, 120],
+      defaultDurationMinutes: 120,
+      maxLoanDurationMinutes: 120,
+      extensionWindowMinutes: 5,
+      loanReminderMinutes: 5,
+    },
     refreshCounters: vi.fn().mockResolvedValue(undefined),
+    refreshLendingPolicy: vi.fn().mockResolvedValue(undefined),
     activeDesk: null,
     setActiveDesk: vi.fn(),
     lendingStatus: { activeHold: null, activeLoan: null, history: [] },
@@ -67,6 +75,8 @@ function makeWorkspaceStub(overrides: Partial<WorkspaceController> = {}): Worksp
 function authenticatedStudentMeResponse(): Response {
   return new Response(
     JSON.stringify({
+      authenticated: true,
+      canRefresh: true,
       user: {
         id: 10,
         username: '20235768',
@@ -139,9 +149,11 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
       fetchCalls.push(url);
 
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return new Response(
           JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
             user: {
               id: 10,
               username: '20235768',
@@ -233,7 +245,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
     );
 
     await waitFor(() => {
-      expect(fetchCalls.some((u) => u.endsWith('/api/v1/auth/me'))).toBe(true);
+      expect(fetchCalls.some((u) => u.endsWith('/api/v1/auth/session'))).toBe(true);
     });
     expect(fetchCalls.some((u) => u.includes('/api/v1/ai/'))).toBe(false);
 
@@ -296,7 +308,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
   it('shows localized FORBIDDEN_GUEST_CHAT banner and sign-in CTA without raw HTML injection', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -355,7 +367,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
   it('removes empty orphan assistant bubble and shows UNEXPECTED_RESPONSE when 200 SSE stream ends empty without done', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -408,7 +420,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
   it('preserves partial delta text and shows UNEXPECTED_RESPONSE if SSE stream terminates without done', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -469,7 +481,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('conversationId=conv-old')) {
@@ -561,7 +573,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -739,7 +751,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -833,7 +845,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -976,14 +988,14 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
     expect(document.activeElement).toBe(fallbackTriggerRef.current);
   });
 
-  it('PROBE-8: yields Escape and focus while an active non-exiting BrandIntroSplash is mounted', async () => {
+  it('PROBE-8 & U8: non-blocking BrandIntroSplash never steals focus or blocks Escape on AiAssistantDrawer', async () => {
     window.sessionStorage.clear();
     const onClose = vi.fn();
     const triggerRef = createRef<HTMLButtonElement>();
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -1021,19 +1033,19 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
     );
 
     await screen.findByText('Student');
+    const splashOverlay = document.body.querySelector('.pl-splash-overlay') as HTMLElement | null;
+    expect(splashOverlay).not.toBeNull();
+    expect(splashOverlay?.getAttribute('aria-hidden')).toBe('true');
+    expect(splashOverlay?.style.pointerEvents).toBe('none');
+    expect(document.body.querySelector('.pl-splash-skip-btn')).toBeNull();
+
     const aiInput = screen.getByLabelText('Ask HustPower AI Assistant');
-    expect(document.activeElement).not.toBe(aiInput);
+    expect(document.activeElement).toBe(aiInput);
 
-    // First Escape dismisses BrandIntroSplash instead of AiAssistantDrawer.
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBe('1');
-    const splashRegion = screen.getByRole('region', { name: 'Hust Power brand intro' });
-    expect(splashRegion.classList.contains('is-exiting')).toBe(true);
-
-    // Second Escape now closes AiAssistantDrawer because splash is exiting.
+    // Non-blocking splash does not intercept Escape; first Escape closes AiAssistantDrawer immediately.
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBeNull();
   });
 
   it('renders sleek single-row header, personalized greeting + quick-action chip, Grammarly-disabled pill composer, and closes history popover on first Escape', async () => {
@@ -1042,7 +1054,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -1159,7 +1171,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return Promise.resolve(authenticatedStudentMeResponse());
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -1244,7 +1256,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -1320,7 +1332,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.endsWith('/api/v1/auth/refresh')) {
@@ -1509,9 +1521,11 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return new Response(
           JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
             user: {
               id: 3,
               username: 'staff_d9',
@@ -1589,7 +1603,7 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
         return authenticatedStudentMeResponse();
       }
       if (url.includes('/api/v1/ai/history')) {
@@ -1680,9 +1694,11 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
               ? input.url
               : String(input);
 
-        if (url.endsWith('/api/v1/auth/me')) {
+        if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
           return new Response(
             JSON.stringify({
+              authenticated: true,
+              canRefresh: true,
               user: {
                 id: 42,
                 username,

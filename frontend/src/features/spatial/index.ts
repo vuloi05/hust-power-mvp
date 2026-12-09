@@ -18,6 +18,7 @@ export {
   buildRoomDeskGeometry,
   findNearestPowerLinkBuilding,
   isContextualBuildingCode,
+  normalizeDeskCode,
   normalizeRoomSearchQuery,
   type CampusBounds,
   type CampusGate,
@@ -31,10 +32,19 @@ export {
   type StreetSide,
 } from './hustCampusLayout';
 export {
+  FloorBlueprint2D,
+  type FloorBlueprint2DProps,
+} from './FloorBlueprint2D';
+export {
   SpatialFallback2D3D,
   type SpatialFallback2D3DProps,
 } from './SpatialFallback2D3D';
 export { SpatialStage } from './SpatialStage';
+export {
+  computeBoundingBoxCameraFit,
+  type BoundingBox3D,
+  type CameraFitResult,
+} from './spatialCamera';
 export {
   getSpatialCopy,
   resolveBuildingZoneLabel,

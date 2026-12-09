@@ -61,6 +61,7 @@ vi.mock('@react-three/fiber', () => ({
       canvasHarness.lastOrbitProps = rest;
       useImperativeHandle(ref, () => ({
         target: {
+          set: vi.fn(),
           lerp: vi.fn(),
           copy: vi.fn(),
           distanceToSquared: () => 0,
@@ -164,7 +165,7 @@ afterEach(() => {
 });
 
 describe('SpatialCanvas3D', () => {
-  it('configures frameloop="demand", shadows=true, dpr=[1,1.5], preserveDrawingBuffer=false, invalidates, and clears loading overlay on first frame', async () => {
+  it('configures frameloop="demand", shadows="percentage", dpr=[1,1.5], preserveDrawingBuffer=false, invalidates, and clears loading overlay on first frame', async () => {
     const onWebGLContextLost = vi.fn();
     const onWebGLContextRestored = vi.fn();
     const onRenderStall = vi.fn();
@@ -195,7 +196,7 @@ describe('SpatialCanvas3D', () => {
       />,
     );
 
-    expect(canvasHarness.lastCanvasProps?.shadows).toBe(true);
+    expect(canvasHarness.lastCanvasProps?.shadows).toBe('percentage');
     expect(canvasHarness.lastCanvasProps?.frameloop).toBe('demand');
     expect(canvasHarness.lastCanvasProps?.dpr).toEqual([1, 1.5]);
     expect((canvasHarness.lastCanvasProps?.gl as Record<string, unknown>)?.preserveDrawingBuffer).toBe(false);
@@ -456,5 +457,87 @@ describe('SpatialCanvas3D', () => {
     });
 
     expect(container.querySelector('[data-testid="campus-pin-overlay"]')).toBeNull();
+  });
+
+  it('BUG 3 regression: re-invalidates and updates camera.aspect + pin projections when ResizeObserver fires on viewport resize', async () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    let hostWidth = 1366;
+    let hostHeight = 600;
+    const cam = createDefaultCampusCamera();
+    const updateProjSpy = vi.spyOn(cam, 'updateProjectionMatrix');
+    canvasHarness.camera = cam;
+    canvasHarness.size = { width: hostWidth, height: hostHeight };
+
+    const { container } = render(
+      <SpatialCanvas3D
+        level="campus"
+        buildings={HUST_DEFAULT_BUILDINGS}
+        selectedBuildingCode={null}
+        onSelectBuilding={vi.fn()}
+        selectedFloorNumber={null}
+        onSelectFloor={vi.fn()}
+        buildingRooms={[]}
+        buildingCounters={[]}
+        selectedRoom={null}
+        desks={[]}
+        selectedDeskId={null}
+        activeUserDeskId={null}
+        onSelectRoom={vi.fn()}
+        onSelectDesk={vi.fn()}
+        reducedMotion={false}
+        cameraSignal={{ seq: 0, zoomFactor: 1 }}
+        loadingLabel="Loading 3D"
+        ariaLabel="HUST Campus 3D"
+        onWebGLContextLost={vi.fn()}
+        onWebGLContextRestored={vi.fn()}
+      />,
+    );
+
+    const host = container.querySelector('.pl-spatial-canvas-host') as HTMLElement;
+    Object.defineProperty(host, 'clientWidth', { configurable: true, get: () => hostWidth });
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => hostHeight });
+
+    canvasHarness.invalidateMock.mockClear();
+    updateProjSpy.mockClear();
+
+    // Simulate resize 1366x600 -> 375x340
+    hostWidth = 375;
+    hostHeight = 340;
+    canvasHarness.size = { width: 375, height: 340 };
+
+    await act(async () => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+
+    expect(canvasHarness.invalidateMock).toHaveBeenCalled();
+    expect(cam.aspect).toBeCloseTo(375 / 340, 3);
+    expect(updateProjSpy).toHaveBeenCalled();
+
+    // Simulate resize 375x340 -> 1920x720
+    hostWidth = 1920;
+    hostHeight = 720;
+    canvasHarness.size = { width: 1920, height: 720 };
+    canvasHarness.invalidateMock.mockClear();
+    updateProjSpy.mockClear();
+
+    await act(async () => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+
+    expect(canvasHarness.invalidateMock).toHaveBeenCalled();
+    expect(cam.aspect).toBeCloseTo(1920 / 720, 3);
+    expect(updateProjSpy).toHaveBeenCalled();
+
+    vi.unstubAllGlobals();
   });
 });

@@ -122,9 +122,20 @@ export function RoomBlueprint2D({
               {profileCopy.label} · {profileCopy.hint}
             </p>
           </div>
-          <span className="pl-chip pl-tabular">
-            {selectedRoom.capacitySeats} {t.common.seatsUnit}
-          </span>
+          <div className="pl-spatial-room-header-chips">
+            {selectedRoom.isEstimated === true && (
+              <span
+                className="pl-bp-estimated-badge"
+                data-testid="room-estimated-badge"
+                title={t.outletMap.estimatedNote}
+              >
+                {t.outletMap.estimatedBadge}
+              </span>
+            )}
+            <span className="pl-chip pl-tabular">
+              {selectedRoom.capacitySeats} {t.common.seatsUnit}
+            </span>
+          </div>
         </div>
 
         <div

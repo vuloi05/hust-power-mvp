@@ -97,7 +97,7 @@ export function BuildingBlueprint2D({
           <div className="pl-bp-roof-crown">
             <span>{t.spatial.blueprint.roofCrownLabel}</span>
             <span className="pl-mono pl-tabular">
-              {activeBuilding ? `${activeBuilding.floors}F` : `${totalFloors}F`}
+              {t.spatial.controls.floorChipLabel(activeBuilding?.floors ?? totalFloors)}
             </span>
           </div>
 
@@ -203,6 +203,7 @@ export function BuildingBlueprint2D({
                         {floorRooms.map((room) => {
                           const freePorts = room.freePorts ?? 0;
                           const totalPorts = room.totalPorts ?? 0;
+                          const isEstimated = room.isEstimated === true;
                           return (
                             <button
                               key={room.code}
@@ -222,6 +223,15 @@ export function BuildingBlueprint2D({
                               <span className="pl-bp-room-profile-tag">
                                 {t.roomProfiles[room.roomProfile].label}
                               </span>
+                              {isEstimated && (
+                                <span
+                                  className="pl-bp-estimated-badge"
+                                  data-testid="room-estimated-badge"
+                                  title={t.outletMap.estimatedNote}
+                                >
+                                  {t.outletMap.estimatedBadge}
+                                </span>
+                              )}
                             </button>
                           );
                         })}

@@ -7,6 +7,7 @@ import type { SpatialCanvas3DProps } from './SpatialCanvas3D';
 import { SpatialStage } from './SpatialStage';
 import type { CampusLandmarkGuidance, SpatialStageProps } from './contracts';
 import { HUST_DEFAULT_BUILDINGS, findNearestPowerLinkBuilding } from './hustCampusLayout';
+import { getCameraPreset } from './spatialCamera';
 import * as webglSupport from './webglSupport';
 
 const mockCanvasState = vi.hoisted(() => ({
@@ -391,7 +392,7 @@ describe('SpatialStage', () => {
     expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 
-  it('GAP-09: exposes accessible keyboard DOM controls in 3d mode at building and room levels', async () => {
+  it('GAP-09: exposes accessible keyboard DOM floor toolbar controls in 3d mode and renders inline horizontal legend without campus strip', async () => {
     vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
       supported: true,
       contextVersion: 2,
@@ -399,17 +400,14 @@ describe('SpatialStage', () => {
     });
 
     const onSelectFloor = vi.fn();
-    const onSelectRoom = vi.fn();
-    const onSelectDesk = vi.fn();
 
-    const { rerender } = renderStage(
+    const { container } = renderStage(
       {
         level: 'building',
         viewMode: '3d',
         selectedBuildingCode: 'D9',
         selectedFloorNumber: 3,
         onSelectFloor,
-        onSelectRoom,
         buildingRooms: [
           {
             code: 'D9-306',
@@ -431,69 +429,16 @@ describe('SpatialStage', () => {
     );
 
     expect(await screen.findByTestId('mock-canvas-3d')).toBeTruthy();
+    expect(container.querySelector('.pl-spatial-campus-strip')).toBeNull();
+    expect(container.querySelector('.pl-spatial-footer-hint')).toBeNull();
+    expect(container.querySelector('.pl-legend-inline')).not.toBeNull();
+    expect(screen.queryByTestId('open-room-floor-sheet')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Tầng 4' }));
     expect(onSelectFloor).toHaveBeenCalledWith(4);
-
-    fireEvent.click(screen.getByRole('button', { name: /D9-306/ }));
-    expect(onSelectRoom).toHaveBeenCalledWith('D9-306');
-
-    rerender(
-      <StrictMode>
-        <MotionShell>
-          <I18nProvider initialLanguage="vi">
-            <SpatialStage
-              {...createBaseProps({
-                level: 'room',
-                viewMode: '3d',
-                selectedBuildingCode: 'D9',
-                selectedRoom: {
-                  code: 'D9-306',
-                  nameVi: 'Phòng học D9-306',
-                  nameEn: 'Room D9-306',
-                  nameJa: 'D9-306',
-                  buildingCode: 'D9',
-                  floorNumber: 3,
-                  roomProfile: 'LECTURE_TIERED',
-                  capacitySeats: 144,
-                  layoutWidth: 8,
-                  layoutHeight: 6,
-                  noiseLevel: 'MODERATE',
-                  hasNearWindow: true,
-                },
-                desks: [
-                  {
-                    id: 11,
-                    deskCode: 'A1',
-                    gridX: 0,
-                    gridY: 0,
-                    elevationLevel: 0,
-                    zone: 'WALL_OUTLET',
-                    hasOutlet: true,
-                    status: 'AVAILABLE',
-                    totalPorts: 2,
-                    freePorts: 2,
-                    outletTypes: ['TWO_PIN', 'USB_C'],
-                    extensionCordRecommended: false,
-                    activeHolderMasked: null,
-                    lastVerifiedAt: null,
-                    ports: [],
-                  },
-                ],
-                onSelectDesk,
-              })}
-            />
-          </I18nProvider>
-        </MotionShell>
-      </StrictMode>,
-    );
-
-    const a1Btn = await screen.findByRole('button', { name: /\bA1\b/ });
-    fireEvent.click(a1Btn);
-    expect(onSelectDesk).toHaveBeenCalledWith(11);
   });
 
-  it('M5_P2B: renders filter-match summary bar and dims non-matching desks in 3d quick-select strip', async () => {
+  it('M5_P2B: renders filter-match summary bar and passes filter props into 3D scene without duplicate desk strip', async () => {
     vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
       supported: true,
       contextVersion: 2,
@@ -564,16 +509,13 @@ describe('SpatialStage', () => {
 
     expect(await screen.findByTestId('mock-canvas-3d')).toBeTruthy();
     expect(screen.getByText(/Khớp bộ lọc: 1\/2 bàn/)).toBeTruthy();
-
-    const dimmedQuickChip = container.querySelector('[data-filtered-match="false"]');
-    expect(dimmedQuickChip).not.toBeNull();
-    expect(dimmedQuickChip?.classList.contains('pl-spatial-building-chip--dimmed')).toBe(true);
-    expect(dimmedQuickChip?.getAttribute('aria-label')).toContain('Không khớp lọc');
+    expect(container.querySelector('.pl-spatial-campus-strip')).toBeNull();
     expect(mockCanvasState.lastProps?.hasActiveDeskFilter).toBe(true);
+    expect(mockCanvasState.lastProps?.desks[1]?.matchesFilter).toBe(false);
     expect(mockCanvasState.lastProps?.roomLandmarkLabels?.entranceDoor).toBe('CỬA RA VÀO');
   });
 
-  it('M6 Finding #5: switches collapse/expand button copy dynamically between 2D and 3D (including WebGL fallback) across vi/en/ja and renders all 14 quick building chips', async () => {
+  it('M6 Finding #5: switches collapse/expand button copy dynamically between 2D and 3D (including WebGL fallback) across vi/en/ja', async () => {
     vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
       supported: true,
       contextVersion: 2,
@@ -581,7 +523,7 @@ describe('SpatialStage', () => {
     });
     const onToggleCollapseMobile = vi.fn();
 
-    const { container, rerender } = renderStage(
+    const { rerender } = renderStage(
       {
         level: 'campus',
         viewMode: '2d',
@@ -591,7 +533,6 @@ describe('SpatialStage', () => {
       'vi',
     );
 
-    expect(container.querySelectorAll('.pl-spatial-building-chip')).toHaveLength(14);
     expect(screen.getByRole('button', { name: 'Thu gọn bản đồ 2D' })).toBeTruthy();
 
     rerender(
@@ -792,11 +733,11 @@ describe('SpatialStage', () => {
     );
 
     await screen.findByTestId('mock-canvas-3d');
-    const d9Chip = screen.getByRole('button', { name: /D9/ });
-    d9Chip.focus();
-    expect(document.activeElement).toBe(d9Chip);
+    const zoomInBtn = screen.getByRole('button', { name: 'Phóng to' });
+    zoomInBtn.focus();
+    expect(document.activeElement).toBe(zoomInBtn);
 
-    // Drill down to Level 2 (D9 chip unmounts)
+    // Drill down to Level 2
     rerender(
       <StrictMode>
         <MotionShell>
@@ -817,9 +758,9 @@ describe('SpatialStage', () => {
       </StrictMode>,
     );
 
-    const roomBtn = screen.getByRole('button', { name: /D9-306/ });
-    roomBtn.focus();
-    expect(document.activeElement).toBe(roomBtn);
+    const floorBtn = screen.getByRole('button', { name: 'Tầng 3' });
+    floorBtn.focus();
+    expect(document.activeElement).toBe(floorBtn);
 
     // Drill down to Level 3 (room button unmounts; activeElement must not strand Escape on body)
     rerender(
@@ -883,5 +824,224 @@ describe('SpatialStage', () => {
 
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     expect(onBackToCampus).toHaveBeenCalledTimes(1);
+  });
+
+  it('U1 & U2: supports 4-level campus -> building -> floor -> room drill-down, FloorBlueprint2D accessible rooms, camera auto-fit & reset', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: true,
+      contextVersion: 2,
+      reason: 'webgl-ready',
+    });
+
+    const onSelectBuilding = vi.fn();
+    const onSelectFloor = vi.fn();
+    const onSelectRoom = vi.fn();
+    const onBackToFloor = vi.fn();
+    const floorRooms = [
+      {
+        code: 'D9-306',
+        nameVi: 'Phòng học D9-306',
+        nameEn: 'Room D9-306',
+        nameJa: 'D9-306',
+        buildingCode: 'D9',
+        floorNumber: 3,
+        roomProfile: 'LECTURE_TIERED' as const,
+        capacitySeats: 144,
+        noiseLevel: 'MODERATE' as const,
+        hasNearWindow: true,
+        freePorts: 5,
+        totalPorts: 10,
+      },
+    ];
+    const floorMapRooms = [
+      {
+        room: {
+          code: 'D9-306',
+          nameVi: 'Phòng học D9-306',
+          nameEn: 'Room D9-306',
+          nameJa: 'D9-306',
+          buildingCode: 'D9',
+          floorNumber: 3,
+          roomProfile: 'LECTURE_TIERED' as const,
+          capacitySeats: 144,
+          layoutWidth: 4,
+          layoutHeight: 6,
+          noiseLevel: 'MODERATE' as const,
+          hasNearWindow: true,
+        },
+        desks: [
+          {
+            id: 501,
+            deskCode: 'A1',
+            gridX: 1,
+            gridY: 1,
+            elevationLevel: 0,
+            zone: 'WALL_OUTLET' as const,
+            hasOutlet: true,
+            status: 'AVAILABLE' as const,
+            totalPorts: 10,
+            freePorts: 5,
+            outletTypes: ['TWO_PIN' as const],
+            extensionCordRecommended: false,
+            activeHolderMasked: null,
+            lastVerifiedAt: null,
+            ports: [],
+          },
+        ],
+        nearbyAvailableRooms: [],
+      },
+    ];
+
+    const { container, rerender } = renderStage(
+      {
+        level: 'campus',
+        viewMode: '2d',
+        onSelectBuilding,
+      },
+      'vi',
+    );
+    fireEvent.click(screen.getByRole('button', { name: /\bD9\b/ }));
+    expect(onSelectBuilding).toHaveBeenCalledWith('D9');
+
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'building',
+                viewMode: '2d',
+                selectedBuildingCode: 'D9',
+                selectedFloorNumber: 3,
+                buildingRooms: floorRooms,
+                onSelectFloor,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Tầng 3' }));
+    expect(onSelectFloor).toHaveBeenCalledWith(3);
+
+    // Level 3: floor in 2D shows FloorBlueprint2D focusable accessible room shapes
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'floor',
+                viewMode: '2d',
+                selectedBuildingCode: 'D9',
+                selectedFloorNumber: 3,
+                floorMapRooms,
+                buildingRooms: floorRooms,
+                onSelectRoom,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+    expect(screen.getByTestId('floorplan-2d-view')).toBeTruthy();
+    const roomBtn = screen.getByTestId('floor-room-D9-306');
+    expect(roomBtn.getAttribute('aria-label')).toContain('D9-306');
+    expect(roomBtn.getAttribute('aria-label')).toContain('5/10');
+    fireEvent.click(roomBtn);
+    expect(onSelectRoom).toHaveBeenCalledWith('D9-306');
+
+    // Camera zoom + reset in 2D/isometric resets transform scale to 1
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'campus',
+                viewMode: 'isometric',
+                onSelectBuilding,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+    const isoWorld = container.querySelector('.pl-spatial-world') as HTMLElement;
+    expect(isoWorld).not.toBeNull();
+    expect(isoWorld.style.getPropertyValue('--pl-iso-scale')).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'Phóng to' }));
+    expect(isoWorld.style.getPropertyValue('--pl-iso-scale')).not.toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'Đặt lại góc nhìn' }));
+    expect(isoWorld.style.getPropertyValue('--pl-iso-scale')).toBe('1');
+
+    // Level 4: room in 3D passes floor breadcrumb -> onBackToFloor + camera reset signal
+    rerender(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              {...createBaseProps({
+                level: 'room',
+                viewMode: '3d',
+                selectedBuildingCode: 'D9',
+                selectedFloorNumber: 3,
+                floorMapRooms,
+                buildingRooms: floorRooms,
+                selectedRoom: {
+                  code: 'D9-306',
+                  nameVi: 'Phòng D9-306',
+                  nameEn: 'Room D9-306',
+                  nameJa: 'D9-306',
+                  buildingCode: 'D9',
+                  floorNumber: 3,
+                  roomProfile: 'LECTURE_TIERED',
+                  capacitySeats: 120,
+                  layoutWidth: 4,
+                  layoutHeight: 6,
+                  noiseLevel: 'MODERATE',
+                  hasNearWindow: true,
+                },
+                onBackToFloor,
+              })}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+    expect(await screen.findByTestId('mock-canvas-3d')).toBeTruthy();
+    expect(mockCanvasState.lastProps?.level).toBe('room');
+    fireEvent.click(screen.getByRole('button', { name: 'Đặt lại góc nhìn' }));
+    expect(mockCanvasState.lastProps?.cameraSignal?.zoomFactor).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Tầng 3' }));
+    expect(onBackToFloor).toHaveBeenCalledTimes(1);
+
+    // Camera auto-fit pulls further back on narrow portrait viewports than wide desktop viewports
+    const narrowFloorCam = getCameraPreset({
+      level: 'floor',
+      hasSelectedBuilding: true,
+      buildingMapX: 0,
+      buildingMapZ: 0,
+      buildingFloors: 5,
+      selectedFloorNumber: 3,
+      floorRoomCount: 6,
+      hasSelectedRoom: false,
+      viewportAspect: 0.56,
+    });
+    const wideFloorCam = getCameraPreset({
+      level: 'floor',
+      hasSelectedBuilding: true,
+      buildingMapX: 0,
+      buildingMapZ: 0,
+      buildingFloors: 5,
+      selectedFloorNumber: 3,
+      floorRoomCount: 6,
+      hasSelectedRoom: false,
+      viewportAspect: 1.77,
+    });
+    expect(Math.hypot(...narrowFloorCam.position)).toBeGreaterThan(
+      Math.hypot(...wideFloorCam.position),
+    );
   });
 });

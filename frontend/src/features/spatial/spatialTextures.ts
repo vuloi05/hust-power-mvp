@@ -17,6 +17,8 @@ export interface SpatialTextureBundle {
 const TEXTURE_SIZE = 256;
 const SIGN_WIDTH = 768;
 const SIGN_HEIGHT = 192;
+export const FLOOR_SIGN_WIDTH = 512;
+export const FLOOR_SIGN_HEIGHT = 256;
 const DEFAULT_ANISOTROPY = 8;
 
 function rgbCss(r: number, g: number, b: number, alpha = 1): string {
@@ -459,20 +461,60 @@ export function createCampusSignTexture(
 
   if (subtitle) {
     ctx.fillStyle = fgStyle;
-    ctx.font = '800 84px "JetBrains Mono", "Inter", sans-serif';
+    ctx.font = '800 84px "JetBrains Mono", "Inter", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
     ctx.fillText(title, canvas.width / 2, 64, canvas.width - 48);
     ctx.fillStyle = subtitleStyle ?? fgStyle;
-    ctx.font = '700 62px "Inter", "Be Vietnam Pro", sans-serif';
+    ctx.font = '700 62px "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
     ctx.fillText(subtitle, canvas.width / 2, 138, canvas.width - 48);
   } else {
     ctx.fillStyle = fgStyle;
-    ctx.font = '800 108px "JetBrains Mono", "Inter", "Be Vietnam Pro", sans-serif';
+    ctx.font = '800 108px "JetBrains Mono", "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
     ctx.fillText(title, canvas.width / 2, canvas.height / 2, canvas.width - 56);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   // Disable mipmapping on crisp high-DPI pill banners to prevent oblique aliasing/blur.
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = DEFAULT_ANISOTROPY;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export function createFloorSignTexture(
+  label: string,
+  bgStyle: string,
+  fgStyle: string,
+  borderStyle: string,
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = FLOOR_SIGN_WIDTH;
+  canvas.height = FLOOR_SIGN_HEIGHT;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = bgStyle;
+  ctx.strokeStyle = borderStyle;
+  ctx.lineWidth = 12;
+  drawRoundedRectOrFallback(ctx, 10, 10, canvas.width - 20, canvas.height - 20, 48);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = fgStyle;
+  ctx.font =
+    '800 132px "JetBrains Mono", "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
+  ctx.fillText(label, canvas.width / 2, canvas.height / 2, 440);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
   texture.generateMipmaps = false;
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
@@ -507,7 +549,7 @@ export function createStreetBannerTexture(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = textColor;
-  ctx.font = '700 84px "Inter", "Be Vietnam Pro", sans-serif';
+  ctx.font = '700 84px "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
   ctx.fillText(text, canvas.width / 2, canvas.height / 2, canvas.width - 64);
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -519,6 +561,58 @@ export function createStreetBannerTexture(
   texture.anisotropy = DEFAULT_ANISOTROPY;
   texture.needsUpdate = true;
   return texture;
+}
+
+export function mountCanvasTextureWithFontRefresh(
+  material: THREE.MeshBasicMaterial,
+  createTexture: () => THREE.CanvasTexture | null,
+  onInvalidate?: () => void,
+): (() => void) | undefined {
+  let cancelled = false;
+  let currentTex = createTexture();
+  if (!currentTex) {
+    return undefined;
+  }
+  material.map = currentTex;
+  material.needsUpdate = true;
+  onInvalidate?.();
+
+  const refreshTexture = (): void => {
+    if (cancelled) {
+      return;
+    }
+    const nextTex = createTexture();
+    if (!nextTex) {
+      return;
+    }
+    const prevTex = currentTex;
+    currentTex = nextTex;
+    material.map = nextTex;
+    material.needsUpdate = true;
+    prevTex?.dispose();
+    onInvalidate?.();
+  };
+
+  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+  // Re-draw both after initial fonts.ready and any late async FontFace registration (e.g. dynamic 'ja' CSS import).
+  if (fontSet?.ready) {
+    void fontSet.ready.then(refreshTexture);
+  }
+  const hasLoadingDoneListener = typeof fontSet?.addEventListener === 'function';
+  if (hasLoadingDoneListener) {
+    fontSet.addEventListener('loadingdone', refreshTexture);
+  }
+
+  return () => {
+    cancelled = true;
+    if (hasLoadingDoneListener && typeof fontSet?.removeEventListener === 'function') {
+      fontSet.removeEventListener('loadingdone', refreshTexture);
+    }
+    material.map = null;
+    material.needsUpdate = true;
+    currentTex?.dispose();
+    currentTex = null;
+  };
 }
 
 export function createNightWindowEmissiveTexture(): THREE.CanvasTexture | null {

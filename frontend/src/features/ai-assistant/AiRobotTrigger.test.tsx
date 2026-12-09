@@ -171,7 +171,7 @@ describe('AiRobotTrigger & lazy AiRobotCanvas3D resilience', () => {
 
     expect(await screen.findByTestId('ai-robot-r3f-canvas')).toBeTruthy();
     expect(canvasHarness.lastCanvasProps?.dpr).toEqual([1, 1.5]);
-    expect(canvasHarness.lastCanvasProps?.frameloop).toBe('always');
+    expect(canvasHarness.lastCanvasProps?.frameloop).toBe('demand');
     expect((canvasHarness.lastCanvasProps?.gl as Record<string, unknown>)?.alpha).toBe(true);
     expect(
       (canvasHarness.lastCanvasProps?.gl as Record<string, unknown>)?.preserveDrawingBuffer,

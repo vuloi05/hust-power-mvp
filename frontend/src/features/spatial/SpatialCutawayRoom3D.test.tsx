@@ -1,7 +1,9 @@
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { StrictMode } from 'react';
 import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { BuildingBlueprint2D } from './BuildingBlueprint2D';
 import { BuildingCutaway3D, computeCutawayFloorDimensions } from './BuildingCutaway3D';
 import { RoomBlueprint3D, resolveRoomBuildingCode } from './RoomBlueprint3D';
 import {
@@ -10,13 +12,24 @@ import {
 } from './campusTheme';
 import type { CounterFloorItem, DeskItem, RoomDetailItem, RoomFloorItem } from './contracts';
 import { HUST_DEFAULT_BUILDINGS } from './hustCampusLayout';
+import { getSpatialCopy } from './spatialI18n';
 
 const frameState = vi.hoisted(() => ({
-  callbacks: [] as Array<(state: { clock: { elapsedTime: number } }, delta: number) => void>,
+  callbacks: [] as Array<
+    (
+      state: { clock: { elapsedTime: number }; camera?: { quaternion?: THREE.Quaternion } },
+      delta: number,
+    ) => void
+  >,
 }));
 
 vi.mock('@react-three/fiber', () => ({
-  useFrame: (cb: (state: { clock: { elapsedTime: number } }, delta: number) => void) => {
+  useFrame: (
+    cb: (
+      state: { clock: { elapsedTime: number }; camera?: { quaternion?: THREE.Quaternion } },
+      delta: number,
+    ) => void,
+  ) => {
     frameState.callbacks.push(cb);
   },
 }));
@@ -472,5 +485,181 @@ describe('Round 18 Level 2 BuildingCutaway3D & Level 3 RoomBlueprint3D Parity', 
       }
     }
     expect(warmOakCount).toBeGreaterThanOrEqual(4);
+  });
+
+  it('R23 P3 fail-first: localizes BuildingCutaway3D floor plates (F1-F5 en / 1F-5F ja / T1-T5 vi), BuildingBlueprint2D roof floor chip, and RoomBlueprint3D fallback landmarkLabels', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const drawnTexts: string[] = [];
+    const mockCtx = {
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      fillText: vi.fn((text: string) => {
+        drawnTexts.push(text);
+      }),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'center',
+      textBaseline: 'middle',
+    } as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCtx);
+
+    const palette = readSpatialThemePalette();
+    const d9Building = HUST_DEFAULT_BUILDINGS.find((b) => b.code === 'D9')!;
+
+    // English BuildingCutaway3D -> F1..F5, never T1..T5
+    const enCutaway = render(
+      <I18nProvider initialLanguage="en">
+        <BuildingCutaway3D
+          building={d9Building}
+          selectedFloorNumber={3}
+          onSelectFloor={vi.fn()}
+          buildingRooms={[]}
+          buildingCounters={[]}
+          onSelectRoom={vi.fn()}
+          palette={palette}
+        />
+      </I18nProvider>,
+    );
+    expect(drawnTexts).toEqual(expect.arrayContaining(['F1', 'F2', 'F3', 'F4', 'F5']));
+    expect(drawnTexts).not.toContain('T1');
+    enCutaway.unmount();
+
+    // Japanese BuildingCutaway3D -> 1F..5F, never T1..T5
+    drawnTexts.length = 0;
+    const jaCutaway = render(
+      <I18nProvider initialLanguage="ja">
+        <BuildingCutaway3D
+          building={d9Building}
+          selectedFloorNumber={3}
+          onSelectFloor={vi.fn()}
+          buildingRooms={[]}
+          buildingCounters={[]}
+          onSelectRoom={vi.fn()}
+          palette={palette}
+        />
+      </I18nProvider>,
+    );
+    expect(drawnTexts).toEqual(expect.arrayContaining(['1F', '2F', '3F', '4F', '5F']));
+    expect(drawnTexts).not.toContain('T1');
+    jaCutaway.unmount();
+
+    // RoomBlueprint3D with omitted landmarkLabels -> uses localized getSpatialCopy('ja').level3
+    drawnTexts.length = 0;
+    const jaCopy = getSpatialCopy('ja').level3;
+    const jaRoom = render(
+      <I18nProvider initialLanguage="ja">
+        <RoomBlueprint3D
+          room={{
+            code: 'D9-306',
+            nameVi: 'D9-306',
+            nameEn: 'D9-306',
+            nameJa: 'D9-306',
+            buildingCode: 'D9',
+            floorNumber: 3,
+            roomProfile: 'LECTURE_TIERED',
+            capacitySeats: 144,
+            layoutWidth: 4,
+            layoutHeight: 4,
+            noiseLevel: 'MODERATE',
+            hasNearWindow: true,
+          }}
+          desks={make36Desks().slice(0, 4)}
+          selectedDeskId={null}
+          activeUserDeskId={null}
+          onSelectDesk={vi.fn()}
+          palette={palette}
+          reducedMotion
+        />
+      </I18nProvider>,
+    );
+    expect(drawnTexts).toEqual(
+      expect.arrayContaining([
+        jaCopy.entranceDoorLabel,
+        jaCopy.corridorPowerWallLabel,
+        jaCopy.windowWallLandmarkLabel,
+        jaCopy.podiumBoardLabel,
+      ]),
+    );
+    expect(drawnTexts).not.toContain('ENTRANCE DOOR');
+    jaRoom.unmount();
+
+    // BuildingBlueprint2D roof crown uses floorChipLabel ('T5' in vi, 'F5' in en, '5F' in ja)
+    const viBp = render(
+      <I18nProvider initialLanguage="vi">
+        <BuildingBlueprint2D
+          mode="2d"
+          buildings={[d9Building]}
+          selectedBuildingCode="D9"
+          selectedFloorNumber={3}
+          onSelectFloor={vi.fn()}
+          buildingRooms={[]}
+          buildingCounters={[]}
+          onSelectRoom={vi.fn()}
+          ariaLabel="D9 blueprint"
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByText('T5')).toBeTruthy();
+    expect(screen.queryByText('5F')).toBeNull();
+    viBp.unmount();
+  });
+
+  it('R24 S5: renders 2:1 floor badges clear of right slab edge with opaque cutout material and camera-facing useFrame sync', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installMockCanvasContext();
+    const palette = readSpatialThemePalette();
+    const tcBuilding = HUST_DEFAULT_BUILDINGS.find((b) => b.code === 'TC')!;
+
+    const { container, unmount } = render(
+      <I18nProvider initialLanguage="vi">
+        <BuildingCutaway3D
+          building={tcBuilding}
+          selectedFloorNumber={2}
+          onSelectFloor={vi.fn()}
+          buildingRooms={[]}
+          buildingCounters={[]}
+          onSelectRoom={vi.fn()}
+          palette={palette}
+        />
+      </I18nProvider>,
+    );
+
+    const floor1Group = container.querySelector('group[name="floor-1"]');
+    expect(floor1Group).not.toBeNull();
+    const floorMeshes = Array.from(floor1Group!.querySelectorAll('mesh'));
+    const badgeMesh = floorMeshes.find((m) =>
+      (m.getAttribute('position') ?? '').includes('8.7'),
+    );
+    expect(badgeMesh).toBeTruthy();
+    expect(badgeMesh?.getAttribute('rotation')).toBe('-0.22,0.6,0.12');
+
+    const badgeMat = badgeMesh?.querySelector('meshbasicmaterial');
+    expect(badgeMat).not.toBeNull();
+    expect(badgeMat?.getAttribute('alphatest')).toBe('0.5');
+    expect(badgeMat?.getAttribute('opacity')).toBe('1');
+
+    // Invoke registered useFrame callbacks with a mock camera quaternion (guards safely in jsdom, and copies when quaternion exists)
+    const camQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.3, 0.55, 0.1));
+    for (const cb of frameState.callbacks) {
+      expect(() =>
+        cb({ clock: { elapsedTime: 0 }, camera: { quaternion: camQuat } }, 0.016),
+      ).not.toThrow();
+    }
+
+    const badgeQuat = new THREE.Quaternion();
+    (badgeMesh as unknown as { quaternion: THREE.Quaternion }).quaternion = badgeQuat;
+    for (const cb of frameState.callbacks) {
+      cb({ clock: { elapsedTime: 0 }, camera: { quaternion: camQuat } }, 0.016);
+    }
+    expect(badgeQuat.equals(camQuat)).toBe(true);
+
+    unmount();
   });
 });
