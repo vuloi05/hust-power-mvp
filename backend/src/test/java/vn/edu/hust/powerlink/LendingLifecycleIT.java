@@ -101,6 +101,12 @@ class LendingLifecycleIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectHeader().exists(HttpHeaders.ETAG)
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v)
+                        .contains("no-cache")
+                        .contains("private")
+                        .doesNotContain("max-age=15")
+                        .doesNotContain("public")
+                        .doesNotContain("no-store"))
                 .expectBody()
                 .jsonPath("$.length()").isEqualTo(5)
                 .returnResult();
@@ -113,6 +119,7 @@ class LendingLifecycleIT {
         assertThat(d9T1.get("nearestAvailableCounter").isNull()).isTrue();
 
         String etag = allRes.getResponseHeaders().getETag();
+        assertThat(etag).isNotBlank().startsWith("W/\"");
         restTestClient.get().uri("/api/v1/counters")
                 .header(HttpHeaders.IF_NONE_MATCH, etag)
                 .exchange()
@@ -134,22 +141,22 @@ class LendingLifecycleIT {
 
     @Test
     void fullHoldCheckoutExtendSwapReturnAndStaffLoansLifecycleWorksEndToEnd() {
-        JsonNode allCounters = jsonMapper.readTree(
-                restTestClient.get().uri("/api/v1/counters")
-                        .exchange()
-                        .expectStatus().isOk()
-                        .expectBody()
-                        .returnResult()
-                        .getResponseBody()
-        );
+        EntityExchangeResult<byte[]> initialCountersRes = restTestClient.get().uri("/api/v1/counters")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult();
+        String countersEtagBefore = initialCountersRes.getResponseHeaders().getETag();
+        JsonNode allCounters = jsonMapper.readTree(initialCountersRes.getResponseBody());
         long d9Id = findCounter(allCounters, "D9-T1").get("id").asLong();
+        int d9AvailBefore = findCounter(allCounters, "D9-T1").get("availableBatteries").asInt();
         long tcId = findCounter(allCounters, "TC-T1").get("id").asLong();
         String staffToken = issueStaffToken();
         String tcStaffToken = loginUser("staff_tc", securityProperties.staffBootstrapPassword());
         String studentTokenA = issueStudentToken(STUDENT_A);
         String studentTokenB = issueStudentToken(STUDENT_B);
 
-        // 1. Create hold -> cancel -> double cancel 409 -> IDOR cancel 403.
+        // 1. Create hold -> counters cache evicted & stale ETag returns fresh 200 with updated stock -> cancel -> ...
         byte[] hold1Bytes = restTestClient.post().uri("/api/v1/holds")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
                 .header("X-Student-Code", STUDENT_A)
@@ -162,6 +169,16 @@ class LendingLifecycleIT {
                 .returnResult()
                 .getResponseBody();
         long hold1Id = jsonMapper.readTree(hold1Bytes).get("holdId").asLong();
+
+        EntityExchangeResult<byte[]> countersAfterHoldRes = restTestClient.get().uri("/api/v1/counters")
+                .header(HttpHeaders.IF_NONE_MATCH, countersEtagBefore)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .returnResult();
+        assertThat(countersAfterHoldRes.getResponseHeaders().getETag()).isNotBlank().isNotEqualTo(countersEtagBefore);
+        JsonNode d9AfterHold = findCounter(jsonMapper.readTree(countersAfterHoldRes.getResponseBody()), "D9-T1");
+        assertThat(d9AfterHold.get("availableBatteries").asInt()).isEqualTo(d9AvailBefore - 1);
 
         restTestClient.delete().uri("/api/v1/holds/" + hold1Id + "?studentCode=" + STUDENT_A)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenB)
@@ -249,7 +266,23 @@ class LendingLifecycleIT {
                 .jsonPath("$.length()").isEqualTo(1)
                 .jsonPath("$[0].loanId").isEqualTo(loanId);
 
-        // 4. Extend validation (45 -> 400 field=extendMinutes), +30, +60, 3rd -> 409.
+        // 4. Extend blocked outside 5-min window (409 EXTENSION_WINDOW_NOT_OPEN), then allowed inside <= 5m:
+        //    validation (45 -> 400 field=extendMinutes), +30, +60, 3rd -> 409 INVALID_STATE_TRANSITION.
+        restTestClient.post().uri("/api/v1/loans/" + loanId + "/extend")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
+                .header("X-Student-Code", STUDENT_A)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("studentCode", STUDENT_A, "extendMinutes", 30))
+                .exchange()
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("EXTENSION_WINDOW_NOT_OPEN");
+
+        jdbcTemplate.update(
+                "UPDATE power_loans SET due_at = NOW() + INTERVAL '4 minutes' WHERE id = ?",
+                loanId
+        );
+
         restTestClient.post().uri("/api/v1/loans/" + loanId + "/extend")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
                 .header("X-Student-Code", STUDENT_A)
@@ -270,6 +303,11 @@ class LendingLifecycleIT {
                 .expectStatus().isOk()
                 .expectBody()
                 .jsonPath("$.extensionCount").isEqualTo(1);
+
+        jdbcTemplate.update(
+                "UPDATE power_loans SET due_at = NOW() + INTERVAL '4 minutes' WHERE id = ?",
+                loanId
+        );
 
         restTestClient.post().uri("/api/v1/loans/" + loanId + "/extend")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
@@ -537,6 +575,11 @@ class LendingLifecycleIT {
                 .expectStatus().isOk()
                 .expectBody()
                 .jsonPath("$.status").isEqualTo("ACTIVE");
+
+        jdbcTemplate.update(
+                "UPDATE power_loans SET due_at = NOW() + INTERVAL '4 minutes' WHERE id = ?",
+                walkInLoanId
+        );
 
         restTestClient.post().uri("/api/v1/student/loans/" + walkInLoanId + "/extend")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)

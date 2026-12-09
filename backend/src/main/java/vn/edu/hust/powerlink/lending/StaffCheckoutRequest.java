@@ -14,6 +14,28 @@ public record StaffCheckoutRequest(
         Long counterId,
         @Positive(message = "holdId must be positive")
         Long holdId,
-        Boolean needExtensionCord
+        Boolean needExtensionCord,
+        Integer requestedLoanMinutes,
+        @Positive(message = "expectedBatteryUnitId must be positive")
+        Long expectedBatteryUnitId
 ) {
+
+    public StaffCheckoutRequest(
+            String studentCodeOrQr,
+            Long counterId,
+            Long holdId,
+            Boolean needExtensionCord
+    ) {
+        this(studentCodeOrQr, counterId, holdId, needExtensionCord, null, null);
+    }
+
+    public StaffCheckoutRequest(
+            String studentCodeOrQr,
+            Long counterId,
+            Long holdId,
+            Boolean needExtensionCord,
+            Integer requestedLoanMinutes
+    ) {
+        this(studentCodeOrQr, counterId, holdId, needExtensionCord, requestedLoanMinutes, null);
+    }
 }

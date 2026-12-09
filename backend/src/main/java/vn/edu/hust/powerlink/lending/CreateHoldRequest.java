@@ -15,6 +15,16 @@ public record CreateHoldRequest(
         Boolean needExtensionCord,
         @Min(value = 0, message = "laptopBatteryPercent must be between 0 and 100")
         @Max(value = 100, message = "laptopBatteryPercent must be between 0 and 100")
-        Integer laptopBatteryPercent
+        Integer laptopBatteryPercent,
+        Integer requestedLoanMinutes
 ) {
+
+    public CreateHoldRequest(
+            Long counterId,
+            String studentCode,
+            Boolean needExtensionCord,
+            Integer laptopBatteryPercent
+    ) {
+        this(counterId, studentCode, needExtensionCord, laptopBatteryPercent, null);
+    }
 }

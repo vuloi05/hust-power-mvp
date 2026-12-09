@@ -39,6 +39,7 @@ import vn.edu.hust.powerlink.scheduler.DeskSweeperRepository;
 import vn.edu.hust.powerlink.scheduler.HoldExpirySweeper;
 import vn.edu.hust.powerlink.scheduler.OverdueLoanSweeper;
 import vn.edu.hust.powerlink.scheduler.PowerlinkSchedulerProperties;
+import vn.edu.hust.powerlink.scheduler.TokenCleanupSweeper;
 import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.StaffUserEntity;
 import vn.edu.hust.powerlink.security.StaffUserRepository;
@@ -104,6 +105,9 @@ class SweeperIntegrationIT {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private TokenCleanupSweeper tokenCleanupSweeper;
 
     @AfterEach
     void cleanupSweeperState() {
@@ -763,6 +767,91 @@ class SweeperIntegrationIT {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT consensus_active FROM desk_reports WHERE id = ?", Boolean.class, customWithinTtlId
         )).isTrue();
+    }
+
+    @Test
+    void tokenCleanupSweeperPreservesResentActiveUnverifiedUserAndDeletesStaleUnverifiedUser() {
+        OffsetDateTime staleCreatedAt = OffsetDateTime.ofInstant(
+                clock.instant().minusSeconds(26L * 3600L), ZoneOffset.UTC
+        );
+        OffsetDateTime expiredAt = OffsetDateTime.ofInstant(
+                clock.instant().minusSeconds(3600L), ZoneOffset.UTC
+        );
+        OffsetDateTime activeExpiresAt = OffsetDateTime.ofInstant(
+                clock.instant().plusSeconds(23L * 3600L), ZoneOffset.UTC
+        );
+
+        Long resentUserId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO app_users (
+                    username, password_hash, role, display_name, student_code,
+                    email, email_verified, auth_provider, must_set_password,
+                    token_version, enabled, created_at, updated_at
+                )
+                VALUES (
+                    '20270901', '$2a$10$hash', 'ROLE_STUDENT', 'Resent Student', '20270901',
+                    'resent20270901@sis.hust.edu.vn', FALSE, 'LOCAL', FALSE,
+                    1, TRUE, ?, ?
+                )
+                RETURNING id
+                """,
+                Long.class,
+                staleCreatedAt,
+                staleCreatedAt
+        );
+        // Active resent verification token keeps 20270901 protected even though created_at > 24h ago.
+        jdbcTemplate.update(
+                """
+                INSERT INTO email_verification_tokens (user_id, token_hash, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                resentUserId,
+                TokenService.sha256Hex("active-resent-token-20270901"),
+                OffsetDateTime.ofInstant(clock.instant().minusSeconds(3600L), ZoneOffset.UTC),
+                activeExpiresAt
+        );
+
+        Long staleUserId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO app_users (
+                    username, password_hash, role, display_name, student_code,
+                    email, email_verified, auth_provider, must_set_password,
+                    token_version, enabled, created_at, updated_at
+                )
+                VALUES (
+                    '20270902', '$2a$10$hash', 'ROLE_STUDENT', 'Stale Student', '20270902',
+                    'stale20270902@sis.hust.edu.vn', FALSE, 'LOCAL', FALSE,
+                    1, TRUE, ?, ?
+                )
+                RETURNING id
+                """,
+                Long.class,
+                staleCreatedAt,
+                staleCreatedAt
+        );
+        jdbcTemplate.update(
+                """
+                INSERT INTO email_verification_tokens (user_id, token_hash, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                staleUserId,
+                TokenService.sha256Hex("expired-token-20270902"),
+                staleCreatedAt,
+                expiredAt
+        );
+
+        tokenCleanupSweeper.sweepOnce();
+
+        Integer resentCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM app_users WHERE username = '20270901'",
+                Integer.class
+        );
+        Integer staleCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM app_users WHERE username = '20270902'",
+                Integer.class
+        );
+        assertThat(resentCount).isEqualTo(1);
+        assertThat(staleCount).isZero();
     }
 
     private Long insertNullExpiryReport(

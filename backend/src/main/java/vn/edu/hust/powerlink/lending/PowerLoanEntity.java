@@ -55,6 +55,9 @@ public class PowerLoanEntity {
     @Column(name = "condition_note", length = 500)
     private String conditionNote;
 
+    @Column(name = "requested_loan_minutes", nullable = false)
+    private int requestedLoanMinutes;
+
     protected PowerLoanEntity() {
     }
 
@@ -108,5 +111,9 @@ public class PowerLoanEntity {
 
     public String getConditionNote() {
         return conditionNote;
+    }
+
+    public int getRequestedLoanMinutes() {
+        return requestedLoanMinutes;
     }
 }

@@ -133,15 +133,18 @@ public class LendingRepository {
                    ph.counter_id,
                    lc.code AS counter_code,
                    ph.student_code,
+                   au.display_name AS student_name,
                    ph.pickup_code,
                    ph.qr_payload,
                    ph.need_extension_cord,
                    ph.laptop_battery_percent,
                    ph.status,
                    ph.held_at,
-                   ph.expires_at
+                   ph.expires_at,
+                   ph.requested_loan_minutes
             FROM power_holds ph
             JOIN lending_counters lc ON lc.id = ph.counter_id
+            LEFT JOIN app_users au ON au.student_code = ph.student_code
             """;
 
     private static final String SELECT_LOAN_DTO_COLUMNS = """
@@ -157,7 +160,8 @@ public class LendingRepository {
                    pl.returned_at,
                    pl.extension_count,
                    pl.max_extensions,
-                   pl.condition_note
+                   pl.condition_note,
+                   pl.requested_loan_minutes
             FROM power_loans pl
             JOIN lending_counters lc ON lc.id = pl.counter_id
             JOIN battery_units bu ON bu.id = pl.battery_unit_id
@@ -219,7 +223,7 @@ public class LendingRepository {
         jdbcTemplate.query(
                 "SELECT pg_advisory_xact_lock(hashtext(:studentCode))",
                 new MapSqlParameterSource(PARAM_STUDENT_CODE, studentCode),
-                (rs, _) -> null
+                (_, _) -> null
         );
     }
 
@@ -324,14 +328,42 @@ public class LendingRepository {
             Instant heldAt,
             Instant expiresAt
     ) {
+        insertHold(
+                holdId,
+                counterId,
+                studentCode,
+                pickupCode,
+                qrPayload,
+                needExtensionCord,
+                laptopBatteryPercent,
+                heldAt,
+                expiresAt,
+                120
+        );
+    }
+
+    public void insertHold(
+            long holdId,
+            long counterId,
+            String studentCode,
+            String pickupCode,
+            String qrPayload,
+            boolean needExtensionCord,
+            Integer laptopBatteryPercent,
+            Instant heldAt,
+            Instant expiresAt,
+            int requestedLoanMinutes
+    ) {
         String sql = """
                 INSERT INTO power_holds (
                     id, counter_id, student_code, pickup_code, qr_payload,
-                    need_extension_cord, laptop_battery_percent, status, held_at, expires_at
+                    need_extension_cord, laptop_battery_percent, status, held_at, expires_at,
+                    requested_loan_minutes
                 )
                 VALUES (
                     :holdId, :counterId, :studentCode, :pickupCode, :qrPayload,
-                    :needExtensionCord, :laptopBatteryPercent, 'HELD', :heldAt, :expiresAt
+                    :needExtensionCord, :laptopBatteryPercent, 'HELD', :heldAt, :expiresAt,
+                    :requestedLoanMinutes
                 )
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
@@ -343,7 +375,8 @@ public class LendingRepository {
                 .addValue("needExtensionCord", needExtensionCord)
                 .addValue("laptopBatteryPercent", laptopBatteryPercent, java.sql.Types.INTEGER)
                 .addValue("heldAt", JdbcTimeConverters.toOffsetDateTime(heldAt))
-                .addValue("expiresAt", JdbcTimeConverters.toOffsetDateTime(expiresAt));
+                .addValue("expiresAt", JdbcTimeConverters.toOffsetDateTime(expiresAt))
+                .addValue("requestedLoanMinutes", requestedLoanMinutes);
         jdbcTemplate.update(sql, params);
     }
 
@@ -351,6 +384,17 @@ public class LendingRepository {
         String sql = SELECT_HOLD_COLUMNS + """
                 WHERE ph.id = :holdId
                 FOR UPDATE OF ph
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_HOLD_ID, holdId),
+                (rs, _) -> mapHoldRow(rs)
+        ).stream().findFirst();
+    }
+
+    public Optional<HoldRow> findHoldById(long holdId) {
+        String sql = SELECT_HOLD_COLUMNS + """
+                WHERE ph.id = :holdId
                 """;
         return jdbcTemplate.query(
                 sql,
@@ -376,12 +420,41 @@ public class LendingRepository {
         ).stream().findFirst();
     }
 
+    public Optional<HoldRow> findActiveHoldByQrOrPickupOrStudent(String lookup) {
+        String sql = SELECT_HOLD_COLUMNS + """
+                WHERE ph.status = 'HELD'
+                  AND (LOWER(ph.qr_payload) = LOWER(:lookup)
+                       OR ph.pickup_code = UPPER(:lookup)
+                       OR ph.student_code = :lookup)
+                ORDER BY ph.id ASC
+                LIMIT 1
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_LOOKUP, lookup),
+                (rs, _) -> mapHoldRow(rs)
+        ).stream().findFirst();
+    }
+
     public Optional<HoldRow> lockLatestHoldByQrOrPickup(String lookup) {
         String sql = SELECT_HOLD_COLUMNS + """
                 WHERE LOWER(ph.qr_payload) = LOWER(:lookup) OR ph.pickup_code = UPPER(:lookup)
                 ORDER BY ph.id DESC
                 LIMIT 1
                 FOR UPDATE OF ph
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_LOOKUP, lookup),
+                (rs, _) -> mapHoldRow(rs)
+        ).stream().findFirst();
+    }
+
+    public Optional<HoldRow> findLatestHoldByQrOrPickup(String lookup) {
+        String sql = SELECT_HOLD_COLUMNS + """
+                WHERE LOWER(ph.qr_payload) = LOWER(:lookup) OR ph.pickup_code = UPPER(:lookup)
+                ORDER BY ph.id DESC
+                LIMIT 1
                 """;
         return jdbcTemplate.query(
                 sql,
@@ -480,6 +553,41 @@ public class LendingRepository {
                 (rs, _) -> rs.getBoolean("allow_walk_in_unregistered_checkout")
         ).stream().findFirst().orElse(Boolean.FALSE);
         return Boolean.TRUE.equals(allowed);
+    }
+
+    public LendingSettingsSnapshot findLendingPolicySettings() {
+        String sql = """
+                SELECT allow_walk_in_unregistered_checkout,
+                       max_loan_duration_minutes,
+                       loan_reminder_minutes,
+                       extension_window_minutes
+                FROM lending_settings
+                WHERE id = 1
+                """;
+        return jdbcTemplate.query(
+                sql,
+                (rs, _) -> new LendingSettingsSnapshot(
+                        rs.getBoolean("allow_walk_in_unregistered_checkout"),
+                        rs.getInt("max_loan_duration_minutes"),
+                        rs.getInt("loan_reminder_minutes"),
+                        rs.getInt("extension_window_minutes")
+                )
+        ).stream().findFirst().orElseGet(() -> new LendingSettingsSnapshot(false, 120, 5, 5));
+    }
+
+    public Optional<String> findStudentDisplayName(String studentCode) {
+        return jdbcTemplate.query(
+                """
+                SELECT display_name
+                FROM app_users
+                WHERE role = 'ROLE_STUDENT'
+                  AND (student_code = :studentCode OR username = :studentCode)
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                new MapSqlParameterSource(PARAM_STUDENT_CODE, studentCode),
+                (rs, _) -> rs.getString("display_name")
+        ).stream().findFirst();
     }
 
     public boolean isRegisteredActiveStudent(String studentCode) {
@@ -600,6 +708,22 @@ public class LendingRepository {
         ).stream().findFirst();
     }
 
+    public Optional<BatteryUnitRow> findFirstAvailableBatteryUnit(long counterId) {
+        String sql = """
+                SELECT id, counter_id, serial_code, charge_percent, status
+                FROM battery_units
+                WHERE counter_id = :counterId
+                  AND status = 'AVAILABLE'
+                ORDER BY id ASC
+                LIMIT 1
+                """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource(PARAM_COUNTER_ID, counterId),
+                (rs, _) -> mapBatteryUnitRow(rs)
+        ).stream().findFirst();
+    }
+
     public Optional<BatteryUnitRow> lockSwapReplacementBatteryUnit(long counterId, long excludedUnitId) {
         String sql = """
                 SELECT id, counter_id, serial_code, charge_percent, status
@@ -666,16 +790,40 @@ public class LendingRepository {
             Instant dueAt,
             int maxExtensions
     ) {
+        return insertLoan(
+                counterId,
+                batteryUnitId,
+                holdId,
+                studentCode,
+                hasExtensionCord,
+                checkedOutAt,
+                dueAt,
+                maxExtensions,
+                120
+        );
+    }
+
+    public long insertLoan(
+            long counterId,
+            long batteryUnitId,
+            Long holdId,
+            String studentCode,
+            boolean hasExtensionCord,
+            Instant checkedOutAt,
+            Instant dueAt,
+            int maxExtensions,
+            int requestedLoanMinutes
+    ) {
         String sql = """
                 INSERT INTO power_loans (
                     counter_id, battery_unit_id, hold_id, student_code,
                     has_extension_cord, status, checked_out_at, due_at,
-                    extension_count, max_extensions
+                    extension_count, max_extensions, requested_loan_minutes
                 )
                 VALUES (
                     :counterId, :unitId, :holdId, :studentCode,
                     :hasExtensionCord, 'ACTIVE', :checkedOutAt, :dueAt,
-                    0, :maxExtensions
+                    0, :maxExtensions, :requestedLoanMinutes
                 )
                 RETURNING id
                 """;
@@ -687,7 +835,8 @@ public class LendingRepository {
                 .addValue("hasExtensionCord", hasExtensionCord)
                 .addValue("checkedOutAt", JdbcTimeConverters.toOffsetDateTime(checkedOutAt))
                 .addValue("dueAt", JdbcTimeConverters.toOffsetDateTime(dueAt))
-                .addValue("maxExtensions", maxExtensions);
+                .addValue("maxExtensions", maxExtensions)
+                .addValue("requestedLoanMinutes", requestedLoanMinutes);
         Long id = jdbcTemplate.queryForObject(sql, params, Long.class);
         if (id == null) {
             throw new IllegalStateException("Inserted power_loans row returned null id.");
@@ -699,7 +848,8 @@ public class LendingRepository {
         String sql = """
                 SELECT id, counter_id, battery_unit_id, hold_id, student_code,
                        has_extension_cord, status, checked_out_at, due_at,
-                       returned_at, extension_count, max_extensions, condition_note
+                       returned_at, extension_count, max_extensions, condition_note,
+                       requested_loan_minutes
                 FROM power_loans
                 WHERE id = :loanId
                 FOR UPDATE
@@ -720,7 +870,8 @@ public class LendingRepository {
                         JdbcTimeConverters.toInstant(rs, COL_RETURNED_AT),
                         rs.getInt("extension_count"),
                         rs.getInt("max_extensions"),
-                        rs.getString("condition_note")
+                        rs.getString("condition_note"),
+                        rs.getInt("requested_loan_minutes")
                 )
         ).stream().findFirst();
     }
@@ -927,13 +1078,15 @@ public class LendingRepository {
                             row.counterId(),
                             row.counterCode(),
                             row.studentCode(),
+                            row.studentName(),
                             row.pickupCode(),
                             row.qrPayload(),
                             row.needExtensionCord(),
                             row.laptopBatteryPercent(),
                             row.status(),
                             row.heldAt(),
-                            row.expiresAt()
+                            row.expiresAt(),
+                            row.requestedLoanMinutes()
                     );
                 }
         );
@@ -941,12 +1094,14 @@ public class LendingRepository {
 
     public Optional<ExpiredHoldCandidate> expireStaleHoldForStudent(String studentCode, Instant now) {
         String sql = """
-                UPDATE power_holds
+                UPDATE power_holds ph
                 SET status = 'EXPIRED'
-                WHERE student_code = :studentCode
-                  AND status = 'HELD'
-                  AND expires_at <= :now
-                RETURNING id, counter_id, need_extension_cord
+                FROM lending_counters lc
+                WHERE ph.counter_id = lc.id
+                  AND ph.student_code = :studentCode
+                  AND ph.status = 'HELD'
+                  AND ph.expires_at <= :now
+                RETURNING ph.id, ph.counter_id, ph.student_code, lc.code AS counter_code, ph.need_extension_cord
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue(PARAM_STUDENT_CODE, studentCode)
@@ -957,6 +1112,8 @@ public class LendingRepository {
                 (rs, _) -> new ExpiredHoldCandidate(
                         rs.getLong(COL_ID),
                         rs.getLong(COL_COUNTER_ID),
+                        rs.getString(COL_STUDENT_CODE),
+                        rs.getString(COL_COUNTER_CODE),
                         rs.getBoolean("need_extension_cord")
                 )
         ).stream().findFirst();
@@ -975,13 +1132,18 @@ public class LendingRepository {
 
     public List<ExpiredHoldCandidate> claimExpiredHolds(Instant now, int batchSize) {
         String sql = """
-                SELECT id, counter_id, need_extension_cord
-                FROM power_holds
-                WHERE status = 'HELD'
-                  AND expires_at < :now
-                ORDER BY expires_at ASC, id ASC
+                SELECT ph.id,
+                       ph.counter_id,
+                       ph.student_code,
+                       lc.code AS counter_code,
+                       ph.need_extension_cord
+                FROM power_holds ph
+                JOIN lending_counters lc ON lc.id = ph.counter_id
+                WHERE ph.status = 'HELD'
+                  AND ph.expires_at < :now
+                ORDER BY ph.expires_at ASC, ph.id ASC
                 LIMIT :batchSize
-                FOR UPDATE SKIP LOCKED
+                FOR UPDATE OF ph SKIP LOCKED
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
@@ -992,6 +1154,8 @@ public class LendingRepository {
                 (rs, _) -> new ExpiredHoldCandidate(
                         rs.getLong(COL_ID),
                         rs.getLong(COL_COUNTER_ID),
+                        rs.getString(COL_STUDENT_CODE),
+                        rs.getString(COL_COUNTER_CODE),
                         rs.getBoolean("need_extension_cord")
                 )
         );
@@ -1028,6 +1192,36 @@ public class LendingRepository {
         return jdbcTemplate.queryForList(sql, params, Long.class);
     }
 
+    public List<OverdueLoanCandidate> claimOverdueLoanCandidates(Instant now, int batchSize) {
+        String sql = """
+                SELECT pl.id,
+                       pl.student_code,
+                       lc.code AS counter_code,
+                       bu.serial_code AS battery_serial
+                FROM power_loans pl
+                JOIN lending_counters lc ON lc.id = pl.counter_id
+                JOIN battery_units bu ON bu.id = pl.battery_unit_id
+                WHERE pl.status = 'ACTIVE'
+                  AND pl.due_at < :now
+                ORDER BY pl.due_at ASC, pl.id ASC
+                LIMIT :batchSize
+                FOR UPDATE OF pl SKIP LOCKED
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_NOW, JdbcTimeConverters.toOffsetDateTime(now))
+                .addValue("batchSize", batchSize);
+        return jdbcTemplate.query(
+                sql,
+                params,
+                (rs, _) -> new OverdueLoanCandidate(
+                        rs.getLong(COL_ID),
+                        rs.getString(COL_STUDENT_CODE),
+                        rs.getString(COL_COUNTER_CODE),
+                        rs.getString("battery_serial")
+                )
+        );
+    }
+
     public int markLoansOverdue(List<Long> loanIds) {
         if (loanIds.isEmpty()) {
             return 0;
@@ -1052,7 +1246,8 @@ public class LendingRepository {
                 row.status(),
                 row.needExtensionCord(),
                 row.heldAt(),
-                row.expiresAt()
+                row.expiresAt(),
+                row.requestedLoanMinutes()
         );
     }
 
@@ -1103,13 +1298,15 @@ public class LendingRepository {
                 rs.getLong(COL_COUNTER_ID),
                 rs.getString(COL_COUNTER_CODE),
                 rs.getString(COL_STUDENT_CODE),
+                rs.getString("student_name"),
                 rs.getString("pickup_code"),
                 rs.getString("qr_payload"),
                 rs.getBoolean("need_extension_cord"),
                 batteryPct,
                 HoldStatus.valueOf(rs.getString(COL_STATUS)),
                 JdbcTimeConverters.toInstant(rs, COL_HELD_AT),
-                JdbcTimeConverters.toInstant(rs, COL_EXPIRES_AT)
+                JdbcTimeConverters.toInstant(rs, COL_EXPIRES_AT),
+                rs.getInt("requested_loan_minutes")
         );
     }
 
@@ -1137,7 +1334,8 @@ public class LendingRepository {
                 JdbcTimeConverters.toInstant(rs, COL_RETURNED_AT),
                 rs.getInt("extension_count"),
                 rs.getInt("max_extensions"),
-                rs.getString("condition_note")
+                rs.getString("condition_note"),
+                rs.getInt("requested_loan_minutes")
         );
     }
 
@@ -1192,14 +1390,76 @@ public class LendingRepository {
             long counterId,
             String counterCode,
             String studentCode,
+            String studentName,
             String pickupCode,
             String qrPayload,
             boolean needExtensionCord,
             Integer laptopBatteryPercent,
             HoldStatus status,
             Instant heldAt,
-            Instant expiresAt
+            Instant expiresAt,
+            int requestedLoanMinutes
     ) {
+        public HoldRow(
+                long id,
+                long counterId,
+                String counterCode,
+                String studentCode,
+                String pickupCode,
+                String qrPayload,
+                boolean needExtensionCord,
+                Integer laptopBatteryPercent,
+                HoldStatus status,
+                Instant heldAt,
+                Instant expiresAt
+        ) {
+            this(
+                    id,
+                    counterId,
+                    counterCode,
+                    studentCode,
+                    null,
+                    pickupCode,
+                    qrPayload,
+                    needExtensionCord,
+                    laptopBatteryPercent,
+                    status,
+                    heldAt,
+                    expiresAt,
+                    120
+            );
+        }
+
+        public HoldRow(
+                long id,
+                long counterId,
+                String counterCode,
+                String studentCode,
+                String pickupCode,
+                String qrPayload,
+                boolean needExtensionCord,
+                Integer laptopBatteryPercent,
+                HoldStatus status,
+                Instant heldAt,
+                Instant expiresAt,
+                int requestedLoanMinutes
+        ) {
+            this(
+                    id,
+                    counterId,
+                    counterCode,
+                    studentCode,
+                    null,
+                    pickupCode,
+                    qrPayload,
+                    needExtensionCord,
+                    laptopBatteryPercent,
+                    status,
+                    heldAt,
+                    expiresAt,
+                    requestedLoanMinutes
+            );
+        }
     }
 
     public record BatteryUnitRow(
@@ -1224,14 +1484,68 @@ public class LendingRepository {
             Instant returnedAt,
             int extensionCount,
             int maxExtensions,
-            String conditionNote
+            String conditionNote,
+            int requestedLoanMinutes
+    ) {
+        public LoanLockRow(
+                long id,
+                long counterId,
+                long batteryUnitId,
+                Long holdId,
+                String studentCode,
+                boolean hasExtensionCord,
+                LoanStatus status,
+                Instant checkedOutAt,
+                Instant dueAt,
+                Instant returnedAt,
+                int extensionCount,
+                int maxExtensions,
+                String conditionNote
+        ) {
+            this(
+                    id,
+                    counterId,
+                    batteryUnitId,
+                    holdId,
+                    studentCode,
+                    hasExtensionCord,
+                    status,
+                    checkedOutAt,
+                    dueAt,
+                    returnedAt,
+                    extensionCount,
+                    maxExtensions,
+                    conditionNote,
+                    120
+            );
+        }
+    }
+
+    public record LendingSettingsSnapshot(
+            boolean allowWalkInUnregisteredCheckout,
+            int maxLoanDurationMinutes,
+            int loanReminderMinutes,
+            int extensionWindowMinutes
     ) {
     }
 
     public record ExpiredHoldCandidate(
             long holdId,
             long counterId,
+            String studentCode,
+            String counterCode,
             boolean needExtensionCord
+    ) {
+        public ExpiredHoldCandidate(long holdId, long counterId, boolean needExtensionCord) {
+            this(holdId, counterId, null, null, needExtensionCord);
+        }
+    }
+
+    public record OverdueLoanCandidate(
+            long loanId,
+            String studentCode,
+            String counterCode,
+            String batterySerial
     ) {
     }
 }

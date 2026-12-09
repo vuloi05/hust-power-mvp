@@ -1,6 +1,7 @@
 package vn.edu.hust.powerlink.lending;
 
 import java.util.List;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,6 +22,8 @@ public class CounterController {
     public ResponseEntity<List<CounterSummaryResponse>> getCounters(
             @RequestParam(required = false) String buildingCode
     ) {
-        return ResponseEntity.ok(counterService.getCounters(buildingCode));
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noCache().cachePrivate())
+                .body(counterService.getCounters(buildingCode));
     }
 }

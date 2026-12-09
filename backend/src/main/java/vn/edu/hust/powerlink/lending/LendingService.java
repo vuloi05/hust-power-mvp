@@ -12,6 +12,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -37,7 +38,11 @@ import vn.edu.hust.powerlink.security.StudentIdentityResolver;
 public class LendingService {
 
     private static final Duration HOLD_TTL = Duration.ofMinutes(5);
-    private static final Duration LOAN_TTL = Duration.ofMinutes(120);
+    private static final int DEFAULT_LOAN_DURATION_MINUTES = 120;
+    private static final int MIN_LOAN_DURATION_MINUTES = 30;
+    private static final int LOAN_DURATION_STEP_MINUTES = 30;
+    private static final List<Integer> DURATION_CANDIDATES =
+            List.of(30, 60, 90, 120, 180, 240, 300, 360, 420, 480);
     private static final int MAX_EXTENSIONS = 2;
     private static final int FULL_CHARGE_PERCENT = 100;
     private static final int DEFAULT_CHARGING_RETURN_PERCENT = 20;
@@ -46,7 +51,9 @@ public class LendingService {
     private static final String CODE_ACTIVE_LIMIT_REACHED = "ACTIVE_LIMIT_REACHED";
     private static final String CODE_HOLD_EXPIRED = "HOLD_EXPIRED";
     private static final String CODE_INVALID_STATE_TRANSITION = "INVALID_STATE_TRANSITION";
+    private static final String CODE_EXTENSION_WINDOW_NOT_OPEN = "EXTENSION_WINDOW_NOT_OPEN";
     private static final String CODE_CONFLICT_WRONG_COUNTER = "CONFLICT_WRONG_COUNTER";
+    private static final String FIELD_REQUESTED_LOAN_MINUTES = "requestedLoanMinutes";
     private static final String FIELD_STUDENT_CODE = "studentCode";
     private static final String FIELD_LOAN_QR = "loanQr";
     private static final String FIELD_STUDENT_CODE_OR_QR = "studentCodeOrQr";
@@ -85,6 +92,7 @@ public class LendingService {
     private final StudentIdentityResolver studentIdentityResolver;
     private final Clock clock;
     private final PowerlinkLendingProperties lendingProperties;
+    private final ApplicationEventPublisher eventPublisher;
 
     public LendingService(
             LendingRepository lendingRepository,
@@ -97,7 +105,25 @@ public class LendingService {
                 counterService,
                 studentIdentityResolver,
                 clock,
-                new PowerlinkLendingProperties()
+                new PowerlinkLendingProperties(),
+                _ -> {}
+        );
+    }
+
+    public LendingService(
+            LendingRepository lendingRepository,
+            CounterService counterService,
+            StudentIdentityResolver studentIdentityResolver,
+            Clock clock,
+            PowerlinkLendingProperties lendingProperties
+    ) {
+        this(
+                lendingRepository,
+                counterService,
+                studentIdentityResolver,
+                clock,
+                lendingProperties,
+                _ -> {}
         );
     }
 
@@ -107,13 +133,15 @@ public class LendingService {
             CounterService counterService,
             StudentIdentityResolver studentIdentityResolver,
             Clock clock,
-            PowerlinkLendingProperties lendingProperties
+            PowerlinkLendingProperties lendingProperties,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.lendingRepository = lendingRepository;
         this.counterService = counterService;
         this.studentIdentityResolver = studentIdentityResolver;
         this.clock = clock;
-        this.lendingProperties = lendingProperties != null ? lendingProperties : new PowerlinkLendingProperties();
+        this.lendingProperties = lendingProperties;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -129,6 +157,12 @@ public class LendingService {
                 requestBody.studentCode()
         );
         long counterId = requestBody.counterId();
+        LendingPolicyResponse policy = getLendingPolicy();
+        int requestedLoanMinutes = resolveRequestedLoanMinutes(
+                requestBody.requestedLoanMinutes(),
+                policy.defaultDurationMinutes(),
+                policy.maxLoanDurationMinutes()
+        );
         lendingRepository.findCounterById(counterId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_COUNTER_NOT_FOUND + counterId));
 
@@ -143,6 +177,15 @@ public class LendingService {
             lendingRepository.lockCountersByIdsOrdered(distinctSorted(expired.counterId(), counterId));
             lendingRepository.restoreCounterStock(expired.counterId(), 1, expired.needExtensionCord() ? 1 : 0);
             counterService.evictCountersAfterCommit();
+            publishLendingEvent(
+                    expired.studentCode(),
+                    LendingEventType.HOLD_EXPIRED,
+                    expired.holdId(),
+                    null,
+                    expired.counterCode(),
+                    null,
+                    heldAt
+            );
         }
 
         if (lendingRepository.hasActiveHold(callerCode)
@@ -173,7 +216,8 @@ public class LendingService {
                     needExtensionCord,
                     requestBody.laptopBatteryPercent(),
                     heldAt,
-                    expiresAt
+                    expiresAt,
+                    requestedLoanMinutes
             );
         } catch (DataIntegrityViolationException ex) {
             if (PgErrorUtils.isUniqueViolation(ex)) {
@@ -185,6 +229,15 @@ public class LendingService {
         }
 
         counterService.evictCountersAfterCommit();
+        publishLendingEvent(
+                callerCode,
+                LendingEventType.HOLD_CREATED,
+                holdId,
+                null,
+                counterCode,
+                null,
+                heldAt
+        );
         return new HoldResponse(
                 holdId,
                 pickupCode,
@@ -193,7 +246,8 @@ public class LendingService {
                 HoldStatus.HELD,
                 needExtensionCord,
                 heldAt,
-                expiresAt
+                expiresAt,
+                requestedLoanMinutes
         );
     }
 
@@ -232,6 +286,15 @@ public class LendingService {
         lendingRepository.lockCounterForUpdate(hold.counterId());
         lendingRepository.restoreCounterStock(hold.counterId(), 1, hold.needExtensionCord() ? 1 : 0);
         counterService.evictCountersAfterCommit();
+        publishLendingEvent(
+                hold.studentCode(),
+                LendingEventType.HOLD_CANCELLED,
+                hold.id(),
+                null,
+                hold.counterCode(),
+                null,
+                now
+        );
 
         return new HoldResponse(
                 hold.id(),
@@ -241,7 +304,54 @@ public class LendingService {
                 HoldStatus.CANCELLED,
                 hold.needExtensionCord(),
                 hold.heldAt(),
-                hold.expiresAt()
+                hold.expiresAt(),
+                hold.requestedLoanMinutes()
+        );
+    }
+
+    @Transactional
+    public HoldResponse staffCancelHold(long holdId, Authentication authentication) {
+        Instant now = Instant.now(clock);
+        LendingRepository.HoldRow hold = lendingRepository.lockHoldByIdForUpdate(holdId)
+                .orElseThrow(() -> new ResourceNotFoundException(MSG_HOLD_NOT_FOUND + holdId));
+        resolveScopedCounterId(authentication, hold.counterId(), true);
+
+        if (hold.status() == HoldStatus.EXPIRED
+                || (hold.status() == HoldStatus.HELD && !hold.expiresAt().isAfter(now))) {
+            throw new ConflictException(CODE_HOLD_EXPIRED, null);
+        }
+        if (hold.status() != HoldStatus.HELD) {
+            throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+        }
+
+        int updated = lendingRepository.transitionHoldStatus(holdId, HoldStatus.HELD, HoldStatus.CANCELLED);
+        if (updated != 1) {
+            throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+        }
+
+        lendingRepository.lockCounterForUpdate(hold.counterId());
+        lendingRepository.restoreCounterStock(hold.counterId(), 1, hold.needExtensionCord() ? 1 : 0);
+        counterService.evictCountersAfterCommit();
+        publishLendingEvent(
+                hold.studentCode(),
+                LendingEventType.HOLD_CANCELLED,
+                hold.id(),
+                null,
+                hold.counterCode(),
+                null,
+                now
+        );
+
+        return new HoldResponse(
+                hold.id(),
+                hold.pickupCode(),
+                hold.qrPayload(),
+                hold.counterCode(),
+                HoldStatus.CANCELLED,
+                hold.needExtensionCord(),
+                hold.heldAt(),
+                hold.expiresAt(),
+                hold.requestedLoanMinutes()
         );
     }
 
@@ -272,6 +382,12 @@ public class LendingService {
             throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
         }
 
+        int extensionWindowMinutes = resolvePolicySnapshot().extensionWindowMinutes();
+        Duration remaining = Duration.between(now, loan.dueAt());
+        if (remaining.compareTo(Duration.ofMinutes(extensionWindowMinutes)) > 0) {
+            throw new ConflictException(CODE_EXTENSION_WINDOW_NOT_OPEN, null);
+        }
+
         LendingRepository.CounterLockState counter = lendingRepository.lockCounterForUpdate(loan.counterId())
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_COUNTER_NOT_FOUND + loan.counterId()));
         if (counter.availableBatteries() <= 0) {
@@ -283,8 +399,18 @@ public class LendingService {
         Instant newDueAt = loan.dueAt().plus(Duration.ofMinutes(requestBody.extendMinutes()));
         lendingRepository.updateLoanExtended(loanId, newDueAt);
 
-        return lendingRepository.findLoanResponseById(loanId)
+        LoanResponse updated = lendingRepository.findLoanResponseById(loanId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_LOAN_NOT_FOUND + loanId));
+        publishLendingEvent(
+                loan.studentCode(),
+                LendingEventType.LOAN_EXTENDED,
+                null,
+                loan.id(),
+                updated.counterCode(),
+                updated.batterySerial(),
+                now
+        );
+        return updated;
     }
 
     @Transactional(readOnly = true)
@@ -382,10 +508,150 @@ public class LendingService {
     }
 
     @Transactional(readOnly = true)
+    public LendingPolicyResponse getLendingPolicy() {
+        LendingRepository.LendingSettingsSnapshot snapshot = resolvePolicySnapshot();
+        int effectiveMaxDuration = effectiveMaxLoanDurationMinutes(
+                snapshot.maxLoanDurationMinutes(),
+                lendingProperties.maxLoanDurationMinutes()
+        );
+        List<Integer> allowedDurations = DURATION_CANDIDATES.stream()
+                .filter(minutes -> minutes <= effectiveMaxDuration)
+                .toList();
+        int defaultDuration = Math.min(DEFAULT_LOAN_DURATION_MINUTES, effectiveMaxDuration);
+        return new LendingPolicyResponse(
+                allowedDurations,
+                defaultDuration,
+                effectiveMaxDuration,
+                snapshot.extensionWindowMinutes(),
+                snapshot.loanReminderMinutes()
+        );
+    }
+
+    @Transactional(readOnly = true)
     public StaffLendingSettingsResponse getStaffLendingSettings() {
+        LendingRepository.LendingSettingsSnapshot snapshot = resolvePolicySnapshot();
+        int effectiveMaxDuration = effectiveMaxLoanDurationMinutes(
+                snapshot.maxLoanDurationMinutes(),
+                lendingProperties.maxLoanDurationMinutes()
+        );
         return new StaffLendingSettingsResponse(
-                lendingRepository.isWalkInUnregisteredCheckoutAllowed(),
-                lendingProperties.maxRestockDelta()
+                snapshot.allowWalkInUnregisteredCheckout(),
+                lendingProperties.maxRestockDelta(),
+                effectiveMaxDuration,
+                snapshot.loanReminderMinutes(),
+                snapshot.extensionWindowMinutes()
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public StaffCheckoutPreviewResponse previewStaffCheckout(
+            long counterId,
+            String studentCodeOrQr,
+            Long holdId,
+            Boolean needExtensionCord,
+            Integer requestedLoanMinutes,
+            Authentication authentication
+    ) {
+        InputGuards.rejectNullBytes(FIELD_STUDENT_CODE_OR_QR, studentCodeOrQr);
+        long scopedCounterId = resolveScopedCounterId(authentication, counterId, true);
+        LendingPolicyResponse policy = getLendingPolicy();
+        if (requestedLoanMinutes != null) {
+            resolveRequestedLoanMinutes(
+                    requestedLoanMinutes,
+                    policy.defaultDurationMinutes(),
+                    policy.maxLoanDurationMinutes()
+            );
+        }
+
+        Instant now = Instant.now(clock);
+        NormalizedCheckoutLookup lookup = normalizeCheckoutLookup(studentCodeOrQr);
+        if (lookup.kind() == LookupKind.INVALID) {
+            throw invalidCheckoutLookupException();
+        }
+
+        Long effectiveHoldId = holdId;
+        if (effectiveHoldId == null && lookup.kind() == LookupKind.LEGACY_HOLD_URI) {
+            effectiveHoldId = lookup.holdId();
+        }
+
+        CheckoutTarget target = resolveCheckoutPreviewTarget(effectiveHoldId, lookup, scopedCounterId, now);
+        String targetStudentCode = target.studentCode();
+        Optional<String> studentDisplayName = lendingRepository.findStudentDisplayName(targetStudentCode);
+        boolean registeredStudent = studentDisplayName.isPresent()
+                || lendingRepository.isRegisteredActiveStudent(targetStudentCode);
+
+        if (target.hold() == null
+                && !lendingRepository.isWalkInUnregisteredCheckoutAllowed()
+                && !registeredStudent) {
+            throw new ForbiddenWalkInException(
+                    "Walk-in checkout for unregistered students is disabled."
+            );
+        }
+
+        LendingRepository.CounterRow counter = lendingRepository.findCounterById(scopedCounterId)
+                .orElseThrow(() -> new ResourceNotFoundException(MSG_COUNTER_NOT_FOUND + scopedCounterId));
+
+        if (lendingRepository.hasActiveOrOverdueLoan(targetStudentCode)) {
+            throw new ConflictException(CODE_ACTIVE_LIMIT_REACHED, null);
+        }
+
+        boolean effectiveNeedCord = target.hold() != null
+                ? target.hold().needExtensionCord() || Boolean.TRUE.equals(needExtensionCord)
+                : Boolean.TRUE.equals(needExtensionCord);
+
+        if (target.hold() == null) {
+            if (counter.availableBatteries() <= 0
+                    || (effectiveNeedCord && counter.availableExtensionCords() <= 0)) {
+                throw new ConflictException(
+                        CODE_OUT_OF_STOCK,
+                        null,
+                        counterService.findSuggestedAlternatives(scopedCounterId, effectiveNeedCord)
+                );
+            }
+        } else if (Boolean.TRUE.equals(needExtensionCord)
+                && !target.hold().needExtensionCord()
+                && counter.availableExtensionCords() <= 0) {
+            throw new ConflictException(
+                    CODE_OUT_OF_STOCK,
+                    null,
+                    counterService.findSuggestedAlternatives(scopedCounterId, true)
+            );
+        }
+
+        LendingRepository.BatteryUnitRow suggestedUnit = lendingRepository
+                .findFirstAvailableBatteryUnit(scopedCounterId)
+                .orElseThrow(() -> new ConflictException(
+                        CODE_OUT_OF_STOCK,
+                        null,
+                        counterService.findSuggestedAlternatives(scopedCounterId, effectiveNeedCord)
+                ));
+
+        int fallbackDuration = target.hold() != null
+                ? clampHoldDuration(target.hold().requestedLoanMinutes(), policy.maxLoanDurationMinutes())
+                : policy.defaultDurationMinutes();
+        int effectiveLoanMinutes = requestedLoanMinutes != null ? requestedLoanMinutes : fallbackDuration;
+        Instant expectedDueAt = now.plus(Duration.ofMinutes(effectiveLoanMinutes));
+
+        String resolvedName = target.hold() != null && target.hold().studentName() != null
+                ? target.hold().studentName()
+                : studentDisplayName.orElse(null);
+
+        return new StaffCheckoutPreviewResponse(
+                targetStudentCode,
+                resolvedName,
+                registeredStudent,
+                scopedCounterId,
+                counter.code(),
+                target.hold() == null ? null : target.hold().id(),
+                target.hold() == null ? null : target.hold().pickupCode(),
+                suggestedUnit.id(),
+                suggestedUnit.serialCode(),
+                suggestedUnit.chargePercent(),
+                counter.availableBatteries(),
+                counter.totalBatteries(),
+                effectiveNeedCord,
+                effectiveLoanMinutes,
+                expectedDueAt
         );
     }
 
@@ -393,6 +659,15 @@ public class LendingService {
     public LoanResponse staffCheckout(StaffCheckoutRequest requestBody, Authentication authentication) {
         InputGuards.rejectNullBytes(FIELD_STUDENT_CODE_OR_QR, requestBody.studentCodeOrQr());
         long counterId = resolveScopedCounterId(authentication, requestBody.counterId(), true);
+        LendingPolicyResponse policy = getLendingPolicy();
+        Integer explicitDuration = requestBody.requestedLoanMinutes();
+        if (explicitDuration != null) {
+            resolveRequestedLoanMinutes(
+                    explicitDuration,
+                    policy.defaultDurationMinutes(),
+                    policy.maxLoanDurationMinutes()
+            );
+        }
         Instant now = Instant.now(clock);
         NormalizedCheckoutLookup lookup = normalizeCheckoutLookup(requestBody.studentCodeOrQr());
         if (lookup.kind() == LookupKind.INVALID) {
@@ -425,12 +700,11 @@ public class LendingService {
 
         boolean hasExtensionCord = prepareCheckoutInventory(target, counterId, requestBody.needExtensionCord());
 
-        LendingRepository.BatteryUnitRow unit = lendingRepository.lockFirstAvailableBatteryUnit(counterId)
-                .orElseThrow(() -> new ConflictException(
-                        CODE_OUT_OF_STOCK,
-                        null,
-                        counterService.findSuggestedAlternatives(counterId, hasExtensionCord)
-                ));
+        LendingRepository.BatteryUnitRow unit = resolveBatteryUnitForCheckout(
+                counterId,
+                requestBody.expectedBatteryUnitId(),
+                hasExtensionCord
+        );
         lendingRepository.updateBatteryUnitState(
                 unit.id(),
                 counterId,
@@ -438,18 +712,34 @@ public class LendingService {
                 BatteryUnitStatus.LOANED
         );
 
+        int fallbackDuration = target.hold() != null
+                ? clampHoldDuration(target.hold().requestedLoanMinutes(), policy.maxLoanDurationMinutes())
+                : policy.defaultDurationMinutes();
+        int effectiveLoanMinutes = explicitDuration != null ? explicitDuration : fallbackDuration;
+
         long loanId = insertLoanGuarded(
                 counterId,
                 unit.id(),
                 target.hold() == null ? null : target.hold().id(),
                 target.studentCode(),
                 hasExtensionCord,
-                now
+                now,
+                effectiveLoanMinutes
         );
 
         counterService.evictCountersAfterCommit();
-        return lendingRepository.findLoanResponseById(loanId)
+        LoanResponse loan = lendingRepository.findLoanResponseById(loanId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_LOAN_NOT_FOUND + loanId));
+        publishLendingEvent(
+                loan.studentCode(),
+                LendingEventType.LOAN_CHECKED_OUT,
+                target.hold() == null ? null : target.hold().id(),
+                loan.loanId(),
+                loan.counterCode(),
+                loan.batterySerial(),
+                now
+        );
+        return loan;
     }
 
     @Transactional
@@ -516,8 +806,18 @@ public class LendingService {
         lendingRepository.updateLoanReturned(loanId, now, InputGuards.trimToNull(requestBody.conditionNote()));
         counterService.evictCountersAfterCommit();
 
-        return lendingRepository.findLoanResponseById(loanId)
+        LoanResponse updated = lendingRepository.findLoanResponseById(loanId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_LOAN_NOT_FOUND + loanId));
+        publishLendingEvent(
+                loan.studentCode(),
+                LendingEventType.LOAN_RETURNED,
+                null,
+                loan.id(),
+                updated.counterCode(),
+                updated.batterySerial(),
+                now
+        );
+        return updated;
     }
 
     @Transactional
@@ -596,8 +896,18 @@ public class LendingService {
         lendingRepository.updateLoanSwappedBattery(loanId, replacement.id());
         counterService.evictCountersAfterCommit();
 
-        return lendingRepository.findLoanResponseById(loanId)
+        LoanResponse updated = lendingRepository.findLoanResponseById(loanId)
                 .orElseThrow(() -> new ResourceNotFoundException(MSG_LOAN_NOT_FOUND + loanId));
+        publishLendingEvent(
+                loan.studentCode(),
+                LendingEventType.LOAN_SWAPPED,
+                null,
+                loan.id(),
+                updated.counterCode(),
+                updated.batterySerial(),
+                Instant.now(clock)
+        );
+        return updated;
     }
 
     @Transactional
@@ -900,6 +1210,15 @@ public class LendingService {
                 lendingRepository.lockCountersByIdsOrdered(distinctSorted(expired.counterId(), counterId));
                 lendingRepository.restoreCounterStock(expired.counterId(), 1, expired.needExtensionCord() ? 1 : 0);
                 counterService.evictCountersAfterCommit();
+                publishLendingEvent(
+                        expired.studentCode(),
+                        LendingEventType.HOLD_EXPIRED,
+                        expired.holdId(),
+                        null,
+                        expired.counterCode(),
+                        null,
+                        now
+                );
             }
         }
 
@@ -950,6 +1269,115 @@ public class LendingService {
                     .or(() -> lendingRepository.lockLatestHoldByQrOrPickup(lookup.pickupCode()));
         }
         return lendingRepository.lockLatestHoldByQrOrPickup(lookup.dbLookupKey());
+    }
+
+    private CheckoutTarget resolveCheckoutPreviewTarget(
+            Long effectiveHoldId,
+            NormalizedCheckoutLookup lookup,
+            long counterId,
+            Instant now
+    ) {
+        if (effectiveHoldId != null) {
+            LendingRepository.HoldRow hold = lendingRepository.findHoldById(effectiveHoldId)
+                    .orElseThrow(() -> new ResourceNotFoundException(MSG_HOLD_NOT_FOUND + effectiveHoldId));
+            validateHoldForCheckout(hold, counterId, lookup, now);
+            return new CheckoutTarget(hold.studentCode(), hold);
+        }
+
+        Optional<LendingRepository.HoldRow> activeHold = findActiveHoldForLookupReadOnly(lookup);
+        if (activeHold.isPresent()) {
+            LendingRepository.HoldRow hold = activeHold.get();
+            if (lookup.kind() == LookupKind.STUDENT_CODE && !hold.expiresAt().isAfter(now)) {
+                return new CheckoutTarget(lookup.studentCode(), null);
+            }
+            if (lookup.kind() == LookupKind.HOLD_URI && !lookup.studentCode().equals(hold.studentCode())) {
+                throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+            }
+            if (hold.counterId() != counterId) {
+                throw new ConflictException(CODE_CONFLICT_WRONG_COUNTER, "Hold belongs to another counter.");
+            }
+            if (!hold.expiresAt().isAfter(now)) {
+                throw new ConflictException(CODE_HOLD_EXPIRED, null);
+            }
+            return new CheckoutTarget(hold.studentCode(), hold);
+        }
+
+        if (lookup.kind() != LookupKind.STUDENT_CODE) {
+            Optional<LendingRepository.HoldRow> historicalHold = findLatestHoldForLookupReadOnly(lookup);
+            if (historicalHold.isPresent()) {
+                LendingRepository.HoldRow hold = historicalHold.get();
+                if (lookup.kind() == LookupKind.HOLD_URI && !lookup.studentCode().equals(hold.studentCode())) {
+                    throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+                }
+                if (hold.status() == HoldStatus.EXPIRED || !hold.expiresAt().isAfter(now)) {
+                    throw new ConflictException(CODE_HOLD_EXPIRED, null);
+                }
+                throw new ConflictException(CODE_INVALID_STATE_TRANSITION, null);
+            }
+            throw invalidCheckoutLookupException();
+        }
+
+        return new CheckoutTarget(lookup.studentCode(), null);
+    }
+
+    private Optional<LendingRepository.HoldRow> findActiveHoldForLookupReadOnly(NormalizedCheckoutLookup lookup) {
+        if (lookup.kind() == LookupKind.HOLD_URI) {
+            return lendingRepository.findActiveHoldByQrOrPickupOrStudent(lookup.canonicalQrPayload())
+                    .or(() -> lendingRepository.findActiveHoldByQrOrPickupOrStudent(lookup.pickupCode()));
+        }
+        return lendingRepository.findActiveHoldByQrOrPickupOrStudent(lookup.dbLookupKey());
+    }
+
+    private Optional<LendingRepository.HoldRow> findLatestHoldForLookupReadOnly(NormalizedCheckoutLookup lookup) {
+        if (lookup.kind() == LookupKind.HOLD_URI) {
+            return lendingRepository.findLatestHoldByQrOrPickup(lookup.canonicalQrPayload())
+                    .or(() -> lendingRepository.findLatestHoldByQrOrPickup(lookup.pickupCode()));
+        }
+        return lendingRepository.findLatestHoldByQrOrPickup(lookup.dbLookupKey());
+    }
+
+    private LendingRepository.BatteryUnitRow resolveBatteryUnitForCheckout(
+            long counterId,
+            Long expectedBatteryUnitId,
+            boolean hasExtensionCord
+    ) {
+        if (expectedBatteryUnitId != null) {
+            Optional<LendingRepository.BatteryUnitRow> pinned = lendingRepository
+                    .lockBatteryUnitByIdAndCounterForUpdate(expectedBatteryUnitId, counterId)
+                    .filter(u -> u.status() == BatteryUnitStatus.AVAILABLE);
+            if (pinned.isPresent()) {
+                return pinned.get();
+            }
+        }
+        return lendingRepository.lockFirstAvailableBatteryUnit(counterId)
+                .orElseThrow(() -> new ConflictException(
+                        CODE_OUT_OF_STOCK,
+                        null,
+                        counterService.findSuggestedAlternatives(counterId, hasExtensionCord)
+                ));
+    }
+
+    private void publishLendingEvent(
+            String studentCode,
+            LendingEventType eventType,
+            Long holdId,
+            Long loanId,
+            String counterCode,
+            String batterySerial,
+            Instant occurredAt
+    ) {
+        if (studentCode == null || studentCode.isBlank()) {
+            return;
+        }
+        eventPublisher.publishEvent(new LendingStateChangedEvent(
+                studentCode,
+                eventType,
+                holdId,
+                loanId,
+                counterCode,
+                batterySerial,
+                occurredAt
+        ));
     }
 
     private void validateHoldForCheckout(
@@ -1044,10 +1472,23 @@ public class LendingService {
             Long holdId,
             String studentCode,
             boolean hasExtensionCord,
-            Instant now
+            Instant now,
+            int requestedLoanMinutes
     ) {
-        Instant dueAt = now.plus(LOAN_TTL);
+        Instant dueAt = now.plus(Duration.ofMinutes(requestedLoanMinutes));
         try {
+            if (requestedLoanMinutes == DEFAULT_LOAN_DURATION_MINUTES) {
+                return lendingRepository.insertLoan(
+                        counterId,
+                        unitId,
+                        holdId,
+                        studentCode,
+                        hasExtensionCord,
+                        now,
+                        dueAt,
+                        MAX_EXTENSIONS
+                );
+            }
             return lendingRepository.insertLoan(
                     counterId,
                     unitId,
@@ -1056,7 +1497,8 @@ public class LendingService {
                     hasExtensionCord,
                     now,
                     dueAt,
-                    MAX_EXTENSIONS
+                    MAX_EXTENSIONS,
+                    requestedLoanMinutes
             );
         } catch (DataIntegrityViolationException ex) {
             if (PgErrorUtils.isUniqueViolation(ex)) {
@@ -1066,6 +1508,53 @@ public class LendingService {
             }
             throw ex;
         }
+    }
+
+    private LendingRepository.LendingSettingsSnapshot resolvePolicySnapshot() {
+        LendingRepository.LendingSettingsSnapshot snapshot = lendingRepository.findLendingPolicySettings();
+        if (snapshot != null) {
+            return snapshot;
+        }
+        return new LendingRepository.LendingSettingsSnapshot(
+                lendingRepository.isWalkInUnregisteredCheckoutAllowed(),
+                lendingProperties.maxLoanDurationMinutes(),
+                lendingProperties.loanReminderMinutes(),
+                lendingProperties.extensionWindowMinutes()
+        );
+    }
+
+    private static int resolveRequestedLoanMinutes(
+            Integer requestedLoanMinutes,
+            int defaultDurationMinutes,
+            int maxDurationMinutes
+    ) {
+        if (requestedLoanMinutes == null) {
+            return defaultDurationMinutes;
+        }
+        if (requestedLoanMinutes < MIN_LOAN_DURATION_MINUTES
+                || requestedLoanMinutes > maxDurationMinutes
+                || requestedLoanMinutes % LOAN_DURATION_STEP_MINUTES != 0) {
+            throw new BadRequestException(
+                    "Invalid requestedLoanMinutes.",
+                    List.of(new FieldViolation(
+                            FIELD_REQUESTED_LOAN_MINUTES,
+                            "must be a multiple of 30 between 30 and " + maxDurationMinutes
+                    ))
+            );
+        }
+        return requestedLoanMinutes;
+    }
+
+    static int effectiveMaxLoanDurationMinutes(int dbMaxDuration, int propertyMaxDuration) {
+        return PowerlinkLendingProperties.snapLoanDurationMinutes(Math.min(dbMaxDuration, propertyMaxDuration));
+    }
+
+    static int clampHoldDuration(int holdRequestedMinutes, int maxDurationMinutes) {
+        int safeMax = PowerlinkLendingProperties.snapLoanDurationMinutes(maxDurationMinutes);
+        int candidate = holdRequestedMinutes >= MIN_LOAN_DURATION_MINUTES
+                ? PowerlinkLendingProperties.snapLoanDurationMinutes(holdRequestedMinutes)
+                : DEFAULT_LOAN_DURATION_MINUTES;
+        return Math.min(candidate, safeMax);
     }
 
     private static List<Long> distinctSorted(Long... ids) {
