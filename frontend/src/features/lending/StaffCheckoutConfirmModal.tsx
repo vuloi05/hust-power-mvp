@@ -62,6 +62,14 @@ function StaffCheckoutConfirmModalBody({
     isSubmittingRef.current = isSubmitting;
   }, [onClose, isSubmitting]);
 
+  // Disabling the focused confirm button while submitting can drop focus to <body>; once the request settles
+  // (for example on a 409 that keeps the modal open) put focus back inside the dialog for keyboard users.
+  useEffect(() => {
+    if (!isSubmitting) {
+      focusModalInitialElement(modalRef.current, confirmButtonRef.current);
+    }
+  }, [isSubmitting]);
+
   const handleClose = useCallback(() => {
     if (isSubmittingRef.current) {
       return;
