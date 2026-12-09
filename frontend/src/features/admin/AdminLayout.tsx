@@ -79,6 +79,7 @@ export function AdminLayout({ section, workspace }: AdminLayoutProps) {
         <AdminOverviewPage
           apiClient={workspace.apiClient}
           onUnauthorized={notifyUnauthorized}
+          onPolicyUpdated={workspace.refreshLendingPolicy}
         />
       )}
       {section === 'buildings' && (

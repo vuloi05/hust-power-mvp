@@ -1,4 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import fs from 'node:fs';
+import path from 'node:path';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClockProvider } from '../../config/clock';
@@ -8,9 +10,8 @@ import {
   BrandIntroSplash,
   DEFAULT_SPLASH_HOLD_MS,
   NATURAL_EXIT_MS,
-  REDUCED_MOTION_HOLD_MS,
   SPLASH_STORAGE_KEY,
-  USER_EXIT_MS,
+  hasActiveBrandSplash,
 } from './BrandIntroSplash';
 
 const originalMatchMedia = window.matchMedia;
@@ -44,45 +45,48 @@ function renderSplash(
 }
 
 describe('BrandIntroSplash', () => {
-  it('renders HustPowerLogo + Hust Power typography into document.body portal and auto-dismisses within 2.5s-3.2s', () => {
+  it('renders non-blocking aria-hidden splash into document.body portal without skip button and auto-dismisses promptly', () => {
     vi.useFakeTimers();
     let fakeNow = 10_000;
     const onComplete = vi.fn();
 
     renderSplash({ nowMs: () => fakeNow, onComplete }, 'vi', true);
 
-    const region = screen.getByRole('region', {
-      name: 'Màn hình giới thiệu thương hiệu Hust Power',
-    });
-    expect(region.parentElement).toBe(document.body);
-    expect(region.getAttribute('role')).toBe('region');
-    expect(region.querySelector('svg')).not.toBeNull();
-    expect(screen.getByRole('heading', { name: 'Hust Power' }).textContent).toBe('Hust Power');
-    expect(screen.getByRole('button', { name: 'Bỏ qua giới thiệu' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Bỏ qua' })).toBeNull();
-    expect(region.querySelector('.pl-loading, .pl-route-loading')).toBeNull();
+    const overlay = document.body.querySelector('.pl-splash-overlay') as HTMLElement | null;
+    expect(overlay).not.toBeNull();
+    expect(overlay?.parentElement).toBe(document.body);
+    expect(overlay?.getAttribute('aria-hidden')).toBe('true');
+    expect(overlay?.style.pointerEvents).toBe('none');
+    expect(screen.queryByRole('region')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-skip-btn')).toBeNull();
+    expect(overlay?.querySelector('svg')).not.toBeNull();
+    expect(overlay?.querySelector('.pl-splash-wordmark')?.textContent).toBe('Hust Power');
+    expect(overlay?.querySelector('.pl-loading, .pl-route-loading')).toBeNull();
 
     act(() => {
       fakeNow += DEFAULT_SPLASH_HOLD_MS;
       vi.advanceTimersByTime(DEFAULT_SPLASH_HOLD_MS);
     });
     expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBe('1');
-    expect(region.classList.contains('is-exiting')).toBe(true);
+    expect(overlay?.classList.contains('is-exiting')).toBe(true);
+    expect(onComplete).not.toHaveBeenCalled();
 
     act(() => {
-      fakeNow += 320;
-      vi.advanceTimersByTime(320);
+      fakeNow += NATURAL_EXIT_MS;
+      vi.advanceTimersByTime(NATURAL_EXIT_MS);
     });
+    expect(DEFAULT_SPLASH_HOLD_MS + NATURAL_EXIT_MS).toBe(3020);
     expect(onComplete).toHaveBeenCalledTimes(1);
-    expect(
-      screen.queryByRole('region', { name: 'Màn hình giới thiệu thương hiệu Hust Power' }),
-    ).toBeNull();
+    expect(document.body.querySelector('.pl-splash-overlay')).toBeNull();
   });
 
   it('skips immediately when sessionStorage flag is already set or disabled is true', () => {
     window.sessionStorage.setItem(SPLASH_STORAGE_KEY, '1');
-    renderSplash({}, 'en');
-    expect(screen.queryByRole('region')).toBeNull();
+    const onComplete = vi.fn();
+    renderSplash({ onComplete }, 'en');
+    expect(document.body.querySelector('.pl-splash-overlay')).toBeNull();
+    expect(onComplete).not.toHaveBeenCalled();
 
     window.sessionStorage.clear();
     const { rerender } = render(
@@ -94,7 +98,7 @@ describe('BrandIntroSplash', () => {
         </I18nProvider>
       </ClockProvider>,
     );
-    expect(screen.getByRole('region', { name: 'Hust Power brand intro' })).toBeTruthy();
+    expect(document.body.querySelector('.pl-splash-overlay')).not.toBeNull();
 
     rerender(
       <ClockProvider>
@@ -105,44 +109,42 @@ describe('BrandIntroSplash', () => {
         </I18nProvider>
       </ClockProvider>,
     );
-    expect(screen.queryByRole('region')).toBeNull();
+    expect(document.body.querySelector('.pl-splash-overlay')).toBeNull();
   });
 
-  it('dismisses via Skip button and Escape key while respecting defaultPrevented', () => {
+  it('never traps focus, never blocks Escape key events, and reports non-blocking status', () => {
     vi.useFakeTimers();
     const onComplete = vi.fn();
 
-    renderSplash({ onComplete }, 'ja');
-    expect(screen.getByRole('button', { name: 'イントロをスキップ' })).toBeTruthy();
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="ja">
+          <MotionShell>
+            <button type="button">Underlying control</button>
+            <BrandIntroSplash onComplete={onComplete} />
+          </MotionShell>
+        </I18nProvider>
+      </ClockProvider>,
+    );
 
-    // Prevented Escape (e.g. from open dropdown/modal) must not close splash
-    const preventedEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
-    preventedEvent.preventDefault();
-    window.dispatchEvent(preventedEvent);
-    expect(screen.getByRole('region', { name: 'Hust Power ブランドイントロ' })).toBeTruthy();
+    const underlyingBtn = screen.getByRole('button', { name: 'Underlying control' });
+    underlyingBtn.focus();
+    expect(document.activeElement).toBe(underlyingBtn);
+    expect(hasActiveBrandSplash()).toBe(false);
 
-    // Unprevented Escape dismisses splash immediately and sets sessionStorage
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBe('1');
+    const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    window.dispatchEvent(escapeEvent);
+    expect(escapeEvent.defaultPrevented).toBe(false);
+    expect(document.body.querySelector('.pl-splash-overlay')).not.toBeNull();
+
     act(() => {
-      vi.advanceTimersByTime(160);
+      vi.advanceTimersByTime(DEFAULT_SPLASH_HOLD_MS + NATURAL_EXIT_MS);
     });
     expect(onComplete).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('region')).toBeNull();
-
-    // Second run: Skip button
-    window.sessionStorage.clear();
-    renderSplash({}, 'en');
-    fireEvent.click(screen.getByRole('button', { name: 'Skip intro' }));
-    expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBe('1');
-    act(() => {
-      vi.advanceTimersByTime(160);
-    });
-    expect(screen.queryByRole('region')).toBeNull();
+    expect(document.body.querySelector('.pl-splash-overlay')).toBeNull();
   });
 
-  it('shortens dismissal cleanly under prefers-reduced-motion: reduce', () => {
-    vi.useFakeTimers();
+  it('does not render at all under prefers-reduced-motion: reduce and immediately marks sessionStorage and calls onComplete', () => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -158,60 +160,75 @@ describe('BrandIntroSplash', () => {
     });
 
     const onComplete = vi.fn();
-    renderSplash({ onComplete }, 'vi');
-    expect(screen.getByRole('heading', { name: 'Hust Power' }).textContent).toBe('Hust Power');
+    renderSplash({ onComplete }, 'vi', true);
 
-    act(() => {
-      vi.advanceTimersByTime(REDUCED_MOTION_HOLD_MS);
-    });
+    expect(document.body.querySelector('.pl-splash-overlay')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBe('1');
     expect(onComplete).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('region')).toBeNull();
   });
 
-  it('T4-17 DOM order & exit duration sync: places frameless splash SVG (>=32x32) before Skip button, removes loading/caro clutter, and syncs --pl-splash-exit-ms', () => {
+  it('dismisses immediately when prefers-reduced-motion changes to reduce mid-splash', () => {
+    vi.useFakeTimers();
+    let listener: ((event: MediaQueryListEvent) => void) | null = null;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => {
+          listener = cb;
+        },
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const onComplete = vi.fn();
+    renderSplash({ onComplete }, 'en');
+    expect(document.body.querySelector('.pl-splash-overlay')).not.toBeNull();
+
+    act(() => {
+      listener?.({ matches: true } as MediaQueryListEvent);
+    });
+    expect(document.body.querySelector('.pl-splash-overlay')).toBeNull();
+    expect(window.sessionStorage.getItem(SPLASH_STORAGE_KEY)).toBe('1');
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces pointer-events: none in CSS, removes skip button styles, preserves exit CSS token, and omits legacy clutter', () => {
+    const cssPath = path.resolve(process.cwd(), 'src/components/BrandSplash/brandIntroSplash.css');
+    const brandSplashCss = fs.readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');
+
+    expect(brandSplashCss).toMatch(/\.pl-splash-overlay\s*\{[^}]*pointer-events:\s*none;/s);
+    expect(brandSplashCss).not.toContain('.pl-splash-skip-btn');
+    expect(brandSplashCss).toContain('--pl-splash-exit-ms: 320ms;');
+    expect(brandSplashCss).toContain('var(--pl-splash-exit-ms)');
+
     vi.useFakeTimers();
     renderSplash({}, 'vi');
 
-    const region = screen.getByRole('region', {
-      name: 'Màn hình giới thiệu thương hiệu Hust Power',
-    });
-    const firstSvg = region.querySelector('svg');
-    const skipBtn = screen.getByRole('button', { name: 'Bỏ qua giới thiệu' });
-    const stage = region.querySelector('.pl-splash-stage');
+    const overlay = document.body.querySelector('.pl-splash-overlay') as HTMLElement | null;
+    expect(overlay).not.toBeNull();
+    const logoSvg = overlay?.querySelector('svg') ?? null;
 
-    expect(firstSvg).not.toBeNull();
-    expect(skipBtn.contains(firstSvg)).toBe(false);
-    expect(firstSvg?.classList.contains('pl-splash-logo-svg')).toBe(true);
-    expect(firstSvg?.getAttribute('viewBox')).toBe('0 0 128 128');
-    expect(firstSvg?.querySelector('rect')).toBeNull();
-    expect(Number(firstSvg?.getAttribute('width'))).toBeGreaterThanOrEqual(32);
-    expect(Number(firstSvg?.getAttribute('height'))).toBeGreaterThanOrEqual(32);
+    expect(logoSvg).not.toBeNull();
+    expect(logoSvg?.classList.contains('pl-splash-logo-svg')).toBe(true);
+    expect(logoSvg?.getAttribute('viewBox')).toBe('0 0 128 128');
+    expect(logoSvg?.querySelector('rect')).toBeNull();
+    expect(Number(logoSvg?.getAttribute('width'))).toBeGreaterThanOrEqual(32);
+    expect(Number(logoSvg?.getAttribute('height'))).toBeGreaterThanOrEqual(32);
 
-    expect(region.querySelector('.pl-splash-backdrop-grid')).toBeNull();
-    expect(region.querySelector('.pl-splash-progress-track')).toBeNull();
-    expect(region.querySelector('.pl-splash-progress-fill')).toBeNull();
-    expect(region.querySelector('.pl-splash-badge')).toBeNull();
-    expect(region.querySelector('.pl-splash-corner')).toBeNull();
-    expect(region.querySelector('.pl-splash-logo-core')).toBeNull();
-    expect(region.querySelector('.pl-splash-energy-sweep')).not.toBeNull();
-    expect(screen.getByRole('heading', { name: 'Hust Power' }).textContent).toBe('Hust Power');
-
-    expect(stage).not.toBeNull();
-    expect(
-      Boolean(
-        stage &&
-          (stage.compareDocumentPosition(skipBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
-      ),
-    ).toBe(true);
-    expect(region.style.getPropertyValue('--pl-splash-exit-ms')).toBe(`${NATURAL_EXIT_MS}ms`);
-
-    fireEvent.click(skipBtn);
-    expect(region.classList.contains('is-exiting')).toBe(true);
-    expect(region.style.getPropertyValue('--pl-splash-exit-ms')).toBe(`${USER_EXIT_MS}ms`);
-    act(() => {
-      vi.advanceTimersByTime(USER_EXIT_MS);
-    });
-    expect(screen.queryByRole('region')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-backdrop-grid')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-progress-track')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-progress-fill')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-badge')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-corner')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-logo-core')).toBeNull();
+    expect(overlay?.querySelector('.pl-splash-energy-sweep')).not.toBeNull();
+    expect(overlay?.style.getPropertyValue('--pl-splash-exit-ms')).toBe(`${NATURAL_EXIT_MS}ms`);
   });
 });

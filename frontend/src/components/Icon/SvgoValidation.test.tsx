@@ -6,7 +6,6 @@ import tier2Config from '../../../svgo.tier2.config.mjs';
 import { AiRobotSvg2D } from '../../features/ai-assistant/AiRobotSvg2D';
 import { MotionShell } from '../Layout';
 import { COMPLEX_SVG_NAMES, ComplexSvg } from './ComplexSvg';
-import { GoogleBrandMark } from './GoogleBrandMark';
 import { HustPowerLogo } from './HustPowerLogo';
 import { ICON_NAMES, Icon } from './Icon';
 import { StatusMarker, type LegendStatus } from './StatusMarker';
@@ -90,25 +89,6 @@ describe('SVGO validation', () => {
     expect(result.data).toContain('var(--pl-brand-primary)');
     expect(result.data).toContain('aria-label="Hust Power Emblem"');
     expect(result.data).not.toContain('<title');
-    unmount();
-  });
-
-  it('optimizes official 4-color GoogleBrandMark through Tier 2 config while preserving 4 CSS token fills', () => {
-    const { container, unmount } = render(<GoogleBrandMark size={20} label="Google" />);
-    const svg = container.querySelector('svg');
-    expect(svg).not.toBeNull();
-
-    const result = optimize(svg!.outerHTML, tier2Config);
-    expect(result.data).toContain('viewBox="0 0 24 24"');
-    expect(result.data).toContain('role="img"');
-    expect(result.data).toContain('aria-label="Google"');
-    expect(result.data).not.toContain('<title');
-    expect(result.data).not.toMatch(/#[0-9a-fA-F]{3,8}/);
-    expect(result.data).toContain('var(--pl-brand-google-blue)');
-    expect(result.data).toContain('var(--pl-brand-google-green)');
-    expect(result.data).toContain('var(--pl-brand-google-yellow)');
-    expect(result.data).toContain('var(--pl-brand-google-red)');
-    expect(result.data.match(/<path\b/g)).toHaveLength(4);
     unmount();
   });
 

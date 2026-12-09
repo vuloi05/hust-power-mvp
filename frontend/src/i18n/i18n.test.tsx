@@ -1,16 +1,16 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '../api/problemDetail';
+import { en } from './en';
 import {
   I18nProvider,
-  en,
-  ja,
   translateBuildingZone,
   translateProblemError,
   translateShiftCode,
   useI18n,
   vi as viDict,
 } from './index';
+import { ja } from './ja';
 
 afterEach(() => {
   cleanup();
@@ -118,9 +118,22 @@ describe('Trilingual i18n', () => {
 
     const invalidResetError = new ApiError({ status: 400, code: 'INVALID_RESET_CODE' });
     const mailDeliveryError = new ApiError({ status: 503, code: 'MAIL_DELIVERY_FAILED' });
+    const passwordSetupRequiredError = new ApiError({
+      status: 409,
+      code: 'PASSWORD_SETUP_REQUIRED',
+    });
+    const notAcceptableError = new ApiError({ status: 406, code: 'NOT_ACCEPTABLE' });
+    const unsupportedMediaTypeError = new ApiError({ status: 415, code: 'UNSUPPORTED_MEDIA_TYPE' });
     for (const dict of [viDict, en, ja]) {
       expect(translateProblemError(dict, invalidResetError)).toBe(dict.problemCodes.INVALID_RESET_CODE);
       expect(translateProblemError(dict, mailDeliveryError)).toBe(dict.problemCodes.MAIL_DELIVERY_FAILED);
+      expect(translateProblemError(dict, passwordSetupRequiredError)).toBe(
+        dict.problemCodes.PASSWORD_SETUP_REQUIRED,
+      );
+      expect(translateProblemError(dict, notAcceptableError)).toBe(dict.problemCodes.NOT_ACCEPTABLE);
+      expect(translateProblemError(dict, unsupportedMediaTypeError)).toBe(
+        dict.problemCodes.UNSUPPORTED_MEDIA_TYPE,
+      );
     }
   });
 
@@ -163,5 +176,10 @@ describe('Trilingual i18n', () => {
       expect(dict.auth.forgotIdentifierPlaceholder).not.toMatch(/staff_d9|admin_hust/);
       expect(dict.auth.pageSubtitle).not.toMatch(/staff_d9|admin_hust/);
     }
+
+    expect(viDict.outletMap.roomSearchPlaceholder).toBe('VD: D9-306');
+    expect(en.outletMap.roomSearchPlaceholder).toBe('e.g. D9-306');
+    expect(ja.outletMap.roomSearchPlaceholder).toBe('例: D9-306');
+    expect(en.spatial.blueprint.groundPlinthLabel).toBe('GROUND PLINTH · F1');
   });
 });

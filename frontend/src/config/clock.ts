@@ -12,6 +12,7 @@ export type NowMsProvider = () => number;
 
 export const systemNowMs: NowMsProvider = () => Date.now();
 export const ONE_MINUTE_MS = 60 * 1000;
+export const FIVE_MINUTES_MS = 5 * 60 * 1000;
 export const TEN_MINUTES_MS = 10 * 60 * 1000;
 
 export interface ClockContextValue {
@@ -67,11 +68,11 @@ export function getRemainingMs(targetIso: string, nowMsValue: number): number {
   return Math.max(0, targetMs - nowMsValue);
 }
 
-// D7 defensive client-side 10-minute pre-expiry flag computed from server dueAt & injected clock.
+// Defensive client-side pre-expiry flag computed from server dueAt & injected clock (defaults to 5m).
 export function isLoanExpiringSoon(
   loan: { readonly status: string; readonly dueAt: string },
   nowMsValue: number,
-  thresholdMs = TEN_MINUTES_MS,
+  thresholdMs = FIVE_MINUTES_MS,
 ): boolean {
   if (loan.status !== 'ACTIVE') {
     return false;
@@ -82,6 +83,22 @@ export function isLoanExpiringSoon(
   }
   const remaining = dueMs - nowMsValue;
   return remaining > 0 && remaining <= thresholdMs;
+}
+
+export function isWithinExtensionWindow(
+  loan: { readonly status: string; readonly dueAt: string },
+  nowMsValue: number,
+  extensionWindowMinutes = 5,
+): boolean {
+  if (loan.status !== 'ACTIVE') {
+    return false;
+  }
+  const dueMs = Date.parse(loan.dueAt);
+  if (!Number.isFinite(dueMs)) {
+    return false;
+  }
+  const remaining = dueMs - nowMsValue;
+  return remaining > 0 && remaining <= Math.max(1, extensionWindowMinutes) * ONE_MINUTE_MS;
 }
 
 export function isLoanOverdue(

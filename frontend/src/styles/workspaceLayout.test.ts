@@ -27,8 +27,10 @@ describe('M6 Responsive CSS Layout Contracts', () => {
 
     expect(normalizedTokens).toMatch(/@media \(pointer: fine\) and \(min-width: 768px\)\s*\{[^}]*--pl-control-h:\s*38px;[^}]*--pl-control-compact-h:\s*34px;/s);
     expect(normalizedCss).toMatch(/\.pl-ws-lang-trigger,\s*\.pl-ws-account-trigger\s*\{[^}]*min-height:\s*var\(--pl-control-h\);/s);
-    expect(normalizedCss).toMatch(/\.pl-ws-theme-switch\s*\{[^}]*min-height:\s*var\(--pl-control-h\);/s);
-    expect(normalizedCss).toMatch(/\.pl-ws-dropdown-item\s*\{[^}]*min-height:\s*var\(--pl-control-h\);/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-menu-theme-switch\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-dropdown-menu\s*\{[^}]*max-width:\s*calc\(100vw - 24px\);[^}]*background-color:\s*var\(--pl-menu-bg\);/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-autocomplete-list\s*\{[^}]*max-width:\s*calc\(100vw - 24px\);[^}]*background-color:\s*var\(--pl-menu-bg\);/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-dropdown-item\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s);
     expect(normalizedCss).toMatch(/\.pl-auth-shell\s*\{[^}]*--pl-control-h:\s*var\(--pl-touch-min\);[^}]*--pl-control-compact-h:\s*var\(--pl-touch-min\);/s);
     expect(normalizedCss).toMatch(/@media \(pointer: coarse\),\s*\(max-width: 767px\)\s*\{[^}]*--pl-control-h:\s*var\(--pl-touch-min\);[^}]*--pl-control-compact-h:\s*var\(--pl-touch-min\);/s);
     expect(normalizedCss).toMatch(/@media \(pointer: fine\) and \(min-width: 1024px\)\s*\{\s*\.pl-ws-shell \.pl-ws-header-inner\s*\{\s*min-height:\s*48px;\s*max-height:\s*52px;\s*\}\s*\}/s);
@@ -77,15 +79,18 @@ describe('M6 Responsive CSS Layout Contracts', () => {
     const baseSection = normalizedCss.slice(0, tabletMediaIdx);
 
     expect(baseSection).toMatch(/\.pl-ws-shift-control\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
-    expect(baseSection).toMatch(/\.pl-ws-shift-control \.pl-ws-select\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*100%;[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;/s);
-    expect(baseSection).toMatch(/\.pl-ws-filter-field \.pl-ws-select\s*\{[^}]*max-width:\s*100%;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(baseSection).toMatch(/\.pl-ws-shift-control \.pl-ws-select,\s*\.pl-ws-shift-control \.pl-select-trigger\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*100%;[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(baseSection).toMatch(/\.pl-ws-filter-controls\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
+    expect(baseSection).toMatch(/\.pl-ws-filter-field \.pl-ws-select,\s*\.pl-ws-filter-field \.pl-select-trigger\s*\{[^}]*max-width:\s*100%;[^}]*text-overflow:\s*ellipsis;/s);
 
     const tabletSection = normalizedCss.slice(
       tabletMediaIdx,
-      normalizedCss.indexOf('@media (min-width: 768px) and (max-width: 1439px)'),
+      normalizedCss.indexOf('/* Tablet compact two-row header (768px - 1023px) */'),
     );
-    expect(tabletSection).toContain('.pl-ws-shift-control .pl-ws-select');
+    expect(tabletSection).toContain('.pl-ws-shift-control .pl-select-trigger');
     expect(tabletSection).toContain('max-width: min(320px, 100%);');
+    expect(tabletSection).toMatch(/\.pl-ws-filter-controls\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/s);
+    expect(normalizedCss).toMatch(/\.pl-ws-filter-controls\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(140px,\s*1fr\)\)\s*auto;/s);
   });
 
   it('Finding #2: keeps mobile PinnedActiveBar solid opaque and left-aligned without post-media cascade override', () => {
@@ -118,8 +123,8 @@ describe('M6 Responsive CSS Layout Contracts', () => {
     expect(normalizedCss).not.toContain('@media (min-width: 768px) and (max-width: 1439px) {\n  .pl-ws-inspector-card');
     expect(normalizedCss).toContain('@media (min-width: 1024px) {\n  .pl-ws-inspector-backdrop {\n    display: none;');
     expect(normalizedCss).toContain('.pl-ws-outlet-grid.has-desk-selected .pl-ws-inspector-card {\n    position: sticky;');
-    expect(normalizedCss).toContain('grid-template-columns: 224px minmax(0, 1fr) 304px;');
-    expect(normalizedCss).toContain('grid-template-columns: 248px minmax(0, 1fr) 336px;');
+    expect(normalizedCss).toContain('grid-template-columns: minmax(0, 1fr) 320px;');
+    expect(normalizedCss).toContain('grid-template-columns: minmax(0, 1fr) 348px;');
   });
 
   it('Finding #5: enforces compact control sizing on desktop and >=44px touch targets on coarse/mobile for .pl-spatial-building-chip', () => {
@@ -175,7 +180,7 @@ describe('M6 Responsive CSS Layout Contracts', () => {
     expect(globalCss).toMatch(/\.pl-btn\s*\{[^}]*text-decoration:\s*none;/s);
 
     const tabletStart = normalizedWorkspace.indexOf('@media (min-width: 768px) {');
-    const tabletEnd = normalizedWorkspace.indexOf('@media (min-width: 768px) and (max-width: 1439px)');
+    const tabletEnd = normalizedWorkspace.indexOf('/* Tablet compact two-row header (768px - 1023px) */');
     expect(tabletStart).toBeGreaterThan(-1);
     expect(tabletEnd).toBeGreaterThan(tabletStart);
     const tabletBlock = normalizedWorkspace.slice(tabletStart, tabletEnd);
@@ -245,12 +250,143 @@ describe('M6 Responsive CSS Layout Contracts', () => {
     );
 
     const tabletStart = normalizedCss.indexOf('@media (min-width: 768px) {');
-    const tabletEnd = normalizedCss.indexOf('@media (min-width: 768px) and (max-width: 1439px)');
+    const tabletEnd = normalizedCss.indexOf('/* Tablet compact two-row header (768px - 1023px) */');
     expect(tabletStart).toBeGreaterThan(-1);
     expect(tabletEnd).toBeGreaterThan(tabletStart);
     const tabletBlock = normalizedCss.slice(tabletStart, tabletEnd);
     expect(tabletBlock).toMatch(
       /\.pl-ws-shell \.pl-footer\s*\{[^}]*padding-inline-end:\s*calc\(var\(--pl-space-5\) \+ 64px \+ var\(--pl-space-3\)\);/s,
     );
+  });
+
+  it('R19 Browser Audit: keeps .pl-ws-backdrop-dismiss behind overlays, removes dead .pl-ws-floor-sheet, and clears fixed AI FAB', () => {
+    const normalizedCss = workspaceCss.replace(/\r\n/g, '\n');
+
+    expect(normalizedCss).not.toContain('.pl-ws-floor-sheet');
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-backdrop-dismiss\s*\{[^}]*position:\s*absolute;[^}]*z-index:\s*0;/s,
+    );
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-outlet-grid:not\(\.has-desk-selected\)\s+\.pl-ws-nearby-panel,\s*\.pl-ws-outlet-grid:not\(\.has-desk-selected\)\s+\.pl-ws-cross-sell-banner\s*\{[^}]*padding-inline-end:\s*calc\(var\(--pl-space-4\) \+ 76px\);/s,
+    );
+  });
+
+  it('R21 Challenger Fix: keeps .pl-ws-search-autocomplete .pl-ws-input at width: 100% instead of shrinking to width: auto', () => {
+    const normalizedCss = workspaceCss.replace(/\r\n/g, '\n');
+
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-search-autocomplete\s*\{[^}]*flex:\s*1\s+1\s+auto;[^}]*min-width:\s*0;/s,
+    );
+
+    const autocompleteInputMatch = normalizedCss.match(
+      /\.pl-ws-search-autocomplete\s+\.pl-ws-input\s*\{[^}]*width:\s*100%;/s,
+    );
+    expect(autocompleteInputMatch).not.toBeNull();
+    expect(normalizedCss).not.toMatch(
+      /\.pl-ws-search-autocomplete\s+\.pl-ws-input\s*\{[^}]*width:\s*auto;/s,
+    );
+
+    const searchInputAutoMatches = [
+      ...normalizedCss.matchAll(/\.pl-ws-search-form\s+\.pl-ws-input\s*\{[^}]*width:\s*auto;/gs),
+    ];
+    for (const match of searchInputAutoMatches) {
+      expect(match.index ?? -1).toBeLessThan(autocompleteInputMatch?.index ?? -1);
+    }
+  });
+
+  it('R21 BUG 1 Fix: prevents .pl-ws-compact-btn square override on .pl-ws-banner-cta in auth banners', () => {
+    const normalizedCss = workspaceCss.replace(/\r\n/g, '\n');
+
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-action-banner\s*>\s*\.pl-ws-compact-btn:not\(\.pl-ws-banner-cta\)\s*\{[^}]*width:\s*var\(--pl-control-h\);[^}]*padding:\s*0;/s,
+    );
+    expect(normalizedCss).not.toMatch(
+      /\.pl-ws-action-banner\s+\.pl-ws-compact-btn\b(?!:not\(\.pl-ws-banner-cta\))/,
+    );
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-action-banner\s+\.pl-ws-banner-cta\s*\{[^}]*width:\s*auto;[^}]*white-space:\s*normal;/s,
+    );
+    expect(normalizedCss).toMatch(
+      /\.pl-auth-shell\s+\.pl-ws-action-banner\s+\.pl-ws-banner-cta\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s,
+    );
+  });
+
+  it('R23 P1 fail-first: wraps .pl-ws-shift-badges .pl-chip cleanly, switches mobile pill radius to card, and compacts mobile search gaps while keeping >=44px touch targets', () => {
+    const globalCss = fs
+      .readFileSync(path.resolve(process.cwd(), 'src/styles/global.css'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const normalizedCss = workspaceCss.replace(/\r\n/g, '\n');
+
+    expect(globalCss).toMatch(
+      /@media \(max-width: 767px\)\s*\{\s*\.pl-btn\.pl-btn-icon-mobile\s*\{[^}]*min-width:\s*var\(--pl-touch-min\);[^}]*min-height:\s*var\(--pl-touch-min\);/s,
+    );
+
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-shift-badges\s+\.pl-chip\s*\{[^}]*max-width:\s*100%;[^}]*min-width:\s*0;[^}]*white-space:\s*normal;[^}]*line-height:\s*1\.35;[^}]*text-align:\s*left;/s,
+    );
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-shift-badges\s+\.pl-chip\s*>\s*svg\s*\{[^}]*flex-shrink:\s*0;/s,
+    );
+    expect(normalizedCss).toMatch(
+      /\.pl-ws-shift-badges\s+\.pl-chip\s*>\s*span\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s,
+    );
+    const p1MobileMarker = '@media (max-width: 767px) {\n  .pl-ws-shift-badges {';
+    const p1MobileIdx = normalizedCss.indexOf(p1MobileMarker);
+    expect(p1MobileIdx).toBeGreaterThan(-1);
+    const p1MobileSection = normalizedCss.slice(
+      p1MobileIdx,
+      normalizedCss.indexOf('@media (prefers-reduced-motion: reduce)', p1MobileIdx),
+    );
+    expect(p1MobileSection).toMatch(/\.pl-ws-shift-badges\s*\{[^}]*min-height:\s*0;/s);
+    expect(p1MobileSection).toMatch(
+      /\.pl-ws-shell\s+\.pl-ws-shift-badges\s+\.pl-chip\s*\{[^}]*border-radius:\s*var\(--pl-radius-card\);[^}]*padding-block:\s*var\(--pl-space-2\);/s,
+    );
+    expect(p1MobileSection).toMatch(/\.pl-ws-search-form\s*\{[^}]*gap:\s*var\(--pl-space-2\);/s);
+    expect(p1MobileSection).toMatch(
+      /\.pl-ws-search-form\s+\.pl-ws-input\s*\{[^}]*padding-inline:\s*var\(--pl-space-2\)\s+var\(--pl-space-3\);[^}]*font-size:\s*var\(--pl-text-sm\);/s,
+    );
+
+    expect(tokensCss).toMatch(
+      /--pl-font-mono:[^;]*"Noto Sans JP Variable"[^;]*"Hiragino Sans"[^;]*"Yu Gothic UI"[^;]*"Meiryo"[^;]*monospace;/,
+    );
+    expect(normalizedCss).toMatch(/\.pl-ws-shift-window\s*\{[^}]*white-space:\s*nowrap;/s);
+  });
+
+  it('Stage 1 UI Repair: stacks header dropdown above pinned bar, expands dropdown max-height >= 560px, and tightens fine-pointer account menu without breaking >=44px touch targets', () => {
+    const normalizedCss = workspaceCss.replace(/\r\n/g, '\n');
+
+    const headerZMatch = normalizedCss.match(/\.pl-ws-header\s*\{[^}]*z-index:\s*(\d+);/s);
+    const pinnedBarZMatch = normalizedCss.match(/\.pl-ws-pinned-bar\s*\{[^}]*z-index:\s*(\d+);/s);
+    const dropdownZMatch = normalizedCss.match(/\.pl-ws-dropdown-menu\s*\{[^}]*z-index:\s*(\d+);/s);
+    expect(headerZMatch).not.toBeNull();
+    expect(pinnedBarZMatch).not.toBeNull();
+    expect(dropdownZMatch).not.toBeNull();
+
+    const headerZ = Number(headerZMatch?.[1]);
+    const pinnedBarZ = Number(pinnedBarZMatch?.[1]);
+    const dropdownZ = Number(dropdownZMatch?.[1]);
+    expect(headerZ).toBeGreaterThan(pinnedBarZ);
+    expect(dropdownZ).toBeGreaterThan(headerZ);
+    expect(dropdownZ).toBeLessThan(60);
+
+    const dropdownMaxHeightMatch = normalizedCss.match(
+      /\.pl-ws-dropdown-menu\s*\{[^}]*max-height:\s*min\((\d+)px,\s*calc\(100dvh - 76px\)\);/s,
+    );
+    expect(dropdownMaxHeightMatch).not.toBeNull();
+    expect(Number(dropdownMaxHeightMatch?.[1])).toBeGreaterThanOrEqual(560);
+
+    const fine768Idx = normalizedCss.indexOf('@media (pointer: fine) and (min-width: 768px)');
+    const fine1024Idx = normalizedCss.indexOf('@media (pointer: fine) and (min-width: 1024px)');
+    const fine768Block = normalizedCss.slice(fine768Idx, fine1024Idx);
+    expect(fine768Block).toMatch(
+      /\.pl-ws-account-menu\s*\{[^}]*padding:\s*var\(--pl-space-2\) var\(--pl-space-3\);[^}]*gap:\s*var\(--pl-space-1\);/s,
+    );
+    expect(fine768Block).toMatch(/\.pl-ws-account-section\s*\{[^}]*padding-bottom:\s*var\(--pl-space-1\);/s);
+    expect(fine768Block).toMatch(/\.pl-ws-account-menu \.pl-ws-dropdown-item\s*\{[^}]*min-height:\s*36px;/s);
+
+    const coarseIdx = normalizedCss.indexOf('@media (pointer: coarse), (max-width: 767px)');
+    expect(coarseIdx).toBeGreaterThan(-1);
+    const coarseBlock = normalizedCss.slice(coarseIdx, normalizedCss.indexOf('@media (max-width: 767px)', coarseIdx));
+    expect(coarseBlock).toMatch(/\.pl-ws-menu-theme-switch,\s*\.pl-ws-account-menu \.pl-ws-dropdown-item\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s);
   });
 });
