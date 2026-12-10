@@ -370,12 +370,16 @@ flowchart LR
 
 1. **Idempotent VPS Bootstrap (`scripts/deploy/vps-setup.sh`)**: Provisions Ubuntu 24.04 (`x86_64`) with `unattended-upgrades`, UFW (`default deny incoming`, allow `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `4G` `/swapfile` (`vm.swappiness=10`), official Docker Engine + Compose v2 (`json-file` `10m x 5` log rotation), non-root `deploy` user in the `docker` group, read-only HTTPS checkout at `/opt/hust-power` restricted to `main` only (`remote.origin.fetch` configured for `main`), `/etc/hust-power/certs/`, `/var/www/certbot`, `chmod 600 /opt/hust-power/.env`, and daily systemd `hust-power-backup.timer`.
 2. **Let's Encrypt TLS & Renewal Hook**: Verifies DNS `A` records (`hustpower.id.vn`, `www.hustpower.id.vn`) match the host IPv4, issues certs via `certbot certonly` (`--webroot -w /var/www/certbot` or `--standalone`), copies dereferenced `fullchain.pem` (`0644`) and `privkey.pem` (`deploy:deploy` `0640`) into `/etc/hust-power/certs/`, and installs `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` + `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) under `certbot.timer`.
-3. **Atomic Deploy, `origin/main` Ancestry Guard, Smoke Checks, Prune & Automatic Rollback (`scripts/deploy/deploy.sh`)**: Uses `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` and `cd "${DEPLOY_DIR}"` (safe when streamed via `ssh ... bash -s`) under an exclusive `flock` (`/var/lock/hust-power-deploy.lock`). Validates `.env` secrets and TLS files, fetches `main` from `origin`, **refuses any commit SHA not reachable from `origin/main` via `git merge-base --is-ancestor <sha> origin/main`**, records `PREV_SHA`, tags per-service `:rollback` images, runs `./scripts/backup-db.sh` if `db` is running, checks out `TARGET_SHA`, builds and starts `compose.yaml` + `compose.prod.yaml --wait`, verifies all 5 services healthy + HTTPS smoke checks (`301` HTTP->HTTPS, OWASP headers, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; supports `--simulate-failure`), prunes dangling/superseded images while preserving `:rollback` on GREEN, or automatically rolls back to `PREV_SHA` + `:rollback` tags (`up -d --no-build --wait`), re-verifies health, and exits non-zero on RED.
+3. **Atomic Deploy, `origin/main` Ancestry Guard, SHA-256 `tls-proxy` Sync, Smoke Checks, Prune & Automatic Rollback (`scripts/deploy/deploy.sh`)**: Uses `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` and `cd "${DEPLOY_DIR}"` (safe when streamed via `ssh ... bash -s`) under an exclusive `flock` (`/var/lock/hust-power-deploy.lock`). Validates `.env` secrets and TLS files, fetches `main` from `origin`, **refuses any commit SHA not reachable from `origin/main` via `git merge-base --is-ancestor <sha> origin/main`**, records `PREV_SHA`, tags per-service `:rollback` images, runs `./scripts/backup-db.sh` if `db` is running, checks out `TARGET_SHA`, builds and starts `compose.yaml` + `compose.prod.yaml --wait`. Next, `sync_tls_proxy` compares local vs container SHA-256 digests for both single-file bind-mounted nginx configs (`infra/nginx/vps-tls.conf` <-> `/etc/nginx/conf.d/default.conf` and `frontend/nginx.security-headers.conf` <-> `/etc/nginx/snippets/security-headers.conf`): if the container is missing or any hash drifted (preventing stale bind-mount inode retention after `git checkout --force`), it runs `up -d --no-deps --force-recreate --wait tls-proxy`; otherwise it runs `exec -T tls-proxy nginx -s reload` (never masked with `|| true`). It then verifies all 5 services healthy + HTTPS smoke checks (`301` HTTP->HTTPS, OWASP headers including `Content-Security-Policy` containing `img-src 'self' data: blob: https://res.cloudinary.com`, running `tls-proxy` `location = /api/v1/me/lending/events` block containing `proxy_buffering off;`, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; supports `--simulate-failure`), prunes dangling/superseded images while preserving `:rollback` on GREEN, or automatically rolls back to `PREV_SHA` + `:rollback` tags (`up -d --no-build --wait` + `sync_tls_proxy`), re-verifies health + smoke checks, and exits non-zero on RED.
 4. **Flyway Forward-Only Rollback Policy**: Flyway migrations (`V1`..`V19` and `prod/V8`) are strictly forward-only and never down-migrated. Standard app rollbacks keep the forward-compatible database intact; only if a future deployment applies a breaking schema change must an operator restore the pre-deploy snapshot before starting the previous code:
 
    ```bash
    ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes
    ```
+
+5. **PR-Level Deploy Notes**:
+   - Any PR modifying `infra/nginx/vps-tls.conf`, `frontend/nginx.security-headers.conf`, or `scripts/deploy/deploy.sh` must pass `scripts/ci/test-backup-restore.sh` (verifying all 4 mock deploy cases: config change -> `tls-proxy` recreate, unchanged -> `nginx -s reload`, recreate failure -> rollback, missing CSP `https://res.cloudinary.com` -> fail + rollback).
+   - CD remains strictly gated to `main`; once merged to `main`, `deploy.sh` automatically handles `tls-proxy` recreation on single-file config drift with zero manual VPS intervention.
 
 ```mermaid
 flowchart TB
@@ -386,13 +390,14 @@ flowchart TB
   DbUp -->|"Yes"| Backup["Run ./scripts/backup-db.sh"]
   DbUp -->|"No - initial deploy"| BuildUp
   Backup --> BuildUp["git checkout TARGET_SHA + compose build + up -d --wait"]
-  BuildUp --> Smoke["Check 5 healthy containers + HTTPS smoke endpoints"]
+  BuildUp --> SyncTLS["sync_tls_proxy: SHA-256 match -> reload / drift -> --force-recreate tls-proxy"]
+  SyncTLS --> Smoke["Check 5 healthy containers + HTTPS smoke + CSP Cloudinary + SSE proxy_buffering off"]
   Smoke --> Green{"All checks GREEN?"}
   Green -->|"Yes"| Prune["Prune dangling & superseded images - keep :rollback"]
   Prune --> Done(["Deploy Complete - exit 0"])
   Green -->|"No"| HasPrev{"Has PREV_SHA / :rollback?"}
   HasPrev -->|"No - initial deploy"| FailInit(["Print diagnostics - exit 1"])
-  HasPrev -->|"Yes"| Rollback["Checkout PREV_SHA + re-tag :rollback to :latest + up -d --no-build --wait"]
+  HasPrev -->|"Yes"| Rollback["Checkout PREV_SHA + re-tag :rollback to :latest + up -d --no-build --wait + sync_tls_proxy"]
   Rollback --> SchemaNote["Note: Flyway forward-only - use restore-db.sh only on breaking DDL"]
   SchemaNote --> VerifyRB["Re-verify health + HTTPS smoke checks"]
   VerifyRB --> FailRB(["Rollback Verified - exit 1 for CD alert"])

@@ -492,7 +492,8 @@ export type LendingEventType =
   | 'LOAN_EXTENDED'
   | 'LOAN_RETURNED'
   | 'LOAN_SWAPPED'
-  | 'LOAN_OVERDUE';
+  | 'LOAN_OVERDUE'
+  | 'SUPERSEDED';
 
 export interface LendingSseEvent {
   readonly id?: string;

@@ -653,7 +653,7 @@ export function useWorkspaceController() {
     auth.isProvided && auth.status === 'authenticated' && auth.user?.role !== 'STAFF';
   const sseSessionKey = `${auth.status}:${auth.user?.username ?? 'anon'}:${auth.user?.role ?? 'none'}`;
 
-  useLendingSseSync({
+  const lendingSse = useLendingSseSync({
     enabled: sseSyncEnabled,
     sessionKey: sseSessionKey,
     getAuthToken: () => authTokenRef.current,
@@ -1082,6 +1082,8 @@ export function useWorkspaceController() {
     setActionBanner,
     handleApiError,
     rateLimitRemainingSeconds,
+    isLendingSseSuperseded: lendingSse.isSuperseded,
+    reconnectLendingSse: lendingSse.reconnect,
   };
 }
 

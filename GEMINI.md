@@ -12,7 +12,7 @@ This file guides Gemini CLI and Antigravity sessions in `D:\GitHub\hust-power-mv
 3. Before every new change group, re-read applicable rules and skills.
 4. Keep `.agents/` strictly read-only, never read or print `.env`/`*.pem`/`*.key`, and obey read-only git when directed by the round.
 5. **Permanent AI Free-Tier Anti-Spam Policy**: NEVER spam-test live LLM keys (`GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, `ORCAROUTER_API_KEY*`, 9Router). Automated tests, E2E suites, load benchmarks, and scripted `/browser` audits MUST use mocks/fakes and exclude `/api/v1/ai/chat` (max `1` manual smoke query per round only when an AI provider change is explicitly requested).
-6. **Mandatory Local Docker CI Before Commit/Push**: Before any permitted `git commit` or `git push`, pass the full containerized CI pipeline (`./scripts/ci/run-ci-docker.ps1` or `./scripts/ci/run-ci-docker.sh` via `compose.ci.yaml` with zero live LLM keys), verify `git diff --cached --name-only` and secret scans are clean, and enable versioned hooks via `git config core.hooksPath .githooks` (`.githooks/pre-push`). Keep `.gemini/settings.json` and `.claude/settings.json` untouched.
+6. **Mandatory Local Docker CI Before Commit/Push**: Before any permitted `git commit` or `git push`, pass the full containerized CI pipeline (`./scripts/ci/run-ci-docker.ps1` or `./scripts/ci/run-ci-docker.sh` via `compose.ci.yaml` with zero live LLM keys), verify `git diff --cached --name-only` and secret scans are clean, and enable versioned hooks via `git config core.hooksPath .githooks` (`.githooks/pre-push`). Keep `.gemini/settings.json` untouched.
 
 ## Imported Project Rules (`.gemini/rules/`)
 

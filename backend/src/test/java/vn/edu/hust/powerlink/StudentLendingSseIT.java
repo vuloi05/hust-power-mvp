@@ -393,6 +393,12 @@ class StudentLendingSseIT {
              SseSubscription sub3 = openSseSubscription(tokenD);
              SseSubscription sub4 = openSseSubscription(tokenD)) {
 
+            SseFrame supersededFrame = sub1.awaitFrame("superseded", "SUPERSEDED", 5);
+            assertThat(supersededFrame.id()).isNotBlank();
+            assertThat(supersededFrame.data().get("eventType").asString()).isEqualTo("SUPERSEDED");
+            assertThat(supersededFrame.data().get("studentCode").asString()).isEqualTo(STUDENT_D);
+            assertThat(supersededFrame.data().get("holdId").isNull()).isTrue();
+            assertThat(supersededFrame.data().get("loanId").isNull()).isTrue();
             assertThat(sub1.awaitClosed(3)).isTrue();
             assertThat(eventBroker.activeConnectionCount(STUDENT_D))
                     .isEqualTo(StudentLendingEventBroker.MAX_EMITTERS_PER_USER);
@@ -570,6 +576,7 @@ class StudentLendingSseIT {
         private final JsonMapper jsonMapper;
         private final SimpleAsyncTaskExecutor executor;
         private final BlockingQueue<JsonNode> events = new LinkedBlockingQueue<>();
+        private final BlockingQueue<SseFrame> frames = new LinkedBlockingQueue<>();
         private final CountDownLatch closedLatch = new CountDownLatch(1);
         private final AtomicBoolean closed = new AtomicBoolean(false);
         private final Future<?> readerTask;
@@ -592,6 +599,7 @@ class StudentLendingSseIT {
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(stream, StandardCharsets.UTF_8))) {
                 String currentEvent = null;
+                String currentId = null;
                 StringBuilder dataBuf = new StringBuilder();
                 while (!closed.get()) {
                     String line = reader.readLine();
@@ -599,11 +607,18 @@ class StudentLendingSseIT {
                         break;
                     }
                     if (line.isEmpty()) {
-                        if ("lending-updated".equals(currentEvent) && !dataBuf.isEmpty()) {
-                            events.add(jsonMapper.readTree(dataBuf.toString()));
+                        if (!dataBuf.isEmpty()) {
+                            JsonNode parsed = jsonMapper.readTree(dataBuf.toString());
+                            frames.add(new SseFrame(currentEvent, currentId, parsed));
+                            if ("lending-updated".equals(currentEvent)) {
+                                events.add(parsed);
+                            }
                         }
                         currentEvent = null;
+                        currentId = null;
                         dataBuf.setLength(0);
+                    } else if (line.startsWith("id:")) {
+                        currentId = line.substring(3).trim();
                     } else if (line.startsWith("event:")) {
                         currentEvent = line.substring(6).trim();
                     } else if (line.startsWith("data:")) {
@@ -635,6 +650,23 @@ class StudentLendingSseIT {
             throw new AssertionError("Timed out waiting for SSE event " + expectedType);
         }
 
+        SseFrame awaitFrame(String expectedEventName, String expectedType, long timeoutSeconds)
+                throws InterruptedException {
+            long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+            while (System.nanoTime() < deadlineNanos) {
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                SseFrame frame = frames.poll(Math.max(1L, remainingMs), TimeUnit.MILLISECONDS);
+                if (frame != null
+                        && Objects.equals(expectedEventName, frame.eventName())
+                        && expectedType.equals(frame.data().path("eventType").asString())) {
+                    return frame;
+                }
+            }
+            throw new AssertionError(
+                    "Timed out waiting for SSE frame " + expectedEventName + "/" + expectedType
+            );
+        }
+
         JsonNode pollEvent(long timeoutMs) throws InterruptedException {
             return events.poll(timeoutMs, TimeUnit.MILLISECONDS);
         }
@@ -651,5 +683,8 @@ class StudentLendingSseIT {
             executor.close();
             client.close();
         }
+    }
+
+    private record SseFrame(String eventName, String id, JsonNode data) {
     }
 }

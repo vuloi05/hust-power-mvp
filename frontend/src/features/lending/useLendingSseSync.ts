@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isAbortError } from '../../api';
 import type { LendingEventType, LendingSseEvent } from '../../api/types';
 import { loadAppConfig } from '../../config/env';
@@ -6,6 +6,8 @@ import { loadAppConfig } from '../../config/env';
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 const FALLBACK_POLL_INTERVAL_MS = 15_000;
+const DEFAULT_MIN_HEALTHY_DURATION_MS = 10_000;
+const MAX_RETRY_ATTEMPT = 10;
 
 const VALID_EVENT_TYPES = new Set<LendingEventType>([
   'HOLD_CREATED',
@@ -16,6 +18,7 @@ const VALID_EVENT_TYPES = new Set<LendingEventType>([
   'LOAN_RETURNED',
   'LOAN_SWAPPED',
   'LOAN_OVERDUE',
+  'SUPERSEDED',
 ]);
 
 export interface UseLendingSseSyncOptions {
@@ -28,10 +31,15 @@ export interface UseLendingSseSyncOptions {
   readonly onResync: () => void;
   readonly fetchImpl?: typeof fetch;
   readonly basePath?: string;
+  readonly nowMs?: () => number;
+  readonly randomFn?: () => number;
+  readonly minHealthyDurationMs?: number;
 }
 
 export interface LendingSseSyncStatus {
   readonly isConnected: boolean;
+  readonly isSuperseded: boolean;
+  readonly reconnect: () => void;
 }
 
 interface ParsedSseBlock {
@@ -75,7 +83,7 @@ function parseSseBlock(rawBlock: string): ParsedSseBlock | null {
     }
   }
 
-  if (dataLines.length === 0) {
+  if (dataLines.length === 0 && eventName !== 'superseded') {
     return null;
   }
 
@@ -90,6 +98,9 @@ function parseLendingSsePayload(
   rawData: string,
   eventId?: string,
 ): LendingSseEvent | null {
+  if (!rawData) {
+    return null;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawData);
@@ -131,9 +142,13 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
     onResync,
     fetchImpl,
     basePath,
+    nowMs,
+    randomFn,
+    minHealthyDurationMs,
   } = options;
 
   const [rawConnected, setRawConnected] = useState<boolean>(false);
+  const [rawSuperseded, setRawSuperseded] = useState<boolean>(false);
 
   const getAuthTokenRef = useRef(getAuthToken);
   const refreshAuthRef = useRef(refreshAuth);
@@ -141,6 +156,9 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
   const onEventRef = useRef(onEvent);
   const onResyncRef = useRef(onResync);
   const fetchImplRef = useRef(fetchImpl);
+  const nowMsRef = useRef(nowMs);
+  const randomFnRef = useRef(randomFn);
+  const manualReconnectRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     getAuthTokenRef.current = getAuthToken;
@@ -149,10 +167,17 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
     onEventRef.current = onEvent;
     onResyncRef.current = onResync;
     fetchImplRef.current = fetchImpl;
-  }, [fetchImpl, getAuthToken, getLanguage, onEvent, onResync, refreshAuth]);
+    nowMsRef.current = nowMs;
+    randomFnRef.current = randomFn;
+  }, [fetchImpl, getAuthToken, getLanguage, nowMs, onEvent, onResync, randomFn, refreshAuth]);
+
+  const reconnect = useCallback(() => {
+    manualReconnectRef.current();
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
+      manualReconnectRef.current = () => {};
       return undefined;
     }
 
@@ -161,20 +186,44 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
     const fetchFn =
       fetchImplRef.current ??
       ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
+    const resolvedMinHealthyMs = Math.max(
+      0,
+      minHealthyDurationMs ?? DEFAULT_MIN_HEALTHY_DURATION_MS,
+    );
+
+    const getNowMs = () => (nowMsRef.current ? nowMsRef.current() : Date.now());
+    const getUnitRandom = () => {
+      const raw = randomFnRef.current ? randomFnRef.current() : Math.random();
+      if (!Number.isFinite(raw)) {
+        return 0.5;
+      }
+      return Math.min(1, Math.max(0, raw));
+    };
 
     let disposed = false;
     let activeAbort: AbortController | null = null;
     let reconnectTimerId: number | null = null;
+    let healthyTimerId: number | null = null;
     let fallbackPollTimerId: number | null = null;
     let retryAttempt = 0;
     let hasConnectedOnce = false;
     let lastEventId: string | undefined;
     let connectedNow = false;
+    let superseded = false;
+    let wasHidden = typeof document !== 'undefined' ? document.hidden : false;
+    let connectedAtMs: number | null = null;
 
     const clearReconnectTimer = () => {
       if (reconnectTimerId !== null && typeof window !== 'undefined') {
         window.clearTimeout(reconnectTimerId);
         reconnectTimerId = null;
+      }
+    };
+
+    const clearHealthyTimer = () => {
+      if (healthyTimerId !== null && typeof window !== 'undefined') {
+        window.clearTimeout(healthyTimerId);
+        healthyTimerId = null;
       }
     };
 
@@ -203,32 +252,57 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
 
     const markDisconnected = () => {
       connectedNow = false;
+      clearHealthyTimer();
+      connectedAtMs = null;
       if (!disposed) {
         setRawConnected(false);
         startFallbackPolling();
       }
     };
 
+    const markSuperseded = () => {
+      superseded = true;
+      connectedNow = false;
+      connectedAtMs = null;
+      clearHealthyTimer();
+      clearReconnectTimer();
+      if (!disposed) {
+        setRawConnected(false);
+        setRawSuperseded(true);
+        startFallbackPolling();
+      }
+    };
+
     const scheduleReconnect = () => {
-      if (disposed || typeof window === 'undefined') {
+      if (disposed || superseded || typeof window === 'undefined') {
         return;
       }
       clearReconnectTimer();
-      const delayMs = Math.min(
+      const baseDelayMs = Math.min(
         MAX_BACKOFF_MS,
         INITIAL_BACKOFF_MS * Math.pow(2, retryAttempt),
       );
-      retryAttempt = Math.min(retryAttempt + 1, 10);
+      // Equal jitter spreads simultaneous reconnects while capping each step at baseDelayMs.
+      const jitterFactor = 0.5 + 0.5 * getUnitRandom();
+      const delayMs = Math.max(
+        1,
+        Math.min(MAX_BACKOFF_MS, Math.round(baseDelayMs * jitterFactor)),
+      );
+      retryAttempt = Math.min(retryAttempt + 1, MAX_RETRY_ATTEMPT);
       reconnectTimerId = window.setTimeout(() => {
         reconnectTimerId = null;
-        if (!disposed) {
+        if (!disposed && !superseded) {
           void connect(false);
         }
       }, delayMs);
     };
 
-    async function connect(retriedAuth: boolean, overrideToken?: string): Promise<void> {
-      if (disposed) {
+    async function connect(
+      retriedAuth: boolean,
+      overrideToken?: string,
+      suppressOpenResync = false,
+    ): Promise<void> {
+      if (disposed || superseded) {
         return;
       }
       activeAbort?.abort();
@@ -258,7 +332,7 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
           signal: controller.signal,
         });
       } catch (error) {
-        if (disposed || controller.signal.aborted || isAbortError(error)) {
+        if (disposed || superseded || controller.signal.aborted || isAbortError(error)) {
           return;
         }
         markDisconnected();
@@ -266,7 +340,7 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
         return;
       }
 
-      if (disposed || controller.signal.aborted) {
+      if (disposed || superseded || controller.signal.aborted) {
         return;
       }
 
@@ -277,12 +351,12 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
         } catch {
           freshToken = null;
         }
-        if (disposed || controller.signal.aborted) {
+        if (disposed || superseded || controller.signal.aborted) {
           return;
         }
         const normalizedToken = freshToken?.trim();
         if (normalizedToken) {
-          await connect(true, normalizedToken);
+          await connect(true, normalizedToken, suppressOpenResync);
           return;
         }
         markDisconnected();
@@ -300,11 +374,23 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
         return;
       }
 
-      retryAttempt = 0;
       connectedNow = true;
+      superseded = false;
+      connectedAtMs = getNowMs();
       setRawConnected(true);
+      setRawSuperseded(false);
       stopFallbackPolling();
-      if (hasConnectedOnce) {
+      clearHealthyTimer();
+      // Reset backoff only after the stream survives the healthy threshold so rapid drops escalate.
+      if (typeof window !== 'undefined') {
+        healthyTimerId = window.setTimeout(() => {
+          healthyTimerId = null;
+          if (!disposed && connectedNow && !superseded) {
+            retryAttempt = 0;
+          }
+        }, resolvedMinHealthyMs);
+      }
+      if (hasConnectedOnce && !suppressOpenResync) {
         onResyncRef.current();
       }
       hasConnectedOnce = true;
@@ -314,10 +400,15 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
         if (block.id) {
           lastEventId = block.id;
         }
+        const payload = parseLendingSsePayload(block.data, block.id);
+        if (block.event === 'superseded' || payload?.eventType === 'SUPERSEDED') {
+          markSuperseded();
+          controller.abort();
+          return;
+        }
         if (block.event !== 'lending-updated' && block.event !== 'message') {
           return;
         }
-        const payload = parseLendingSsePayload(block.data, block.id);
         if (payload) {
           onEventRef.current(payload);
         }
@@ -332,6 +423,9 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
           const parsed = parseSseBlock(rawBlock);
           if (parsed) {
             handleBlock(parsed);
+            if (superseded) {
+              return;
+            }
           }
           boundary = buffer.indexOf('\n\n');
         }
@@ -348,7 +442,7 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
         const reader = response.body.getReader();
         const decoder = new TextDecoder('utf-8');
         try {
-          while (!disposed && !controller.signal.aborted) {
+          while (!disposed && !superseded && !controller.signal.aborted) {
             const { done, value } = await reader.read();
             if (done) {
               buffer += decoder.decode();
@@ -359,7 +453,7 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
             processBuffer(false);
           }
         } catch (error) {
-          if (disposed || controller.signal.aborted || isAbortError(error)) {
+          if (disposed || superseded || controller.signal.aborted || isAbortError(error)) {
             return;
           }
         } finally {
@@ -374,32 +468,58 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
           buffer = await response.text();
           processBuffer(true);
         } catch (error) {
-          if (disposed || controller.signal.aborted || isAbortError(error)) {
+          if (disposed || superseded || controller.signal.aborted || isAbortError(error)) {
             return;
           }
         }
       }
 
-      if (!disposed && !controller.signal.aborted) {
+      if (!disposed && !superseded && !controller.signal.aborted) {
+        if (connectedAtMs !== null && getNowMs() - connectedAtMs >= resolvedMinHealthyMs) {
+          retryAttempt = 0;
+        }
         markDisconnected();
         scheduleReconnect();
       }
     }
+
+    manualReconnectRef.current = () => {
+      if (disposed) {
+        return;
+      }
+      superseded = false;
+      wasHidden = typeof document !== 'undefined' ? document.hidden : false;
+      setRawSuperseded(false);
+      clearHealthyTimer();
+      clearReconnectTimer();
+      retryAttempt = 0;
+      void connect(false);
+    };
 
     const handleVisibilityChange = () => {
       if (disposed || typeof document === 'undefined') {
         return;
       }
       if (document.hidden) {
+        wasHidden = true;
         stopFallbackPolling();
         return;
       }
-      onResyncRef.current();
+      const cameFromHidden = wasHidden;
+      wasHidden = false;
       if (!connectedNow) {
+        // Require a genuine hidden -> visible transition before clearing superseded state.
+        if (superseded && !cameFromHidden) {
+          return;
+        }
+        superseded = false;
+        setRawSuperseded(false);
         clearReconnectTimer();
         retryAttempt = 0;
-        void connect(false);
+        onResyncRef.current();
+        void connect(false, undefined, true);
       } else {
+        onResyncRef.current();
         stopFallbackPolling();
       }
     };
@@ -409,10 +529,10 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
         return;
       }
       onResyncRef.current();
-      if (!connectedNow) {
+      if (!connectedNow && !superseded) {
         clearReconnectTimer();
         retryAttempt = 0;
-        void connect(false);
+        void connect(false, undefined, true);
       }
     };
 
@@ -427,9 +547,14 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
 
     return () => {
       disposed = true;
+      superseded = false;
       connectedNow = false;
+      connectedAtMs = null;
+      manualReconnectRef.current = () => {};
       setRawConnected(false);
+      setRawSuperseded(false);
       activeAbort?.abort();
+      clearHealthyTimer();
       clearReconnectTimer();
       stopFallbackPolling();
       if (typeof document !== 'undefined') {
@@ -439,7 +564,11 @@ export function useLendingSseSync(options: UseLendingSseSyncOptions): LendingSse
         window.removeEventListener('online', handleOnline);
       }
     };
-  }, [basePath, enabled, sessionKey]);
+  }, [basePath, enabled, minHealthyDurationMs, sessionKey]);
 
-  return { isConnected: enabled && rawConnected };
+  return {
+    isConnected: enabled && rawConnected,
+    isSuperseded: enabled && rawSuperseded,
+    reconnect,
+  };
 }

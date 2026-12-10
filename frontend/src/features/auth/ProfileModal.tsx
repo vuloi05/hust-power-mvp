@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { AuthUser } from '../../api/types';
+import { UserAvatar, getUserInitials } from '../../components/Avatar';
 import { Icon } from '../../components/Icon';
 import { focusModalInitialElement, trapModalTabKey } from '../../components/Layout';
 import { useI18n } from '../../i18n';
@@ -17,24 +18,12 @@ import { useAuth } from './AuthContext';
 import { resolveAuthUiError, toAuthUiError, type AuthUiError } from './authUiError';
 import { AVATAR_ALLOWED_TYPES, AVATAR_MAX_BYTES, AvatarCropper } from './AvatarCropper';
 
+export { getUserInitials };
+
 type ProfileSuccessKey =
   | 'profile.saveSuccess'
   | 'profile.avatarUploadSuccess'
   | 'profile.avatarDeleteSuccess';
-
-export function getUserInitials(displayName: string, fallback = 'HP'): string {
-  const parts = displayName
-    .trim()
-    .split(/\s+/)
-    .filter((part) => part.length > 0);
-  if (parts.length === 0) {
-    return fallback;
-  }
-  if (parts.length === 1) {
-    return parts[0]!.slice(0, 2).toUpperCase();
-  }
-  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
-}
 
 export interface ProfileModalProps {
   readonly isOpen: boolean;
@@ -219,8 +208,6 @@ function ProfileModalBody({
           ? t.profile.avatarDeleteSuccess
           : null;
 
-  const initials = getUserInitials(user.displayName, user.username.slice(0, 2).toUpperCase());
-
   return (
     <div
       className="pl-ws-modal-backdrop"
@@ -273,19 +260,12 @@ function ProfileModalBody({
 
         <div className="pl-profile-avatar-block">
           <div className="pl-profile-avatar-preview" aria-label={t.profile.avatarSectionTitle}>
-            {user.avatarUrl ? (
-              <img
-                src={user.avatarUrl}
-                alt={t.profile.avatarAlt(user.displayName)}
-                className="pl-profile-avatar-img"
-                loading="lazy"
-                decoding="async"
-              />
-            ) : (
-              <span className="pl-profile-avatar-initials" aria-hidden="true">
-                {initials}
-              </span>
-            )}
+            <UserAvatar
+              avatarUrl={user.avatarUrl}
+              displayName={user.displayName}
+              username={user.username}
+              variant="profile"
+            />
           </div>
 
           <div className="pl-profile-avatar-actions">

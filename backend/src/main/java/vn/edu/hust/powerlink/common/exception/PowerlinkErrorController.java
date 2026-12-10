@@ -27,7 +27,7 @@ public class PowerlinkErrorController implements ErrorController {
         this.writer = writer;
     }
 
-    @RequestMapping("${server.error.path:${error.path:/error}}")
+    @RequestMapping("${spring.web.error.path:${error.path:/error}}")
     public void handleError(HttpServletRequest request, HttpServletResponse response) throws IOException {
         HttpStatus status = resolveStatus(request);
         ProblemMapping mapping = mapStatus(status);

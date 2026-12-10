@@ -21,13 +21,7 @@ public class WebConfig {
 
     @Bean
     public FilterRegistrationBean<ShallowEtagHeaderFilter> shallowEtagHeaderFilter() {
-        ShallowEtagHeaderFilter etagFilter = new ShallowEtagHeaderFilter() {
-            @Override
-            protected boolean shouldNotFilter(HttpServletRequest request) throws ServletException {
-                String uri = request.getRequestURI();
-                return STUDENT_LENDING_EVENTS_PATH.equals(uri) || super.shouldNotFilter(request);
-            }
-        };
+        ShallowEtagHeaderFilter etagFilter = new SseBypassShallowEtagHeaderFilter();
         // Weak ETags allow Tomcat 11 HTTP compression (noCompressionStrongETag=true) while preserving 304 support.
         etagFilter.setWriteWeakETag(true);
         FilterRegistrationBean<ShallowEtagHeaderFilter> registration =
@@ -36,6 +30,15 @@ public class WebConfig {
         registration.setUrlPatterns(List.of("/api/v1/*"));
         registration.setOrder(ETAG_FILTER_ORDER);
         return registration;
+    }
+
+    private static final class SseBypassShallowEtagHeaderFilter extends ShallowEtagHeaderFilter {
+
+        @Override
+        protected boolean shouldNotFilter(HttpServletRequest request) throws ServletException {
+            String uri = request.getRequestURI();
+            return STUDENT_LENDING_EVENTS_PATH.equals(uri) || super.shouldNotFilter(request);
+        }
     }
 
     @Configuration(proxyBeanMethods = false)

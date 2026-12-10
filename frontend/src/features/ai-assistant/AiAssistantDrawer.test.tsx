@@ -68,6 +68,8 @@ function makeWorkspaceStub(overrides: Partial<WorkspaceController> = {}): Worksp
     setActionBanner: vi.fn(),
     handleApiError: vi.fn().mockReturnValue(null),
     rateLimitRemainingSeconds: 0,
+    isLendingSseSuperseded: false,
+    reconnectLendingSse: vi.fn(),
     ...overrides,
   };
 }

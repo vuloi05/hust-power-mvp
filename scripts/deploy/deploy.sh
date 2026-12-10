@@ -24,6 +24,61 @@ read_env_var() {
   printf '%s' "${raw}"
 }
 
+compute_sha256() {
+  local file_path="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file_path}" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file_path}" | awk '{print $1}'
+  else
+    echo "Error: neither sha256sum nor shasum is available to hash ${file_path}." >&2
+    return 1
+  fi
+}
+
+# Single-file bind mounts retain stale host inodes across git checkout; recreate tls-proxy on hash drift.
+sync_tls_proxy() {
+  local cid needs_recreate=false pair local_path container_path local_sha container_sha
+  local -a config_pairs=(
+    "infra/nginx/vps-tls.conf:/etc/nginx/conf.d/default.conf"
+    "frontend/nginx.security-headers.conf:/etc/nginx/snippets/security-headers.conf"
+  )
+
+  cid="$("${COMPOSE_CMD[@]}" ps -q tls-proxy 2>/dev/null || true)"
+  if [[ -z "${cid}" ]]; then
+    needs_recreate=true
+  fi
+
+  for pair in "${config_pairs[@]}"; do
+    local_path="${pair%%:*}"
+    container_path="${pair#*:}"
+    if [[ ! -f "${local_path}" ]]; then
+      echo "Error: expected TLS proxy config file missing: ${local_path}" >&2
+      return 1
+    fi
+    if [[ "${needs_recreate}" == "true" ]]; then
+      continue
+    fi
+    local_sha="$(compute_sha256 "${local_path}")"
+    if ! container_sha="$("${COMPOSE_CMD[@]}" exec -T tls-proxy sha256sum "${container_path}" 2>/dev/null | awk '{print $1}')"; then
+      needs_recreate=true
+      continue
+    fi
+    if [[ -z "${container_sha}" || "${local_sha}" != "${container_sha}" ]]; then
+      log "TLS proxy config mismatch for ${local_path} (local=${local_sha:0:12}, container=${container_sha:-missing}); recreating tls-proxy."
+      needs_recreate=true
+    fi
+  done
+
+  if [[ "${needs_recreate}" == "true" ]]; then
+    log "Recreating tls-proxy to mount updated single-file nginx configs..."
+    "${COMPOSE_CMD[@]}" up -d --no-deps --force-recreate --wait tls-proxy
+  else
+    log "TLS proxy configs match container SHA-256; reloading nginx..."
+    "${COMPOSE_CMD[@]}" exec -T tls-proxy nginx -s reload
+  fi
+}
+
 verify_stack_health() {
   local svc cid status
   for svc in "${ALL_SERVICES[@]}"; do
@@ -66,7 +121,103 @@ run_smoke_checks() {
       return 1
     fi
   done
+
+  local csp_header expected_img_src="img-src 'self' data: blob: https://res.cloudinary.com"
+  csp_header="$(tr -d '\r' < "${headers_file}" | grep -iE '^content-security-policy:' | tail -n1 || true)"
   rm -f "${headers_file}"
+  if [[ "${csp_header}" != *"${expected_img_src}"* ]]; then
+    echo "Error: served Content-Security-Policy on https://${DOMAIN}/ missing '${expected_img_src}' (got: ${csp_header:-<none>})." >&2
+    return 1
+  fi
+
+  local nginx_conf sse_block
+  if ! nginx_conf="$("${COMPOSE_CMD[@]}" exec -T tls-proxy cat /etc/nginx/conf.d/default.conf)"; then
+    echo "Error: failed to read /etc/nginx/conf.d/default.conf from running tls-proxy." >&2
+    return 1
+  fi
+  sse_block="$(printf '%s\n' "${nginx_conf}" | awk '
+    BEGIN { sq = sprintf("%c", 39) }
+    function strip_comments_and_quotes(s,    i, n, ch, in_sq, in_dq, esc, clean, brace) {
+      clean = ""
+      brace = ""
+      in_sq = 0
+      in_dq = 0
+      esc = 0
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (esc) {
+          clean = clean ch
+          if (!in_sq && !in_dq) brace = brace ch
+          esc = 0
+          continue
+        }
+        if (ch == "\\" && (in_sq || in_dq)) {
+          clean = clean ch
+          esc = 1
+          continue
+        }
+        if (ch == sq && !in_dq) {
+          in_sq = !in_sq
+          clean = clean ch
+          continue
+        }
+        if (ch == "\"" && !in_sq) {
+          in_dq = !in_dq
+          clean = clean ch
+          continue
+        }
+        if (ch == "#" && !in_sq && !in_dq) {
+          break
+        }
+        clean = clean ch
+        if (!in_sq && !in_dq) {
+          brace = brace ch
+        }
+      }
+      cur_clean = clean
+      cur_brace = brace
+    }
+    {
+      strip_comments_and_quotes($0)
+      if (!in_block) {
+        if (!pending_loc && cur_clean ~ /^[[:space:]]*location[[:space:]]*=[[:space:]]*\/api\/v1\/me\/lending\/events([[:space:]]|\{|$)/) {
+          pending_loc = 1
+        }
+        if (pending_loc) {
+          if (cur_brace ~ /\{/) {
+            in_block = 1
+            pending_loc = 0
+          } else {
+            rest = cur_clean
+            sub(/^[[:space:]]*location[[:space:]]*=[[:space:]]*\/api\/v1\/me\/lending\/events/, "", rest)
+            if (rest !~ /^[[:space:]]*$/) {
+              pending_loc = 0
+            }
+            next
+          }
+        } else {
+          next
+        }
+      }
+      if (in_block) {
+        print cur_clean
+        tmp = cur_brace
+        n_open = gsub(/\{/, "{", tmp)
+        n_close = gsub(/\}/, "}", tmp)
+        depth += n_open - n_close
+        if (depth <= 0) exit
+      }
+    }
+  ')"
+  if [[ -z "${sse_block}" ]]; then
+    echo "Error: tls-proxy /etc/nginx/conf.d/default.conf is missing 'location = /api/v1/me/lending/events' block." >&2
+    return 1
+  fi
+  if ! printf '%s\n' "${sse_block}" | grep -Eq '(^|[[:space:];{])proxy_buffering[[:space:]]+off[[:space:]]*;'; then
+    echo "Error: tls-proxy 'location = /api/v1/me/lending/events' block is missing 'proxy_buffering off;'." >&2
+    return 1
+  fi
 
   health_json="$(curl -fsS --max-time 10 --resolve "${DOMAIN}:443:127.0.0.1" "https://${DOMAIN}/actuator/health")"
   if ! printf '%s' "${health_json}" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"'; then
@@ -94,8 +245,8 @@ deploy_and_verify() {
   git checkout --force "${TARGET_SHA}"
   "${COMPOSE_CMD[@]}" build
   "${COMPOSE_CMD[@]}" up -d --wait
-  # Reload tls-proxy so static proxy_pass upstreams re-resolve recreated backend/frontend container IPs.
-  "${COMPOSE_CMD[@]}" exec -T tls-proxy nginx -s reload >/dev/null 2>&1 || true
+  # Sync tls-proxy: recreate when single-file bind-mount SHA-256 drifted, else reload nginx for upstream DNS/IP refresh.
+  sync_tls_proxy
   verify_stack_health
 
   if [[ "${SIMULATE_FAILURE}" == "true" ]]; then
@@ -168,7 +319,7 @@ rollback_deployment() {
     "${COMPOSE_CMD[@]}" up -d --wait
   fi
 
-  "${COMPOSE_CMD[@]}" exec -T tls-proxy nginx -s reload >/dev/null 2>&1 || true
+  sync_tls_proxy
   verify_stack_health
   run_smoke_checks
   log "Rollback to ${PREV_SHA} completed and verified healthy."
