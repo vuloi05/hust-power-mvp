@@ -1,6 +1,7 @@
 package vn.edu.hust.powerlink.common.exception;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -11,11 +12,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
+import ch.qos.logback.core.read.ListAppender;
 import jakarta.servlet.RequestDispatcher;
+import jakarta.servlet.ServletException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.io.IOException;
 import java.net.URI;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -24,6 +32,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -117,6 +126,62 @@ class ProblemDetailTest {
                 .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
                 .andExpect(content().string(not(containsString("jdbc:postgresql"))))
                 .andExpect(content().string(not(containsString("secret_table"))));
+    }
+
+    @Test
+    void logsNestedRootCauseStackTraceOnServerWithoutLeakingInProblemDetailResponse() throws Exception {
+        CapturedMvcResult result = performGetAndCaptureLogs("/test/boom-nested");
+
+        assertThat(result.status()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(result.contentType()).contains(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        JsonNode json = jsonMapper.readTree(result.body());
+        assertThat(json.get("code").asString()).isEqualTo("INTERNAL_ERROR");
+        assertThat(result.body()).doesNotContain(
+                "outer-wrapper-msg",
+                "SELECT secret_col",
+                "ServletException",
+                "SQLException",
+                "at vn.edu.hust"
+        );
+
+        List<ILoggingEvent> errorEvents = result.events().stream()
+                .filter(event -> Level.ERROR.equals(event.getLevel()))
+                .filter(event -> event.getFormattedMessage().contains("Unhandled server exception"))
+                .toList();
+        assertThat(errorEvents).hasSize(1);
+        ILoggingEvent errorEvent = errorEvents.getFirst();
+        assertThat(errorEvent.getThrowableProxy()).isNotNull();
+        String renderedThrowable = ThrowableProxyUtil.asString(errorEvent.getThrowableProxy());
+        assertThat(renderedThrowable)
+                .contains("ServletException")
+                .contains("outer-wrapper-msg")
+                .contains("ProbeController")
+                .contains("Caused by:")
+                .contains("SQLException")
+                .contains("SELECT secret_col FROM internal_audit");
+    }
+
+    private CapturedMvcResult performGetAndCaptureLogs(String uri) throws Exception {
+        if (!(LoggerFactory.getLogger(GlobalExceptionHandler.class) instanceof Logger logbackLogger)) {
+            fail("Expected Logback logger");
+            return new CapturedMvcResult(0, "", "", List.of());
+        }
+        ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
+        listAppender.start();
+        logbackLogger.addAppender(listAppender);
+        try {
+            MockHttpServletResponse response = mockMvc.perform(get(uri)).andReturn().getResponse();
+            String contentType = response.getContentType() == null ? "" : response.getContentType();
+            return new CapturedMvcResult(
+                    response.getStatus(),
+                    contentType,
+                    response.getContentAsString(),
+                    listAppender.list
+            );
+        } finally {
+            logbackLogger.detachAppender(listAppender);
+            listAppender.stop();
+        }
     }
 
     @Test
@@ -350,6 +415,20 @@ class ProblemDetailTest {
         @GetMapping("/boom")
         String boom() {
             throw new IllegalStateException("SELECT * FROM secret_table failed on jdbc:postgresql://db:5432");
+        }
+
+        @GetMapping("/boom-nested")
+        String boomNested() throws ServletException {
+            throw new ServletException(
+                    "outer-wrapper-msg",
+                    new SQLException("SELECT secret_col FROM internal_audit")
+            );
+        }
+    }
+
+    record CapturedMvcResult(int status, String contentType, String body, List<ILoggingEvent> events) {
+        CapturedMvcResult {
+            events = List.copyOf(events);
         }
     }
 

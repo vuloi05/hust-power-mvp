@@ -331,8 +331,12 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         // Never leak internal exception messages, stack traces, or SQL details to API callers.
-        log.error("Unhandled server exception type={} uri={}",
-                ex.getClass().getSimpleName(), request.getRequestURI());
+        log.error(
+                "Unhandled server exception type={} uri={}",
+                ex.getClass().getSimpleName(),
+                request.getRequestURI(),
+                ex
+        );
         ProblemDetail problem = writer.buildProblemDetail(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "INTERNAL_ERROR",
