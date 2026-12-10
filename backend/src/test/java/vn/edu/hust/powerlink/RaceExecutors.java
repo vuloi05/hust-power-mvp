@@ -12,12 +12,12 @@ import org.springframework.core.task.SimpleAsyncTaskExecutor;
  * can never be ready together and the race setup times out. One virtual thread per task removes that dependency on
  * the host core count.
  */
-final class RaceExecutors {
+public final class RaceExecutors {
 
     private RaceExecutors() {
     }
 
-    static Executor virtualThreadPerTask(String namePrefix) {
+    public static Executor virtualThreadPerTask(String namePrefix) {
         SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor(namePrefix + "-");
         executor.setVirtualThreads(true);
         return executor;

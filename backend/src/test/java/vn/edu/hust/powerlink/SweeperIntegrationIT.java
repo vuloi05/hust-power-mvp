@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -462,6 +463,7 @@ class SweeperIntegrationIT {
 
         CountDownLatch tx1LockedHold = new CountDownLatch(1);
         CountDownLatch tx2DoneHold = new CountDownLatch(1);
+        Executor holdLockExecutor = RaceExecutors.virtualThreadPerTask("sweeper-hold-lock");
         CompletableFuture<Void> tx1HoldFuture = CompletableFuture.supplyAsync(() -> {
             transactionTemplate.executeWithoutResult(status -> {
                 jdbcTemplate.queryForObject(
@@ -473,7 +475,7 @@ class SweeperIntegrationIT {
                 awaitLatch(tx2DoneHold);
             });
             return null;
-        });
+        }, holdLockExecutor);
 
         assertThat(tx1LockedHold.await(5, TimeUnit.SECONDS)).isTrue();
         int sweptHolds = holdExpirySweeper.sweepOnce();
@@ -532,6 +534,7 @@ class SweeperIntegrationIT {
 
         CountDownLatch tx1LockedDesk = new CountDownLatch(1);
         CountDownLatch tx2DoneDesk = new CountDownLatch(1);
+        Executor deskLockExecutor = RaceExecutors.virtualThreadPerTask("sweeper-desk-lock");
         CompletableFuture<Void> tx1DeskFuture = CompletableFuture.supplyAsync(() -> {
             transactionTemplate.executeWithoutResult(status -> {
                 jdbcTemplate.queryForObject(
@@ -543,7 +546,7 @@ class SweeperIntegrationIT {
                 awaitLatch(tx2DoneDesk);
             });
             return null;
-        });
+        }, deskLockExecutor);
 
         assertThat(tx1LockedDesk.await(5, TimeUnit.SECONDS)).isTrue();
         int sweptSessions = deskAutoResetSweeper.sweepOnce();

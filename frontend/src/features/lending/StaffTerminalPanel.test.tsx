@@ -486,8 +486,14 @@ describe('StaffTerminalPanel checkout confirmation modal & counter hold cancel',
     fireEvent.click(confirmBtn);
     await waitFor(() => {
       expect(rejectCheckoutResolve).not.toBeNull();
+      expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
     });
     expect(triggerFocusSpy).not.toHaveBeenCalled();
+
+    // Real browsers drop focus to <body> when the focused button becomes disabled; ensure
+    // focus is restored inside the modal once the 409 response settles.
+    (confirmBtn as HTMLButtonElement).blur();
+    expect(modal.contains(document.activeElement)).toBe(false);
 
     await act(async () => {
       rejectCheckoutResolve?.(
@@ -496,11 +502,13 @@ describe('StaffTerminalPanel checkout confirmation modal & counter hold cancel',
           { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
         ),
       );
-      await Promise.resolve();
     });
 
     expect(await screen.findByTestId('staff-confirm-checkout-error')).toBeTruthy();
-    expect(modal.contains(document.activeElement)).toBe(true);
+    await waitFor(() => {
+      expect((confirmBtn as HTMLButtonElement).disabled).toBe(false);
+      expect(modal.contains(document.activeElement)).toBe(true);
+    });
     expect(triggerFocusSpy).not.toHaveBeenCalled();
 
     // Force a parent re-render while modal remains open; focus must stay inside modal.

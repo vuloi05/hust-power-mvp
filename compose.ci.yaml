@@ -61,7 +61,7 @@ services:
       - hust_power_ci_m2_cache:/root/.m2
     environment:
       - TESTCONTAINERS_HOST_OVERRIDE
-      - JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC
+      - JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC -XX:ActiveProcessorCount=2
     command: mvn -B clean verify
 
   ci-docs:

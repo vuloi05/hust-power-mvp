@@ -20,25 +20,31 @@ import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.SocketFactory;
 import javax.net.ssl.SSLSocketFactory;
 import org.junit.jupiter.api.Test;
+import vn.edu.hust.powerlink.RaceExecutors;
 import vn.edu.hust.powerlink.config.PowerlinkMailProperties;
 
 class JdkSmtpMailSenderTest {
 
     private static final Clock FIXED_CLOCK =
             Clock.fixed(Instant.parse("2026-12-03T02:30:00Z"), ZoneOffset.UTC);
+    private static final Executor MOCK_SMTP_EXECUTOR =
+            RaceExecutors.virtualThreadPerTask("mock-smtp");
 
     @Test
     void sendsUtf8MailWithAuthPlainOverSmtpSocket()
             throws IOException, InterruptedException, ExecutionException, TimeoutException {
         String loopbackHost = InetAddress.getLoopbackAddress().getHostAddress();
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<List<String>> transcriptFuture =
-                    CompletableFuture.supplyAsync(() -> acceptAuthPlainSession(server));
+            CompletableFuture<List<String>> transcriptFuture = CompletableFuture.supplyAsync(
+                    () -> acceptAuthPlainSession(server),
+                    MOCK_SMTP_EXECUTOR
+            );
 
             PowerlinkMailProperties props = new PowerlinkMailProperties(
                     "smtp",
@@ -93,8 +99,10 @@ class JdkSmtpMailSenderTest {
             throws IOException, InterruptedException, ExecutionException, TimeoutException {
         String loopbackHost = InetAddress.getLoopbackAddress().getHostAddress();
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<List<String>> transcriptFuture =
-                    CompletableFuture.supplyAsync(() -> acceptAuthLoginSession(server));
+            CompletableFuture<List<String>> transcriptFuture = CompletableFuture.supplyAsync(
+                    () -> acceptAuthLoginSession(server),
+                    MOCK_SMTP_EXECUTOR
+            );
 
             PowerlinkMailProperties props = new PowerlinkMailProperties(
                     "smtp",
@@ -124,8 +132,10 @@ class JdkSmtpMailSenderTest {
             throws IOException, InterruptedException, ExecutionException, TimeoutException {
         String loopbackHost = InetAddress.getLoopbackAddress().getHostAddress();
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<List<String>> transcriptFuture =
-                    CompletableFuture.supplyAsync(() -> acceptStarttlsMissingSession(server));
+            CompletableFuture<List<String>> transcriptFuture = CompletableFuture.supplyAsync(
+                    () -> acceptStarttlsMissingSession(server),
+                    MOCK_SMTP_EXECUTOR
+            );
 
             PowerlinkMailProperties props = new PowerlinkMailProperties(
                     "smtp",
@@ -187,8 +197,10 @@ class JdkSmtpMailSenderTest {
             throws IOException, InterruptedException, ExecutionException, TimeoutException {
         String loopbackHost = InetAddress.getLoopbackAddress().getHostAddress();
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<List<String>> transcriptFuture =
-                    CompletableFuture.supplyAsync(() -> acceptTruncatedMultilineEhloSession(server));
+            CompletableFuture<List<String>> transcriptFuture = CompletableFuture.supplyAsync(
+                    () -> acceptTruncatedMultilineEhloSession(server),
+                    MOCK_SMTP_EXECUTOR
+            );
 
             PowerlinkMailProperties props = new PowerlinkMailProperties(
                     "smtp",
@@ -218,8 +230,10 @@ class JdkSmtpMailSenderTest {
             throws IOException, InterruptedException, ExecutionException, TimeoutException {
         String loopbackHost = InetAddress.getLoopbackAddress().getHostAddress();
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            CompletableFuture<List<String>> transcriptFuture =
-                    CompletableFuture.supplyAsync(() -> acceptQuitWithoutByeSession(server));
+            CompletableFuture<List<String>> transcriptFuture = CompletableFuture.supplyAsync(
+                    () -> acceptQuitWithoutByeSession(server),
+                    MOCK_SMTP_EXECUTOR
+            );
 
             PowerlinkMailProperties props = new PowerlinkMailProperties(
                     "smtp",
