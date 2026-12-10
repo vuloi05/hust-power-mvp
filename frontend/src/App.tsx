@@ -36,6 +36,7 @@ import {
   readOnboardingDismissed,
   writeOnboardingDismissed,
 } from './features/onboarding';
+import { SseSupersededNotice } from './features/lending/SseSupersededNotice';
 import { PinnedActiveBar } from './features/outlet-map/PinnedActiveBar';
 import {
   HeaderBar,
@@ -256,6 +257,11 @@ function WorkspaceShell({
       />
 
       <main id="main-content" className="pl-ws-main">
+        <SseSupersededNotice
+          isSuperseded={workspace.isLendingSseSuperseded}
+          onReconnect={workspace.reconnectLendingSse}
+        />
+
         {workspace.actionBanner && bannerMessage && (
           <div
             className={`pl-ws-action-banner ${

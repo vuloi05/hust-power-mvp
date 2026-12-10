@@ -111,6 +111,8 @@ function makeWorkspaceStub(): WorkspaceController {
     setActionBanner: vi.fn(),
     handleApiError: vi.fn().mockReturnValue(null),
     rateLimitRemainingSeconds: 0,
+    isLendingSseSuperseded: false,
+    reconnectLendingSse: vi.fn(),
   };
 }
 

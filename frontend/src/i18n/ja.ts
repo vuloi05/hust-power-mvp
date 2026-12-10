@@ -646,6 +646,10 @@ export const ja: TranslationDictionary = {
       `窓口 ${counterCode} で新しいバッテリー (${batterySerial}) に交換しました。`,
     sseToastLoanExtended: (counterCode) =>
       `窓口 ${counterCode} の貸出時間を延長しました。`,
+    sseSupersededMessage:
+      'リアルタイム更新は別のタブへ移動しました。15秒ごとの自動同期は継続しています。',
+    sseReconnectButton: '再接続',
+    sseSupersededRegionAria: '100W貸出リアルタイム接続ステータス',
   },
   staff: {
     title: '窓口スタッフ専用端末',
@@ -1198,6 +1202,7 @@ export const ja: TranslationDictionary = {
     subtitle: '表示名とアバター画像を管理します。学籍・権限情報は読み取り専用です。',
     avatarSectionTitle: 'アバター画像',
     avatarAlt: (displayName) => `${displayName}のアバター画像`,
+    avatarFallbackAlt: 'ユーザーのアバター画像',
     uploadAvatarButton: '画像をアップロード',
     uploadingAvatarButton: 'アップロード中...',
     removeAvatarButton: '画像を削除',

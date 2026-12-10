@@ -1,0 +1,71 @@
+/* Non-blocking inline notice shown when SSE live updates were superseded by another tab.
+ * Strictly uses --pl-* tokens from tokens.css (zero raw hex literals, zero caro/grid backgrounds).
+ */
+
+.pl-sse-superseded-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-2) var(--pl-space-3);
+  padding: var(--pl-space-2) var(--pl-space-3);
+  border-radius: var(--pl-radius-md);
+  border: 1px solid var(--pl-status-powerbank-ready-border);
+  background-color: var(--pl-status-powerbank-ready-bg);
+  color: var(--pl-status-powerbank-ready-fg);
+  font-size: var(--pl-text-xs);
+  line-height: var(--pl-leading-xs);
+  font-weight: 600;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pl-sse-superseded-copy {
+  display: flex;
+  flex: 1 1 200px;
+  align-items: flex-start;
+  gap: var(--pl-space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pl-sse-superseded-copy > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.pl-sse-superseded-copy > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-btn.pl-sse-superseded-btn {
+  flex-shrink: 0;
+  min-height: var(--pl-control-h);
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  padding: var(--pl-space-1) var(--pl-space-3);
+  border-radius: var(--pl-radius-pill);
+  white-space: normal;
+  text-align: center;
+  font-size: var(--pl-text-xs);
+  line-height: 1.35;
+}
+
+.pl-btn.pl-sse-superseded-btn > svg {
+  flex-shrink: 0;
+}
+
+.pl-btn.pl-sse-superseded-btn:focus-visible {
+  outline: 2px solid var(--pl-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  .pl-btn.pl-sse-superseded-btn {
+    min-height: var(--pl-touch-min);
+    padding: var(--pl-space-2) var(--pl-space-3);
+  }
+}

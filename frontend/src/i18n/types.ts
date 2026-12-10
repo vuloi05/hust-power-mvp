@@ -428,6 +428,9 @@ export interface TranslationDictionary {
     readonly sseToastLoanReturned: (counterCode: string) => string;
     readonly sseToastLoanSwapped: (batterySerial: string, counterCode: string) => string;
     readonly sseToastLoanExtended: (counterCode: string) => string;
+    readonly sseSupersededMessage: string;
+    readonly sseReconnectButton: string;
+    readonly sseSupersededRegionAria: string;
   };
   readonly staff: {
     readonly title: string;
@@ -904,6 +907,7 @@ export interface TranslationDictionary {
     readonly subtitle: string;
     readonly avatarSectionTitle: string;
     readonly avatarAlt: (displayName: string) => string;
+    readonly avatarFallbackAlt: string;
     readonly uploadAvatarButton: string;
     readonly uploadingAvatarButton: string;
     readonly removeAvatarButton: string;

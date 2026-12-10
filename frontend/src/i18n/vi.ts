@@ -647,6 +647,10 @@ export const vi: TranslationDictionary = {
       `Đã đổi sang pin mới (${batterySerial}) tại quầy ${counterCode}.`,
     sseToastLoanExtended: (counterCode) =>
       `Đã gia hạn thời gian mượn tại quầy ${counterCode}.`,
+    sseSupersededMessage:
+      'Cập nhật trực tiếp đã chuyển sang tab khác; hệ thống vẫn tự đồng bộ mỗi 15 giây.',
+    sseReconnectButton: 'Kết nối lại',
+    sseSupersededRegionAria: 'Thông báo trạng thái kết nối trực tiếp mượn pin 100W',
   },
   staff: {
     title: 'Thiết bị đầu cuối quầy trực (Nhân viên)',
@@ -1200,6 +1204,7 @@ export const vi: TranslationDictionary = {
     subtitle: 'Quản lý tên hiển thị và ảnh đại diện. Thông tin định danh học vụ được đồng bộ cố định.',
     avatarSectionTitle: 'Ảnh đại diện',
     avatarAlt: (displayName) => `Ảnh đại diện của ${displayName}`,
+    avatarFallbackAlt: 'Ảnh đại diện người dùng',
     uploadAvatarButton: 'Tải ảnh đại diện',
     uploadingAvatarButton: 'Đang tải ảnh...',
     removeAvatarButton: 'Xóa ảnh',

@@ -9,10 +9,11 @@ import {
   type RefObject,
 } from 'react';
 import type { AuthUser, UserRole } from '../../api/types';
+import { UserAvatar } from '../../components/Avatar';
 import { HustPowerLogo, Icon, type IconName } from '../../components/Icon';
 import { useI18n, type ThemeMode } from '../../i18n';
 import { Link, useLocation } from '../../router';
-import { getRoleHomeRoute, getUserInitials } from '../auth';
+import { getRoleHomeRoute } from '../auth';
 import {
   getTabStatusDescription,
   getTabStatusTone,
@@ -331,18 +332,14 @@ export function HeaderBar({
               }}
             >
               <span className="pl-ws-avatar-pill" aria-hidden="true">
-                {currentUser?.avatarUrl ? (
-                  <img
-                    src={currentUser.avatarUrl}
-                    alt={t.profile.avatarAlt(currentUser.displayName)}
-                    className="pl-ws-avatar-img"
-                    loading="lazy"
-                    decoding="async"
+                {currentUser ? (
+                  <UserAvatar
+                    avatarUrl={currentUser.avatarUrl}
+                    displayName={currentUser.displayName}
+                    username={currentUser.username}
+                    variant="pill"
+                    ariaHidden
                   />
-                ) : currentUser ? (
-                  <span className="pl-ws-avatar-initials">
-                    {getUserInitials(currentUser.displayName, currentUser.username)}
-                  </span>
                 ) : (
                   <Icon name="pl-menu" size={16} />
                 )}

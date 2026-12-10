@@ -647,6 +647,10 @@ export const en: TranslationDictionary = {
       `Swapped to fresh unit (${batterySerial}) at counter ${counterCode}.`,
     sseToastLoanExtended: (counterCode) =>
       `Loan duration extended at counter ${counterCode}.`,
+    sseSupersededMessage:
+      'Live updates moved to another tab; 15s fallback polling remains active.',
+    sseReconnectButton: 'Reconnect',
+    sseSupersededRegionAria: '100W lending live connection status',
   },
   staff: {
     title: 'Counter Staff Terminal',
@@ -1199,6 +1203,7 @@ export const en: TranslationDictionary = {
     subtitle: 'Update your display name and profile avatar. Academic identifiers are read-only.',
     avatarSectionTitle: 'Avatar',
     avatarAlt: (displayName) => `Profile avatar of ${displayName}`,
+    avatarFallbackAlt: 'User profile avatar',
     uploadAvatarButton: 'Upload avatar',
     uploadingAvatarButton: 'Uploading...',
     removeAvatarButton: 'Remove avatar',
