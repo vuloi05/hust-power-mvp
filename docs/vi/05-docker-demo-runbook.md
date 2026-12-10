@@ -370,12 +370,16 @@ flowchart LR
 
 1. **Khởi tạo VPS Lũy đẳng (`scripts/deploy/vps-setup.sh`)**: Cấu hình Ubuntu 24.04 (`x86_64`) với `unattended-upgrades`, UFW (`default deny incoming`, mở `22/tcp`, `80/tcp`, `443/tcp`), `fail2ban`, `/swapfile` dung lượng `4G` (`vm.swappiness=10`), Docker Engine + Compose v2 chính thức (xoay vòng log `json-file` `10m x 5`), tài khoản non-root `deploy` thuộc nhóm `docker`, bản clone HTTPS chỉ đọc tại `/opt/hust-power` cấu hình chỉ theo dõi nhánh `main` (`remote.origin.fetch` giới hạn vào `main`), các thư mục `/etc/hust-power/certs/`, `/var/www/certbot`, tệp `/opt/hust-power/.env` quyền `chmod 600` và bộ định thời sao lưu hàng ngày `hust-power-backup.timer`.
 2. **Chứng chỉ Let's Encrypt & Hook Gia hạn**: Xác minh bản ghi DNS `A` (`hustpower.id.vn`, `www.hustpower.id.vn`) trỏ đúng IPv4 của máy chủ, cấp chứng chỉ qua `certbot certonly` (`--webroot -w /var/www/certbot` hoặc `--standalone`), sao chép bản thực (dereference symlink) `fullchain.pem` (`0644`) và `privkey.pem` (`deploy:deploy` `0640`) vào `/etc/hust-power/certs/`, đồng thời cài đặt `/etc/letsencrypt/renewal-hooks/deploy/hust-power-reload.sh` (`cd /opt/hust-power` rồi `docker compose -p hust-power -f compose.yaml -f compose.prod.yaml exec -T tls-proxy nginx -s reload || true`) chạy tự động qua `certbot.timer`.
-3. **Triển khai Nguyên tử, Rào chắn `origin/main`, Kiểm tra Smoke, Dọn dẹp Image & Rollback Tự động (`scripts/deploy/deploy.sh`)**: Dùng `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` và `cd "${DEPLOY_DIR}"` (an toàn khi truyền qua `ssh ... bash -s`) dưới khóa độc quyền `flock` (`/var/lock/hust-power-deploy.lock`). Kiểm tra trước `.env` và tệp TLS, nạp `main` từ `origin`, **từ chối mọi commit SHA không thuộc lịch sử `origin/main` qua `git merge-base --is-ancestor <sha> origin/main`**, lưu `PREV_SHA`, gắn nhãn `:rollback` theo từng dịch vụ, chạy `./scripts/backup-db.sh` nếu `db` đang hoạt động, chuyển sang `TARGET_SHA`, build và khởi chạy `compose.yaml` + `compose.prod.yaml --wait`, kiểm tra 5 container `healthy` cùng smoke test HTTPS (`301` HTTP->HTTPS, header OWASP, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; hỗ trợ `--simulate-failure`), dọn image dư thừa nhưng giữ nguyên `:rollback` khi XANH, hoặc tự động khôi phục `PREV_SHA` + tag `:rollback` (`up -d --no-build --wait`), kiểm tra lại sức khỏe hệ thống và thoát mã khác `0` khi ĐỎ.
+3. **Triển khai Nguyên tử, Rào chắn `origin/main`, Đồng bộ SHA-256 `tls-proxy`, Kiểm tra Smoke, Dọn dẹp Image & Rollback Tự động (`scripts/deploy/deploy.sh`)**: Dùng `DEPLOY_DIR="${DEPLOY_DIR:-/opt/hust-power}"` và `cd "${DEPLOY_DIR}"` (an toàn khi truyền qua `ssh ... bash -s`) dưới khóa độc quyền `flock` (`/var/lock/hust-power-deploy.lock`). Kiểm tra trước `.env` và tệp TLS, nạp `main` từ `origin`, **từ chối mọi commit SHA không thuộc lịch sử `origin/main` qua `git merge-base --is-ancestor <sha> origin/main`**, lưu `PREV_SHA`, gắn nhãn `:rollback` theo từng dịch vụ, chạy `./scripts/backup-db.sh` nếu `db` đang hoạt động, chuyển sang `TARGET_SHA`, build và khởi chạy `compose.yaml` + `compose.prod.yaml --wait`. Ngay sau đó, hàm `sync_tls_proxy` đối chiếu SHA-256 của 2 tệp cấu hình mount đơn lẻ (`infra/nginx/vps-tls.conf` <-> `/etc/nginx/conf.d/default.conf` và `frontend/nginx.security-headers.conf` <-> `/etc/nginx/snippets/security-headers.conf`): nếu thiếu container hoặc lệch hash (tránh stale inode sau `git checkout --force`), script tự động chạy `up -d --no-deps --force-recreate --wait tls-proxy`; nếu khớp hoàn toàn, script chạy `exec -T tls-proxy nginx -s reload` (không dùng `|| true`, báo lỗi rõ khi thất bại). Tiếp theo kiểm tra 5 container `healthy` cùng smoke test HTTPS (`301` HTTP->HTTPS, header OWASP gồm `Content-Security-Policy` phải chứa `img-src 'self' data: blob: https://res.cloudinary.com`, khối `location = /api/v1/me/lending/events` trong `tls-proxy` phải bật `proxy_buffering off;`, `/actuator/health`, `/api/v1/ai/health`, `/api/v1/topology/buildings`; hỗ trợ `--simulate-failure`), dọn image dư thừa nhưng giữ nguyên `:rollback` khi XANH, hoặc tự động khôi phục `PREV_SHA` + tag `:rollback` (`up -d --no-build --wait` + `sync_tls_proxy`), kiểm tra lại sức khỏe hệ thống và thoát mã khác `0` khi ĐỎ.
 4. **Chính sách Flyway Forward-Only khi Rollback**: Các migration Flyway (`V1`..`V19` và `prod/V8`) tuyệt đối chỉ tiến (forward-only) và không bao giờ hạ cấp ngược. Rollback ứng dụng thông thường giữ nguyên trạng thái CSDL tương thích tiến; chỉ khi một bản phát hành sau tạo thay đổi cấu trúc phá vỡ tương thích ngược, quản trị viên mới khôi phục bản sao lưu trước deploy rồi mới chạy lại mã nguồn cũ:
 
    ```bash
    ./scripts/restore-db.sh backups/hust_power_<UTC_TIMESTAMP>.dump --prod --yes
    ```
+
+5. **Ghi chú Triển khai theo PR (PR-Level Deploy Notes)**:
+   - Mỗi PR chạm tới `infra/nginx/vps-tls.conf`, `frontend/nginx.security-headers.conf` hoặc `scripts/deploy/deploy.sh` phải chạy qua `scripts/ci/test-backup-restore.sh` (xác minh 4 kịch bản mock deploy: thay đổi cấu hình -> recreate `tls-proxy`, không đổi -> `nginx -s reload`, recreate lỗi -> rollback, thiếu CSP `https://res.cloudinary.com` -> fail + rollback).
+   - Pipeline CD vẫn chỉ triển khai từ `main` sau khi CI xanh; khi hợp nhất lên `main`, `deploy.sh` tự động xử lý recreate `tls-proxy` nếu các tệp mount đơn lẻ thay đổi mà không cần thao tác thủ công trên VPS.
 
 ```mermaid
 flowchart TB
@@ -386,13 +390,14 @@ flowchart TB
   DbUp -->|"Có"| Backup["Chạy ./scripts/backup-db.sh"]
   DbUp -->|"Không - deploy lần đầu"| BuildUp
   Backup --> BuildUp["git checkout TARGET_SHA + compose build + up -d --wait"]
-  BuildUp --> Smoke["Kiểm tra 5 container healthy + smoke HTTPS"]
+  BuildUp --> SyncTLS["sync_tls_proxy: khớp SHA-256 -> reload / lệch -> --force-recreate tls-proxy"]
+  SyncTLS --> Smoke["Kiểm tra 5 container healthy + smoke HTTPS + CSP Cloudinary + SSE proxy_buffering off"]
   Smoke --> Green{"Mọi kiểm tra XANH?"}
   Green -->|"Có"| Prune["Dọn image treo & cũ - giữ nguyên :rollback"]
   Prune --> Done(["Hoàn tất Deploy - exit 0"])
   Green -->|"Không"| HasPrev{"Có PREV_SHA / :rollback?"}
   HasPrev -->|"Không - lỗi lần đầu"| FailInit(["In chẩn đoán - exit 1"])
-  HasPrev -->|"Có"| Rollback["Checkout PREV_SHA + gắn lại :rollback sang :latest + up -d --no-build --wait"]
+  HasPrev -->|"Có"| Rollback["Checkout PREV_SHA + gắn lại :rollback sang :latest + up -d --no-build --wait + sync_tls_proxy"]
   Rollback --> SchemaNote["Lưu ý: Flyway forward-only - chỉ dùng restore-db.sh khi DDL phá vỡ tương thích"]
   SchemaNote --> VerifyRB["Kiểm tra lại health + smoke HTTPS"]
   VerifyRB --> FailRB(["Rollback Đạt - exit 1 để báo ĐỎ CD"])
