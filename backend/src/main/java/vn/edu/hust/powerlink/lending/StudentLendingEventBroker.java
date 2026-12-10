@@ -2,6 +2,8 @@ package vn.edu.hust.powerlink.lending;
 
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -11,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -25,11 +28,22 @@ public class StudentLendingEventBroker {
 
     private static final Logger log = LoggerFactory.getLogger(StudentLendingEventBroker.class);
     private static final String EVENT_NAME_LENDING_UPDATED = "lending-updated";
+    private static final String EVENT_NAME_SUPERSEDED = "superseded";
 
     private final ConcurrentHashMap<String, Deque<EmitterEntry>> emittersByStudent =
             new ConcurrentHashMap<>();
     private final AtomicLong emitterIdSeq = new AtomicLong(0L);
     private final AtomicLong eventIdSeq = new AtomicLong(0L);
+    private final Clock clock;
+
+    public StudentLendingEventBroker() {
+        this(Clock.systemUTC());
+    }
+
+    @Autowired
+    public StudentLendingEventBroker(Clock clock) {
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
 
     public SseEmitter subscribe(String studentCode) {
         String key = normalizeStudentCode(studentCode);
@@ -56,7 +70,7 @@ public class StudentLendingEventBroker {
         });
 
         for (SseEmitter oldEmitter : evicted) {
-            safeComplete(oldEmitter);
+            sendSupersededAndComplete(oldEmitter, key);
         }
 
         emitter.onCompletion(() -> removeEmitter(key, entry));
@@ -184,6 +198,30 @@ public class StudentLendingEventBroker {
 
     private static String normalizeStudentCode(String studentCode) {
         return studentCode == null ? "" : studentCode.trim();
+    }
+
+    private void sendSupersededAndComplete(SseEmitter oldEmitter, String studentCode) {
+        StudentLendingEventPayload payload = new StudentLendingEventPayload(
+                LendingEventType.SUPERSEDED,
+                studentCode,
+                null,
+                null,
+                null,
+                null,
+                Instant.now(clock)
+        );
+        String eventId = Long.toString(eventIdSeq.incrementAndGet());
+        try {
+            oldEmitter.send(
+                    SseEmitter.event()
+                            .id(eventId)
+                            .name(EVENT_NAME_SUPERSEDED)
+                            .data(payload, MediaType.APPLICATION_JSON)
+            );
+        } catch (IOException | IllegalStateException ex) {
+            log.debug("Failed to deliver superseded event before emitter completion: {}", ex.getMessage());
+        }
+        safeComplete(oldEmitter);
     }
 
     private static void safeComplete(SseEmitter emitter) {

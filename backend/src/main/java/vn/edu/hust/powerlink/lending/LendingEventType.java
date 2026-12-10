@@ -8,5 +8,6 @@ public enum LendingEventType {
     LOAN_EXTENDED,
     LOAN_RETURNED,
     LOAN_SWAPPED,
-    LOAN_OVERDUE
+    LOAN_OVERDUE,
+    SUPERSEDED
 }
