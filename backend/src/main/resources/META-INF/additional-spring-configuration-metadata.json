@@ -1,0 +1,10 @@
+{
+  "properties": [
+    {
+      "name": "powerlink.time.fixed-instant",
+      "type": "java.lang.String",
+      "description": "Optional ISO-8601 fixed instant for deterministic non-production Clock overrides.",
+      "defaultValue": ""
+    }
+  ]
+}

@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
@@ -743,6 +744,71 @@ class AuthAndSecurityIT {
         }
     }
 
+    @Test
+    void returnsProblemDetailWithoutWhitelabelOrStackTraceOnUnhandledErrors() {
+        byte[] notFoundBytes = restTestClient.get().uri("/api/v1/nonexistent-ui-page-r26")
+                .header(HttpHeaders.ACCEPT, "text/html,application/xhtml+xml")
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().value(HttpHeaders.CONTENT_TYPE,
+                        ct -> assertThat(ct).doesNotContain("text/html"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND")
+                .jsonPath("$.status").isEqualTo(404)
+                .returnResult()
+                .getResponseBody();
+        String notFoundBody = new String(Objects.requireNonNull(notFoundBytes), StandardCharsets.UTF_8);
+        assertThat(notFoundBody)
+                .contains("RESOURCE_NOT_FOUND")
+                .doesNotContain("<html", "Whitelabel Error Page", "<body>");
+
+        byte[] deniedRootBytes = restTestClient.get().uri("/nonexistent-ui-page-r26")
+                .header(HttpHeaders.ACCEPT, "text/html,application/xhtml+xml")
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().value(HttpHeaders.CONTENT_TYPE,
+                        ct -> assertThat(ct).doesNotContain("text/html"))
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED_STAFF")
+                .returnResult()
+                .getResponseBody();
+        String deniedRootBody = new String(
+                Objects.requireNonNull(deniedRootBytes),
+                StandardCharsets.UTF_8
+        );
+        assertThat(deniedRootBody)
+                .doesNotContain("<html", "Whitelabel Error Page", "<body>");
+
+        byte[] internalErrorBytes = restTestClient.get().uri("/api/v1/probe/unhandled-error")
+                .exchange()
+                .expectStatus().isEqualTo(500)
+                .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().value(HttpHeaders.CACHE_CONTROL, v -> assertThat(v).contains("no-store"))
+                .expectHeader().valueEquals("X-Content-Type-Options", "nosniff")
+                .expectHeader().valueEquals("X-Frame-Options", "DENY")
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("INTERNAL_ERROR")
+                .jsonPath("$.status").isEqualTo(500)
+                .returnResult()
+                .getResponseBody();
+        String internalErrorBody = new String(
+                Objects.requireNonNull(internalErrorBytes),
+                StandardCharsets.UTF_8
+        );
+        assertThat(internalErrorBody)
+                .contains("INTERNAL_ERROR")
+                .doesNotContain(
+                        "r26-internal-sql-leak-marker",
+                        "IllegalStateException",
+                        "RuntimeException",
+                        "at vn.edu.hust",
+                        "Whitelabel Error Page",
+                        "<html"
+                );
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     @RestController
     static class SecurityProbeControllerConfig {
@@ -770,6 +836,11 @@ class AuthAndSecurityIT {
                 Authentication authentication
         ) {
             return resolver.assertStudentScope(request, authentication, studentCode);
+        }
+
+        @GetMapping("/api/v1/probe/unhandled-error")
+        String unhandledErrorProbe() {
+            throw new IllegalStateException("r26-internal-sql-leak-marker");
         }
     }
 }

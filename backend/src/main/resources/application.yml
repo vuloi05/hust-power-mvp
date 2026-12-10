@@ -34,16 +34,17 @@ spring:
     multipart:
       max-file-size: 3MB
       max-request-size: 4MB
+  web:
+    error:
+      whitelabel:
+        enabled: false
+      include-message: never
+      include-binding-errors: never
+      include-stacktrace: never
+      include-exception: false
 
 server:
   port: 8080
-  error:
-    whitelabel:
-      enabled: false
-    include-message: never
-    include-binding-errors: never
-    include-stacktrace: never
-    include-exception: false
   compression:
     enabled: true
     min-response-size: 512
