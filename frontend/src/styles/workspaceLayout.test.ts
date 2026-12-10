@@ -389,4 +389,54 @@ describe('M6 Responsive CSS Layout Contracts', () => {
     const coarseBlock = normalizedCss.slice(coarseIdx, normalizedCss.indexOf('@media (max-width: 767px)', coarseIdx));
     expect(coarseBlock).toMatch(/\.pl-ws-menu-theme-switch,\s*\.pl-ws-account-menu \.pl-ws-dropdown-item\s*\{[^}]*min-height:\s*var\(--pl-touch-min\);/s);
   });
+
+  it('R26b T2: bounds .pl-ws-modal-backdrop grid track, .pl-profile-modal-card width without 100vw, and narrow-viewport avatar cropper', () => {
+    const normalizedCss = workspaceCss.replace(/\r\n/g, '\n');
+
+    const backdropMatch = normalizedCss.match(/\.pl-ws-modal-backdrop\s*\{[^}]*\}/s);
+    expect(backdropMatch).not.toBeNull();
+    expect(backdropMatch?.[0]).toContain('grid-template-columns: minmax(0, 1fr);');
+    expect(backdropMatch?.[0]).not.toMatch(/overflow-x\s*:\s*hidden/);
+
+    const modalCardMatch = normalizedCss.match(/\.pl-ws-modal-card\s*\{[^}]*\}/s);
+    expect(modalCardMatch).not.toBeNull();
+    expect(modalCardMatch?.[0]).toContain('min-width: 0;');
+    expect(modalCardMatch?.[0]).toContain('max-width: 100%;');
+
+    const profileCardMatch = normalizedCss.match(/\.pl-profile-modal-card\s*\{[^}]*\}/s);
+    expect(profileCardMatch).not.toBeNull();
+    expect(profileCardMatch?.[0]).toContain('width: min(600px, 100%);');
+    expect(profileCardMatch?.[0]).toContain('min-width: 0;');
+    expect(profileCardMatch?.[0]).toContain('max-width: 100%;');
+    expect(profileCardMatch?.[0]).not.toContain('100vw');
+
+    expect(normalizedCss).toMatch(/\.pl-profile-avatar-block\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+    expect(normalizedCss).toMatch(/\.pl-profile-avatar-actions\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+    expect(normalizedCss).toMatch(/\.pl-profile-avatar-btn-row\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+    expect(normalizedCss).toMatch(/\.pl-avatar-cropper\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+    expect(normalizedCss).toMatch(/\.pl-avatar-cropper-stage\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+    expect(normalizedCss).toMatch(
+      /\.pl-avatar-cropper-controls,\s*\.pl-avatar-cropper-actions,\s*\.pl-profile-actions\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s,
+    );
+    expect(normalizedCss).toMatch(/\.pl-avatar-zoom-range\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+    expect(normalizedCss).toMatch(/\.pl-auth-form\s*\{\s*min-width:\s*0;\s*max-width:\s*100%;\s*\}/s);
+
+    const cropperCanvasMatch = normalizedCss.match(/\.pl-avatar-cropper-canvas\s*\{[^}]*\}/s);
+    expect(cropperCanvasMatch).not.toBeNull();
+    expect(cropperCanvasMatch?.[0]).toContain('width: min(220px, 100%);');
+    expect(cropperCanvasMatch?.[0]).toContain('max-width: 100%;');
+    expect(cropperCanvasMatch?.[0]).toContain('height: auto;');
+    expect(cropperCanvasMatch?.[0]).toContain('aspect-ratio: 1 / 1;');
+
+    const narrowProfileStart = normalizedCss.indexOf('@media (max-width: 479px) {\n  .pl-ws-modal-backdrop:has(.pl-profile-modal-card)');
+    expect(narrowProfileStart).toBeGreaterThan(-1);
+    const narrowProfileEnd = normalizedCss.indexOf('.pl-profile-readonly-grid', narrowProfileStart);
+    expect(narrowProfileEnd).toBeGreaterThan(narrowProfileStart);
+    const narrowProfileSection = normalizedCss.slice(narrowProfileStart, narrowProfileEnd);
+    expect(narrowProfileSection).toContain('padding: var(--pl-space-3);');
+    expect(narrowProfileSection).toContain('padding: var(--pl-space-4);');
+    expect(narrowProfileSection).toMatch(
+      /\.pl-profile-modal-card \.pl-btn\s*\{[^}]*max-width:\s*100%;[^}]*white-space:\s*normal;[^}]*height:\s*auto;[^}]*text-align:\s*center;/s,
+    );
+  });
 });
