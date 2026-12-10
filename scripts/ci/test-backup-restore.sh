@@ -5,6 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}"
 
+# run-ci-docker.sh exports MSYS_NO_PATHCONV=1 for docker; with it Windows git.exe cannot resolve MSYS /tmp paths here.
+unset MSYS_NO_PATHCONV
+
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hust-power-backup-restore-test.XXXXXX")"
 cleanup() {
   rm -rf "${TMP_DIR}"
