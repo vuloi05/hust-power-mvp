@@ -151,7 +151,7 @@ Mọi phản hồi cấp phiên đều trả về `AuthResponse` (`{ token, expi
   - Yêu cầu `{ "currentPassword": "...", "newPassword": "<8..72, giữ nguyên khoảng trắng>" }` (tài khoản chưa có mật khẩu nội bộ nhận `409 PASSWORD_SETUP_REQUIRED`). Kiểm tra `currentPassword` hằng thời gian (`401 CURRENT_PASSWORD_INVALID`), chống tái sử dụng (`400 PASSWORD_REUSE`) & mật khẩu yếu (`400 PASSWORD_TOO_WEAK`), tăng `token_version`, thu hồi `user_refresh_tokens` và trả `200 AuthResponse` kèm cookie mới.
 - **Chính sách Mượn Pin & Sơ đồ Tầng Công khai**:
   - `GET /api/v1/lending/policy` -> `200 { allowedDurationsMinutes: [30, 60, 90, 120], defaultDurationMinutes: 120, maxLoanDurationMinutes: 120, extensionWindowMinutes: 5, loanReminderMinutes: 5 }` (`Cache-Control: no-cache, private` + `ETag`).
-  - `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse` (`rooms: RoomMapDetailResponse[]` cho toàn bộ phòng trên cùng tầng, phục vụ Level 3 ngay trong `SpatialStage` qua `FloorPlanWorld3D` / `FloorBlueprint2D`, `Cache-Control: no-cache, private` + `ETag`).
+  - `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse` (`rooms: RoomMapDetailResponse[]` cho toàn bộ phòng trên cùng tầng, phục vụ trạng thái Tập trung Tầng ở Cấp 2 ngay trong `SpatialStage` qua `FloorPlanWorld3D` / `FloorBlueprint2D`, `Cache-Control: no-cache, private` + `ETag`).
 - **Endpoint Tương thích ngược**:
   - `POST /api/v1/auth/staff-login` (`{ "username": "staff_d9", "password": "<mật-khẩu-env-hoặc-demo>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`). (Endpoint không mật khẩu `POST /api/v1/auth/student-session` đã được gỡ bỏ.)
 
@@ -250,7 +250,7 @@ Xác định ca học hiện tại từ `Clock` (`Asia/Ho_Chi_Minh`) và trả v
 
 ### 4.1 `GET /api/v1/topology/buildings` -> `200 BuildingSummary[]`
 
-Trả về đầy đủ **14 tòa nhà HUST** (`D9`, `TC`, `D4`, `TQB` với `powerLinkEnabled: true`; `C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8`, `B1` với `powerLinkEnabled: false`):
+Trả về đầy đủ **14 tòa nhà HUST** (`D9`, `TC`, `D4`, `TQB` với `powerLinkEnabled: true, viewOnly: false`; `C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6` (`floors: 4`), `D7`, `D8`, `B1` với `powerLinkEnabled: false, viewOnly: true`), kèm danh sách chức năng từng tầng `floorFunctions: BuildingFloorSummaryDto[]` (`floorNumber`, `functionCode`, `labelVi/En/Ja`, `hasVerifiedRooms`, `verificationNoteVi/En/Ja`):
 
 ```json
 [
@@ -262,36 +262,58 @@ Trả về đầy đủ **14 tòa nhà HUST** (`D9`, `TC`, `D4`, `TQB` với `po
     "zone": "SOUTHEAST_LECTURE",
     "powerLinkEnabled": true,
     "floors": 5,
-    "mapX": 18.0,
-    "mapZ": 10.0,
-    "footprintW": 16.0,
-    "footprintD": 7.5,
-    "height": 5.0,
+    "mapX": -13.3,
+    "mapZ": 15.4,
+    "footprintW": 15.1,
+    "footprintD": 4.6,
+    "height": 3.9,
     "silhouetteType": "LECTURE_SLAB_HIGHLIGHT",
     "architecturalCues": "5-story lecture slab paired behind TQB with D7",
-    "architecturalCueKeys": ["d9_south_slab", "d9_t1_counter"],
+    "architecturalCueKeys": ["building.d9.cue_lecture_slab", "building.d9.cue_large_halls"],
     "totalDesks": 88,
     "availablePortsCount": 34,
-    "nearbyCountersCount": 1
+    "nearbyCountersCount": 1,
+    "viewOnly": false,
+    "floorFunctions": [
+      {
+        "floorNumber": 1,
+        "functionCode": "LENDING_COUNTER",
+        "labelVi": "Quầy D9-T1 & Giảng đường tầng 1",
+        "labelEn": "D9-T1 Counter & Floor 1 Lecture Halls",
+        "labelJa": "D9-T1貸出カウンター・1階講義室",
+        "hasVerifiedRooms": true,
+        "verificationNoteVi": null,
+        "verificationNoteEn": null,
+        "verificationNoteJa": null
+      }
+    ]
   }
 ]
 ```
 
-### 4.2 `GET /api/v1/rooms`
+### 4.2 `GET /api/v1/rooms` -> `200 RoomsResponse`
 
-Tham số truy vấn: `buildingCode`, `shiftCode`, `onlyAvailable`, `minFreePorts` (`>= 1`), `outletType` (`TWO_PIN` | `THREE_PIN` | `USB_C`), `query` (tìm kiếm mã phòng). Giá trị lọc không hợp lệ (ví dụ `minFreePorts < 1` hoặc `outletType` không thuộc danh sách) trả về `400 Bad Request` (`VALIDATION_ERROR` kèm `violations`). Mỗi `RoomSummary` bao gồm `totalDesks`, `availableDesks` (`availableDesksCount`), `freePorts`, `totalPorts` và `outletTypes`.
+Tham số truy vấn: `buildingCode`, `shiftCode`, `onlyAvailable`, `minFreePorts` (`>= 1`), `outletType` (`TWO_PIN` | `THREE_PIN` | `USB_C`), `query` (tìm kiếm mã phòng). Giá trị lọc không hợp lệ (ví dụ `minFreePorts < 1` hoặc `outletType` không thuộc danh sách) trả về `400 Bad Request` (`VALIDATION_ERROR` kèm `violations`). Mỗi `RoomSummaryResponse` bao gồm `capacitySeats` (có thể `null` cho phòng văn phòng/lab không có số chỗ công khai), `totalDesks`, `availableDesks` (`availableDesksCount`), `freePorts`, `totalPorts`, `outletTypes`, `isEstimated`, `viewOnly` và `sourceRef`.
 
-- **Tự động dự phòng khi `BETWEEN_SHIFTS`**: Khi tham số `shiftCode` bị bỏ trống trong khung giờ `BETWEEN_SHIFTS`, backend tự động phân giải tình trạng phòng theo `nextShiftCode` (`CA_1` vào ban đêm, `CA_2` lúc `09:15–09:20`, v.v.) và trả về `resolvedShiftCode` + `previewNextShift: true` để bản demo buổi tối/đêm luôn có dữ liệu sống động.
-- **Chuẩn hóa Mã phòng HUST**: Tự động chuẩn hóa các biến thể (`D3,5-201` <-> `D3-5-201`, `C7-E301`, `B1-301a`, `TQB-P301` -> `TQB-301`). Truy vấn mã phòng thuộc tòa nhà ngữ cảnh (`D3,5-201`, `C7-E301`, `B1-301a`) sẽ trả về `contextualGuidance` (`requestedQuery`, `normalizedCode`, `landmarkBuildingCode`, `landmarkNameVi/En/Ja`, `nearestActiveBuildingCode`, `guidanceVi/En/Ja`, `distanceMeters`, `walkMinutes`) kèm danh sách `rooms` của tòa Hust Power gần nhất thay vì lỗi `404` mơ hồ.
+- **Loại trừ Phòng Chỉ xem khỏi Bộ lọc Ổ cắm (`excludedViewOnlyCount`)**: Khi duyệt thông thường không bật bộ lọc khả dụng (`onlyAvailable=false`, không truyền `minFreePorts`/`outletType`), API trả về đầy đủ cả `127` phòng PowerLink lẫn `183` phòng chỉ xem có nguồn xác thực (`viewOnly: true`, `0` bàn, `0` cổng). Khi bật bất kỳ bộ lọc ổ cắm nào, truy vấn SQL cưỡng chế `b.powerlink_enabled = TRUE AND r.view_only = FALSE` và trả về số phòng chỉ xem bị loại trừ trong `excludedViewOnlyCount` để giao diện giải thích trung thực thay vì gán nhầm là "hết ổ".
+- **Tự động dự phòng khi `BETWEEN_SHIFTS`**: Khi tham số `shiftCode` bị bỏ trống trong khung giờ `BETWEEN_SHIFTS`, backend tự động phân giải tình trạng phòng theo `nextShiftCode` (`CA_1` vào ban đêm, `CA_2` lúc `09:15–09:20`, v.v.) và trả về `resolvedShiftCode` + `previewNextShift: true`.
+- **Chuẩn hóa & Tra cứu Không phân biệt Hoa Thường (`RoomCodeNormalizer` + `idx_rooms_upper_code`)**: Tự động chuẩn hóa các biến thể (`D3,5-201` -> `D3-5-201`, `TQB-P301` -> `TQB-301`, `C7-614m` -> `C7-614M`, `B1-301a`, `B1-HOI-TRUONG`) và đối chiếu qua `UPPER(r.code) = UPPER(:roomCode)` trên chỉ mục hàm `idx_rooms_upper_code`. Truy vấn tòa nhà hoặc phòng ngữ cảnh (`C1`..`B1`) trả về chính các phòng `viewOnly: true` đã xác thực của tòa đó kèm `contextualGuidance` (`requestedQuery`, `normalizedCode`, `landmarkBuildingCode`, `landmarkNameVi/En/Ja`, `nearestActiveBuildingCode`, `guidanceVi/En/Ja`, `distanceMeters`, `walkMinutes`). (Lưu ý `C7-E301` không có nguồn công khai nên không seed.)
 
-### 4.3 `GET /api/v1/rooms/{roomCode}/map?shiftCode=` -> `200 RoomMapDetail` | `400 Bad Request` | `404 Not Found`
+### 4.3 `GET /api/v1/rooms/{roomCode}/map?shiftCode=` -> `200 RoomMapDetailResponse` | `400 Bad Request` | `404 Not Found`
 
-Trả về:
+Áp dụng cho cả `310` phòng thuộc toàn bộ `14` tòa nhà (tra cứu không phân biệt hoa thường):
 
-- `room`: `{ code, nameVi, nameEn, nameJa, buildingCode, floorNumber, roomProfile, capacitySeats, layoutWidth, layoutHeight, noiseLevel, hasNearWindow }`
-  (`roomProfile`: `LECTURE_TIERED` | `CLASSROOM_COMPACT` | `LIBRARY_STUDY` | `LIBRARY_GROUP`)
-- `desks`: `DeskNode[]` (`id`, `deskCode`, `gridX`, `gridY`, `elevationLevel`, `zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`, `hasOutlet`, `status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`, `totalPorts`, `freePorts`, `outletTypes`, `extensionCordRecommended`, `activeHolderMasked`, `lastVerifiedAt`, `ports`: `OutletPort[]`)
-- `nearbyAvailableRooms`: `RoomSummary[]` (các phòng gần nhất cùng tầng hoặc cùng tòa còn ổ trống).
+- `room`: `{ code, nameVi, nameEn, nameJa, buildingCode, floorNumber, roomProfile, capacitySeats, layoutWidth, layoutHeight, noiseLevel, hasNearWindow, isEstimated, viewOnly, sourceRef }`
+  (`roomProfile`: `LECTURE_TIERED` | `CLASSROOM_COMPACT` | `LIBRARY_STUDY` | `LIBRARY_GROUP` | `OFFICE_LAB` | `AUDITORIUM`; `capacitySeats` có thể `null`).
+- `desks`: `DeskNode[]` (`id`, `deskCode`, `gridX`, `gridY`, `elevationLevel`, `zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`, `hasOutlet`, `status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`, `totalPorts`, `freePorts`, `outletTypes`, `extensionCordRecommended`, `activeHolderMasked`, `lastVerifiedAt`, `ports`: `OutletPort[]`). Luôn là `[]` đối với phòng `viewOnly: true`.
+- `nearbyAvailableRooms`: `RoomSummaryResponse[]` (các phòng gần nhất còn ổ trống cùng tầng/tòa đối với tòa PowerLink, hoặc từ tòa PowerLink gần nhất đối với phòng chỉ xem).
+- `viewOnly`: `boolean` và `contextualGuidance`: `ContextualRoomGuidanceResponse | null` (được điền khi `viewOnly: true`).
+
+### 4.3a `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse`
+
+Mở cho toàn bộ **14 tòa nhà** (`400 VALIDATION_ERROR` nếu `floorNumber < 1`; `404 RESOURCE_NOT_FOUND` nếu mã tòa không tồn tại hoặc `floorNumber > floorCount`), bảo toàn `Cache-Control: no-cache, private` + `ETag` (`304`) và bộ nhớ đệm Caffeine:
+
+- Trả về `{ buildingCode, floorNumber, resolvedShiftCode, previewNextShift, rooms: RoomMapDetailResponse[], viewOnly, floorMeta: BuildingFloorSummaryDto, contextualGuidance }` phục vụ luồng Tập trung Tầng (`/map/:buildingCode/floor/:n`). Đối với tầng chưa có phòng xác thực (`floorMeta.hasVerifiedRooms === false`), `rooms` là `[]` và `floorMeta.verificationNoteVi/En/Ja` cung cấp thông điệp trung thực để UI hiển thị trạng thái chưa có dữ liệu phòng xác thực.
 
 ### 4.4 Thao tác Bàn học & Phiên đang Ngồi của Sinh viên (`STUDENT` hoặc `ADMIN`, Bảo vệ IDOR)
 
@@ -375,8 +397,11 @@ Cả 8 endpoint `/api/v1/admin/**` chỉ cho phép `ROLE_ADMIN` (`401` nếu ch�
 Được định tuyến qua Nginx (`proxy_buffering off` cho SSE) trước `/api/*`:
 
 - **`GET /api/v1/ai/health`** (Công khai) -> `200 { status, service: "ai-service", timestamp }` (chỉ trả trạng thái; không tiết lộ nhà cung cấp, model hay số lượng key).
-- **`POST /api/v1/ai/chat`** (Bắt buộc JWT/cookie đã xác thực -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; trả `401 UNAUTHORIZED_STAFF` khi chưa xác thực hoặc JWT giả mạo/hết hạn; `[TARGET]` gắn `Cache-Control: no-store` và `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Trả JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) hoặc SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`). Mọi kiểm thử tự động và `/browser` PHẢI dùng mock/fake (`npm run test:mock`, `pytest` fake) và TUYỆT ĐỐI KHÔNG spam upstream LLM thật.
-- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Chỉ người dùng đã xác thực (`401 UNAUTHORIZED_STAFF` khi chưa đăng nhập, `403` IDOR, `409` xác nhận lặp/hết hạn; `[TARGET]` gắn `Cache-Control: no-store`). Thực thi hành động đã xác nhận qua `backend` bằng cơ chế chuyển tiếp token Zero-Trust.
+- **`POST /api/v1/ai/chat`** (Bắt buộc JWT/cookie đã xác thực -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; trả `401 UNAUTHORIZED_STAFF` khi chưa xác thực hoặc JWT giả mạo/hết hạn; `[TARGET]` gắn `Cache-Control: no-store` và `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Trả JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `cards`, `usage`) hoặc SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`).
+  - **Chất lượng trả lời & Khử rò rỉ (`T5`)**: `prompts.py` truyền `displayName` thật từ phiên xác thực (bỏ qua lời chào nếu rỗng hoặc khớp `G_[0-9a-fA-F]+`), cưỡng chế tra cứu công cụ đọc (`get_my_lending_status`, `get_my_active_desk`, `list_counters`) cho câu hỏi trạng thái, và áp dụng bộ lọc `sanitize_assistant_reply` + `StreamingDeltaSanitizer` (bộ đệm lookahead `64` ký tự) để chặn hoàn toàn tên công cụ nội bộ, cú pháp pseudo-call, câu dẫn gọi hàm và mã `G_*` khỏi luồng `delta` và văn bản `reply` cuối (vẫn giữ `toolsUsed` trong JSON cho telemetry và nhãn thu gọn phía client).
+  - **Hợp đồng Thẻ Xem trước Không Bí mật (`T6`, Chỉ `ROLE_STUDENT`)**: Khi trả lời trạng thái giữ/mượn hoặc xác nhận hành động (`create_hold_5m`, `extend_loan`), sự kiện `done` (và JSON phản hồi) phát trường `cards` gồm các thẻ định kiểu `HOLD_QR` (`{ type: "HOLD_QR", holdId, pickupCode, counterCode, counterName, status, needExtensionCord, requestedLoanMinutes, heldAt, expiresAt }`) và `LOAN_TIMER` (`{ type: "LOAN_TIMER", loanId, counterCode, counterName, batterySerial, batteryChargePercent, hasExtensionCord, status, checkedOutAt, dueAt, extensionCount, maxExtensions }`). Tuyệt đối **không bao gồm** `qrPayload`, `hmac`, `token`, `secret` hay mã phiên (`_FORBIDDEN_SECRET_KEYS`); luôn trả `[]` cho `ROLE_STAFF` và `ROLE_ADMIN`.
+  - Mọi kiểm thử tự động và `/browser` PHẢI dùng mock/fake (`npm run test:mock`, `pytest` fake) và TUYỆT ĐỐI KHÔNG spam upstream LLM thật.
+- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Chỉ người dùng đã xác thực (`401 UNAUTHORIZED_STAFF` khi chưa đăng nhập, `403` IDOR, `409` xác nhận lặp/hết hạn; `[TARGET]` gắn `Cache-Control: no-store`). Thực thi hành động đã xác nhận qua `backend` bằng cơ chế chuyển tiếp token Zero-Trust; `/actions/confirm` trả kèm `cards` cho `ROLE_STUDENT` và lưu vào `ai_messages.cards` (làm sạch lại qua `sanitize_cards_for_principal` khi đọc `/history`).
 - **`GET/PUT /api/v1/ai/admin/config`**, **`GET /api/v1/ai/admin/router-status`**, **`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> Chỉ `ROLE_ADMIN` (`403` nếu khác vai trò).
 
 ---
@@ -387,14 +412,15 @@ Lược đồ DDL và dữ liệu mẫu DML được tách bạch theo quy ướ
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql` (phiên bản lẻ `V1, V3, V5...`, chỉ chứa DDL): hợp nhất toàn bộ `20` bảng, khóa ngoại, ràng buộc `CHECK`, `27` chỉ mục từng phần/duy nhất/bao phủ `INCLUDE` tường minh, và `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` bổ sung chỉ mục duy nhất từng phần `ux_power_loans_active_battery` (tổng `28` chỉ mục) và `5` ràng buộc `CHECK` thứ tự thời gian (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql` (phiên bản chẵn `V2, V4, V6...`, chỉ chứa DML): hợp nhất dữ liệu mẫu ban đầu (`14` tòa nhà, `5` `class_shifts`, `17` `rooms`, `287` `desks` với quy tắc `CENTER_NO_OUTLET` gắn `extension_cord_recommended = TRUE`, `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` với `TQB-T4 = 0/10`, `46` `battery_units` dùng `-07` `CHARGING` để giữ nguyên tồn kho `AVAILABLE`, `1` `staff_users` + `13` `app_users` mang sentinel `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, `rtk_stats(id=1)`).
-- Quy tắc bất biến sau hợp nhất: mọi migration đã áp dụng (`V1`–`V19` và `prod/V8`) tuyệt đối bất biến. Thay đổi DDL tiến theo phiên bản lẻ (`schema/V5__performance_indexes.sql`, `schema/V7__r13_hardening.sql`, `schema/V9__r14_hardening.sql`, `schema/V11__r19_profile_and_lending_duration.sql`, `schema/V13`, `V15`, `V17`, và `schema/V19` gỡ bỏ hoàn toàn bảng tạm OAuth/OIDC cũ, các cột định danh bên ngoài trên `app_users`, đồng thời thu hẹp `chk_app_users_auth_provider` về duy nhất `'LOCAL'` với tổng cộng **`21` bảng**), dữ liệu seed/backfill theo phiên bản chẵn (`seed/V6`, `seed/V10`, `seed/V14`, và `seed/V18` dọn sạch bản ghi chỉ dùng đăng nhập ngoài trước khi áp dụng `schema/V19`), và dọn dữ liệu demo trong production qua `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (chỉ bật trong `application-prod.yml`).
+- Quy tắc bất biến sau hợp nhất: mọi migration đã áp dụng (`V1`–`V22` và `prod/V8`) tuyệt đối bất biến. Thay đổi DDL tiến theo phiên bản lẻ (`schema/V5`, `V7`, `V9`, `V11`, `V13`, `V15`, `V17`, `V19` chốt `LOCAL` với `21` bảng, `V21` thêm `rooms.is_estimated`, và Round 27 **`schema/V23__r27_building_floors_and_ai_cards.sql`** nâng lên **`22` bảng**: tạo bảng `building_floors` kèm `idx_building_floors_building_floor`, thêm `rooms.view_only`, `rooms.source_ref`, cho phép `rooms.capacity_seats` NULL kèm `chk_rooms_capacity_seats`, mở rộng `chk_rooms_room_profile` với `OFFICE_LAB` & `AUDITORIUM`, thêm `idx_rooms_upper_code` trên `UPPER(code)`, và thêm `ai_messages.cards JSONB NOT NULL DEFAULT '[]'::jsonb`). Dữ liệu seed/backfill tiến theo phiên bản chẵn (`seed/V6`, `V10`, `V14`, `V18`, `V22` hoàn thiện `127` phòng PowerLink, và Round 27 **`seed/V24__r27_contextual_building_floors.sql`** sửa `D6.floor_count = 4, height = 4.0`, seed `86` dòng `building_floors` (`60` đã xác minh + `26` chưa xác minh) và `183` phòng ngữ cảnh `view_only = TRUE` với `0` bàn/`0` ổ cắm -> **`310` phòng toàn trường**). Dọn dữ liệu demo trong production qua `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (chỉ bật trong `application-prod.yml`).
 
-### 7.1 Các Bảng Chính, Người dùng, Token, Bảng AI & Cột Không gian (`schema/V1`)
+### 7.1 Các Bảng Chính, Người dùng, Token, Bảng AI & Cột Không gian (`schema/V1`–`V23`)
 
 | Bảng | Cột khóa & Ràng buộc Miền nghiệp vụ |
 | --- | --- |
-| `buildings` | `id`, `code` (UNIQUE), `name_vi`, `name_en`, `name_ja`, `zone`, **`powerlink_enabled`**, **`map_x`**, **`map_z`**, **`footprint_w`**, **`footprint_d`**, **`floor_count`**, `height`, **`silhouette_type`**, `architectural_cues`. |
-| `rooms` | `id`, `building_id` (FK), `code` (UNIQUE), `name_vi`, `name_en`, `name_ja`, `floor_number`, **`room_profile`**, `capacity_seats`, `layout_width`, `layout_height`, `noise_level`, `has_near_window`. |
+| `buildings` | `id`, `code` (UNIQUE), `name_vi`, `name_en`, `name_ja`, `zone`, **`powerlink_enabled`**, **`map_x`**, **`map_z`**, **`footprint_w`**, **`footprint_d`**, **`floor_count`** (`D6 = 4`), `height`, **`silhouette_type`**, `architectural_cues`. |
+| `building_floors` | `id`, `building_id` (FK `ON DELETE CASCADE`), `floor_number` (`1..30`, `uq_building_floors_building_floor`), `function_code` (`LECTURE` \| `LENDING_COUNTER` \| `LIBRARY_STUDY` \| `LAB_RESEARCH` \| `ADMIN_OFFICE` \| `AUDITORIUM` \| `MIXED_ACADEMIC` \| `UNVERIFIED`), `label_vi/en/ja`, `has_verified_rooms`, `verification_note_vi/en/ja` (`schema/V23`). |
+| `rooms` | `id`, `building_id` (FK), `code` (UNIQUE), `name_vi`, `name_en`, `name_ja`, `floor_number`, **`room_profile`** (`LECTURE_TIERED` \| `CLASSROOM_COMPACT` \| `LIBRARY_STUDY` \| `LIBRARY_GROUP` \| `OFFICE_LAB` \| `AUDITORIUM`), `capacity_seats` (nullable, `chk_rooms_capacity_seats`), `layout_width`, `layout_height`, `noise_level`, `has_near_window`, **`is_estimated`** (`V21`), **`view_only`** (`V23`), **`source_ref`** (`V23`). |
 | `desks` | `id`, `room_id` (FK), `desk_code`, `grid_x`, `grid_y`, **`elevation_level`**, `zone`, `has_outlet`, `status`, `total_ports`, `free_ports`, `extension_cord_recommended`, `last_verified_at`, `CHECK (free_ports >= 0 AND free_ports <= total_ports)`. |
 | `outlet_ports` | `id`, `desk_id` (FK), `port_index`, `outlet_type` (`TWO_PIN` \| `THREE_PIN` \| `USB_C`), `status`. |
 | `class_shifts` | `id`, `code` (UNIQUE: `CA_1`..`CA_4`, `SELF_STUDY`), `name_vi`, `name_en`, `name_ja`, `start_time`, `end_time`, `sort_order`. |
@@ -409,15 +435,15 @@ Lược đồ DDL và dữ liệu mẫu DML được tách bạch theo quy ướ
 | `password_reset_tokens` | `id`, `user_id` (FK `ON DELETE CASCADE`), `token_hash` (SHA-256 hex, UNIQUE), `created_at`, `expires_at`, `used_at`, `attempts` (`>= 0`), `max_attempts` (`5`, `CHECK (attempts <= max_attempts)`), `chk_password_reset_expiry` (`expires_at > created_at`). |
 | `email_verification_tokens` | `id`, `user_id` (FK `ON DELETE CASCADE`), `token_hash` (SHA-256 hex, UNIQUE), `created_at`, `expires_at`, `used_at`, `chk_email_verification_expiry` (`expires_at > created_at`) (`schema/V13`). |
 | `ai_config` & `rtk_stats` | Bảng cấu hình đơn (`id = 1`) cho runtime AI (`primary_provider IN ('groq','openrouter','orcarouter')`, `groq_model*`, `orcarouter_model*`, `openrouter_model*`, `reasoning_effort`, `temperature`, `max_tokens`, `max_tool_steps`, `guest_chat_enabled` mặc định `FALSE`, `student_auto_tools_enabled`, `rtk_compression_enabled`, `rate_limit_rpm_*`, `custom_system_notes`) và bộ đếm tích lũy `rtk_stats`. |
-| `ai_conversations`, `ai_messages` & `ai_usage_logs` | Chuỗi hội thoại theo người dùng (`username`, `user_role`, `language`), các lượt tin nhắn (`pending_action` JSONB, `tools_used`, `state_changed`, `links`) và nhật ký telemetry 9Router (`provider`, `model`, `key_slot`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `rtk_chars_saved`, `latency_ms`, `status`, `failover_used`). |
+| `ai_conversations`, `ai_messages` & `ai_usage_logs` | Chuỗi hội thoại theo người dùng (`username`, `user_role`, `language`), các lượt tin nhắn (`pending_action` JSONB, `cards` JSONB mặc định `'[]'::jsonb` qua `V23`, `tools_used`, `state_changed`, `links`) và nhật ký telemetry 9Router (`provider`, `model`, `key_slot`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `rtk_chars_saved`, `latency_ms`, `status`, `failover_used`). |
 
 > **Kiểm tra Bao phủ Không gian**: Toàn bộ 9 cột không gian 3D HUST bắt buộc (`map_x`, `map_z`, `footprint_w`, `footprint_d`, `floor_count`, `silhouette_type`, `powerlink_enabled`, `room_profile`, `elevation_level`) khớp 1:1 với `DESIGN_DIRECTION.md § 5`.
 
-### 7.2 Dữ liệu Seed & Tài khoản Demo (`seed/V2` + `StaffBootstrapInitializer`)
+### 7.2 Dữ liệu Seed & Tài khoản Demo (`seed/V2` + `V22` + `V24` + `StaffBootstrapInitializer`)
 
-- **14 Tòa nhà**: 4 tòa kích hoạt Hust Power (`D9`, `TQB`, `D4`, `TC`) + 10 tòa ngữ cảnh (`C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8`, `B1`) với đúng tọa độ `HUST_CAMPUS_3D`.
+- **14 Tòa nhà & `86` Tầng (`building_floors`)**: 4 tòa kích hoạt PowerLink (`D9`, `TQB`, `D4`, `TC`) + 10 tòa ngữ cảnh chỉ xem (`C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6` `4` tầng, `D7`, `D8`, `B1`) với đúng tọa độ `HUST_CAMPUS_3D`; `60` tầng có phòng xác thực và `26` tầng chưa có dữ liệu phòng công khai.
 - **5 Ca học**: `CA_1`, `CA_2`, `CA_3`, `CA_4`, `SELF_STUDY`.
-- **17 Phòng, `287` Bàn & `288` Cổng ổ cắm**: Đủ `17` phòng (`D9-201`, `D9-302`, `D9-306`, `D9-401`, `D9-501`, `D4-201`, `D4-302`, `D4-402`, `TC-204`, `TC-301`, `TC-402`, `TQB-301`, `TQB-302`, `TQB-303`, `TQB-401`, `TQB-402`, `TQB-501`) bao phủ `WALL_OUTLET`, `WINDOW_OUTLET`, `CENTER_NO_OUTLET` (`extension_cord_recommended = TRUE`), ổ hỏng `MAINTENANCE`, `1` `desk_session` đang mở và cả 4 loại `roomProfile`.
+- **`310` Phòng (`127` PowerLink + `183` Chỉ xem), Bàn & Cổng ổ cắm**: `127` phòng tại `D9` (`37`), `D4` (`28`), `TC` (`43`), `TQB` (`19`) (`17` phòng đo thực địa + `110` phòng R25 với bàn/ổ cắm đầy đủ `WALL_OUTLET`, `WINDOW_OUTLET`, `CENTER_NO_OUTLET` và cả 4 `roomProfile`) cùng **`183` phòng chỉ xem có nguồn xác thực** (`C1`: `32`, `C2`: `5`, `C7`: `6`, `D3`: `14`, `D3-5`: `8`, `D5`: `18`, `D6`: `20`, `D7`: `26`, `D8`: `32`, `B1`: `22`, `0` bàn, `0` ổ cắm, bao gồm `OFFICE_LAB` với `capacity_seats = NULL` và `B1-HOI-TRUONG` `AUDITORIUM`).
 - **5 Quầy Mượn pin & `46` Viên pin**: `D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4` (`TQB-T4 = 0/10` phục vụ kiểm thử gợi ý quầy thay thế), `3` `power_holds`, `4` `power_loans` (lịch sử `RETURNED` cho `20235768`/`20225678`, `ACTIVE` cho `20215432`, `OVERDUE` cho `20245123` dùng pin `-07` `CHARGING` nên không làm lệch tồn kho `AVAILABLE`), và `4` `desk_reports` (`2` `'OPEN'`, `1` `'RESOLVED'`, `1` `'DISMISSED'`).
 - **Tài khoản Demo (vô hiệu hóa ở `prod` khi `HUST_POWER_DEMO_SEED_AUTH_ENABLED=false`)**:
   - `seed/V2` khởi tạo toàn bộ `13` tài khoản `app_users` (`staff_*`, `counter_staff`, sinh viên, `admin_hust`) với `password_hash = '!BOOTSTRAP_PENDING!'` (không bao giờ lưu hash BCrypt yếu trong SQL).
@@ -443,16 +469,19 @@ Lược đồ DDL và dữ liệu mẫu DML được tách bạch theo quy ướ
   - `idx_power_holds_expiry` (`status = 'HELD'`), `idx_desk_sessions_autoreset` (`status = 'ACTIVE'`), `idx_power_loans_due` (`status = 'ACTIVE'`)
   - `idx_rooms_building_cover`, `idx_desks_room_cover`, `idx_counters_building_cover` (chỉ mục bao phủ `INCLUDE` phục vụ Index-Only Scan)
   - `idx_ai_conversations_user_updated` (`INCLUDE`), `idx_ai_messages_conv_created`, `idx_ai_usage_logs_created_cover` (`INCLUDE`), `idx_ai_usage_logs_role_created`, `idx_ai_usage_logs_provider_model_created`
-- **Chỉ mục Hiệu năng Round 11 (`[TARGET]`, `schema/V5__performance_indexes.sql`)**:
+- **Chỉ mục Hiệu năng Round 11 & Round 27 (`schema/V5` + `schema/V23`)**:
   - `idx_outlet_ports_desk_cover` trên `outlet_ports (desk_id, port_index) INCLUDE (outlet_type, status, id)`
   - `idx_power_loans_active_counter_checkout` trên `power_loans (counter_id, checked_out_at DESC, id DESC) WHERE status IN ('ACTIVE', 'OVERDUE')`
   - `idx_power_holds_active_qr_lower` trên `power_holds (LOWER(qr_payload)) WHERE status = 'HELD'`
-- **Xác minh**: Các truy vấn nóng và điều kiện quét của sweeper vượt qua `EXPLAIN (ANALYZE, BUFFERS)` trên PostgreSQL `18.7` thực tế.
+  - `idx_building_floors_building_floor` trên `building_floors (building_id, floor_number) INCLUDE (function_code, label_vi, label_en, label_ja, has_verified_rooms, verification_note_vi, verification_note_en, verification_note_ja)` (`V23`)
+  - `idx_rooms_upper_code` trên `rooms (UPPER(code))` phục vụ tra cứu phòng không phân biệt hoa thường (`V23`)
+- **Xác minh**: Các truy vấn nóng trên `310` phòng và `86` `building_floors` (bao gồm `Index Only Scan` trên `idx_building_floors_building_floor`, `idx_rooms_upper_code`, `idx_rooms_building_cover`) vượt qua `EXPLAIN (ANALYZE, BUFFERS)` trên PostgreSQL `18.7` thực tế.
 
-### 7.4 Sơ đồ Quan hệ Thực thể Đầy đủ (`21` Bảng: `schema/V1` + `schema/V13` + `schema/V19`)
+### 7.4 Sơ đồ Quan hệ Thực thể Đầy đủ (`22` Bảng: `schema/V1`–`schema/V23`)
 
 ```mermaid
 erDiagram
+  buildings ||--o{ building_floors : "khai_bao_tang"
   buildings ||--o{ rooms : "chứa"
   buildings ||--o{ lending_counters : "đặt"
   rooms ||--o{ desks : "gồm"
@@ -481,11 +510,20 @@ erDiagram
     boolean powerlink_enabled
     integer floor_count
   }
+  building_floors {
+    bigint id PK
+    bigint building_id FK
+    integer floor_number
+    varchar function_code
+    boolean has_verified_rooms
+  }
   rooms {
     bigint id PK
     bigint building_id FK
     varchar code UK
     varchar room_profile
+    boolean view_only
+    varchar source_ref
   }
   desks {
     bigint id PK
@@ -603,6 +641,7 @@ erDiagram
     uuid conversation_id FK
     varchar role
     jsonb pending_action
+    jsonb cards
   }
   ai_usage_logs {
     bigint id PK
@@ -611,7 +650,39 @@ erDiagram
     varchar provider
     varchar status
   }
+  room_cameras {
+    bigint id PK
+    bigint room_id FK
+    varchar camera_code UK
+    varchar source_kind
+    boolean is_demo
+    boolean enabled
+  }
+  vision_desk_states {
+    bigint id PK
+    bigint desk_id FK
+    bigint camera_id FK
+    varchar vision_status
+    double confidence
+    timestamptz observed_at
+  }
+  vision_audit_events {
+    bigint id PK
+    bigint camera_id FK
+    varchar actor_username
+    varchar action
+    timestamptz created_at
+  }
 ```
+
+### 6.2 Endpoint Giám sát Phòng học bằng AI Thị giác (`Round 28`, Cookie-Only)
+
+- **`GET /api/v1/rooms/{roomCode}/camera` -> `200 RoomCameraMetadataResponse` (`401` nếu chưa xác thực)**: Chỉ chấp nhận cookie `HUST_POWER_SESSION` (trình duyệt hoặc phiên đã đăng nhập). Trả về `roomCode`, `cameraCode`, `sourceKind` (`DEMO`), `isDemo`, `blurEnforced`, `enabled`, `healthStatus`, `loopDurationMs`, `loopEpochAt`, `serverNow`, `privacyNotice`, `disclaimerLabel` (`"Video minh họa"`), `streamUrl`, `eventsUrl`, và danh sách `overlays` gồm tọa độ đa giác chuẩn hóa `[0..1]` (`polygonNormalized`) gắn với từng `deskId`, `deskCode`, `visionStatus`, `effectiveStatus`, `provenance` (`CAMERA` | `STUDENT` | `ADMIN` | `NONE`).
+- **`GET /api/v1/rooms/{roomCode}/camera/stream` -> `200` / `206 Partial Content` (`video/mp4`)**: Proxy phát video demo theo chuẩn `HTTP Range` (`Accept-Ranges: bytes`, `Cache-Control: private, no-store`), bắt buộc xác thực qua cookie (tuyệt đối từ chối truyền token qua query string `?token=`). Nếu `enabled = false`, tính năng vision tắt hoặc nguồn không phải `DEMO` khi chưa đáp ứng làm mờ bắt buộc, trả về `503 Service Unavailable` (`VISION_UNAVAILABLE` / `VISION_NON_DEMO_REFUSED`).
+- **`GET /api/v1/rooms/{roomCode}/events` (`text/event-stream`, Cookie-Only)**: Kênh SSE theo phòng (`vision-desk-update`, `camera-status-update`, heartbeat định kỳ) cập nhật trạng thái từng bàn theo thời gian thực tới `RoomCameraPanel` và `OutletMapWorkspace`.
+- **`POST /api/v1/admin/cameras/{roomCode}/toggle` (`ROLE_ADMIN`, `403` cho `STUDENT`/`STAFF`)**: Bật/tắt camera phòng học (`{ "enabled": boolean }`), ghi `vision_audit_events` và phát sự kiện SSE `camera-status-update`.
+- **Pipeline nội bộ `POST /api/v1/internal/vision/observations`** (`X-Vision-Secret` HMAC): Tiếp nhận kết quả suy luận `D-FINE-N` (cưỡng chế chống giả mạo thời gian phát `observedAt` & làm sạch `confidence`), cập nhật `vision_desk_states` theo thứ tự ưu tiên dung hợp: `MAINTENANCE` > `STUDENT` check-in > `CAMERA`.
+- **Di trú `V25` & `V26`**: `schema/V25__r28_vision_cameras_and_desk_state.sql` tạo 3 bảng `room_cameras`, `vision_desk_states`, `vision_audit_events`; `seed/V26__r28_demo_camera_seed.sql` nạp camera demo `CAM-D4-201` cho phòng `D4-201` kèm trạng thái ban đầu `UNKNOWN` và bản ghi kiểm toán khởi tạo.
 
 ---
 

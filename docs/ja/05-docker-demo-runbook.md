@@ -1,3 +1,4 @@
+<!-- cspell:words onnx -->
 # 05 — Docker Compose スタック・本番VPS構築・デモ手順書（`docs/ja/05-docker-demo-runbook.md`）
 
 **ナビゲーション**: [README](../../README.md) | [01. 製品仕様書](01-product-specification.md) | [02. アーキテクチャ・バックエンド](02-architecture-and-backend.md) | [03. API・データベース設計](03-api-and-database.md) | [04. フロントエンド3D・UI設計](04-frontend-3d-and-design.md) | **05. Dockerデモ手順書** | [English Baseline](../en/05-docker-demo-runbook.md)
@@ -214,13 +215,13 @@ curl -sSI http://localhost:3000/ | grep -i permissions-policy
 
 ブラウザで `http://localhost:3000` または `http://127.0.0.1:3000`（既定で `/map` の公開読み取り専用画面が開き、`AiRobotTrigger` と `AiAssistantDrawer` は `/map`・`/lending`・`/staff`・`/admin` へログイン後にのみ表示されます）を開き、以下の手順で一連の体験を実演します：
 
-### パート A — 本番準拠認証（`/login`）・メール認証（`/verify-email`）・パスワード再設定（`/forgot-password`）・4階層デュアル2D/3Dマップ
+### パート A — 本番準拠認証（`/login`）・メール認証（`/verify-email`）・パスワード再設定（`/forgot-password`）・3階層＋フロアフォーカス デュアル2D/3Dマップ
 
 1. **中央単一カード・メール認証付き登録・パスワード再設定（`/login`, `/verify-email`, `/forgot-password`）**: クリーンな本番カード（`HustPowerLogo`・学生向けプレースホルダー）を確認し、`[ログイン | クイック登録]` タブを切替（`^20[1-3][0-9]{5}$`、`@sis.hust.edu.vn`、および `+tag` 除去後のメールローカル部に学籍番号下6桁を含むことを検証）。登録後に均一な `201` `pendingVerification` 応答から `/verify-email` で認証し、「**パスワードをお忘れですか？**」から `/forgot-password` へ遷移（認証済み学生で再設定コード発行 -> ローカル `sandboxPreviewCode` 取得 -> 新パスワード設定 -> 旧セッション失効確認および再ログイン成功）を実行します。
 2. **ミニマルヘッダーとデュアル `'3d'` / `'2d'` 空間ステージ**: コンパクトな **言語ドロップダウン**（`VI`/`EN`/`JA`）、**テーマアイコンスイッチ**（`role="switch"`）、統合 **アカウント/ユーティリティメニュー**（`HealthBadge` は `down` 時のみ上部に表示）を確認し、**17教室**を擁する4対応棟（`D9`・`TC`・`D4`・`TQB`）と周辺10棟を **3D Campus** / **2D Blueprint** で切り替えます。
 3. **周辺棟ガード誘導**: `C7` または `C1` をクリックして建築情報カードを表示し、**1タップジャンプ** で `D9` へ遷移します（`searchQuery` がクリアされることを確認）。
 4. **3言語切替・テーマ・4チャネル色覚バリアフリー凡例**: 言語ドロップダウンで `vi` -> `en` -> `ja`、アイコンスイッチでライト <-> ダークを切り替え、アカウントメニューから **4チャネル凡例** および **3ステップ簡単ガイド** を開きます。
-5. **4階層ドリルダウン（`キャンパス -> 建物 -> 階 -> 教室`）・対話型カウンター＆教室2D/3Dブループリント**: `/map` -> `/map/D9`（第2階層フロア選択） -> `/map/D9/floor/4`（第3階層 `FloorBlueprint2D` / `FloorPlanWorld3D` で廊下向き扉と貸出カウンターを配置） -> `/map/D9/D9-401` または `/map/TQB/TQB-501` へ進み（または第2・第3階層内の貸出カウンターをクリックして `/lending` へ選択状態で遷移）、`onlyAvailable` と `minFreePorts >= 2` で絞り込み、**チェックイン**、折りたたみ式 `DeskInspectorDrawer` 現場報告フォーム、1タップ **「Rời chỗ」（離席する）** を実演します。
+5. **3階層＋フロアフォーカスドリルダウン（`キャンパス -> 建物 -> フロアフォーカス -> 教室`）・対話型カウンター＆教室2D/3Dブループリント**: `/map` -> `/map/D9`（第2階層フロア選択） -> `/map/D9/floor/4`（第2階層フロアフォーカスサブ状態 `FloorBlueprint2D` / `FloorPlanWorld3D` で廊下向き扉と貸出カウンターを配置） -> `/map/D9/D9-401` または `/map/TQB/TQB-501`（第3階層教室設計図）へ進み（または第2階層・フロアフォーカス内の貸出カウンターをクリックして `/lending` へ選択状態で遷移）、`onlyAvailable` と `minFreePorts >= 2` で絞り込み、**チェックイン**、折りたたみ式 `DeskInspectorDrawer` 現場報告フォーム、1タップ **「Rời chỗ」（離席する）** を実演します。
 
 ### パート B — 学生側 100W 5分間クイック予約＆最寄りカウンター案内（`/lending`）
 
@@ -273,7 +274,7 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 ### 6.2 TLS証明書・`compose.prod.yaml`・`infra/nginx/vps-tls.conf`
 
 1. `fullchain.pem` と `privkey.pem` を `./infra/nginx/certs/` に配置します（または `HUST_POWER_TLS_CERT_DIR=/etc/letsencrypt/live/<your-domain>` および `HUST_POWER_ACME_WEBROOT=/var/www/certbot` を指定）。
-2. `compose.prod.yaml` は `db`・`backend`・`ai-service`・`frontend` に `ports: !reset []` を適用し（`db` は内部 `expose: ["5432"]` を維持）`0.0.0.0` への直接公開を遮断して、`tls-proxy`（`nginx:1.30.8-alpine3.24`）のみを `80` / `443` で公開します。HTTP->HTTPS `301` リダイレクト、`/healthz`、`/.well-known/acme-challenge/`、TLS `1.2`/`1.3`、HSTS、OWASP `security-headers.conf`、SSE `/api/v1/ai/` ルーティング、および `backend:8080` への `/api/`・`/actuator/health` 直接プロキシを行います。
+2. `compose.prod.yaml` は `db`・`backend`・`ai-service`・`vision-service`・`frontend` に `ports: !reset []` を適用し（`db` は内部 `expose: ["5432"]` を維持）`0.0.0.0` への直接公開を遮断します。既定では `vision-service` を `profiles: ["vision"]` 配下に置き（`2 vCPU / 2-4 GiB RAM` VPS ではデフォルト無効、`--profile vision` と `HUST_POWER_VISION_ENABLED=true` 指定時のみ起動）、`tls-proxy`（`nginx:1.30.8-alpine3.24`）のみを `80` / `443` で公開します。HTTP->HTTPS `301` リダイレクト、`/healthz`、`/.well-known/acme-challenge/`、TLS `1.2`/`1.3`、HSTS、OWASP `security-headers.conf`、SSE `/api/v1/ai/` ルーティング、および `backend:8080` への `/api/`・`/actuator/health` 直接プロキシを行います。
 3. 本番VPSスタックの起動・更新：
 
    ```bash
@@ -311,7 +312,7 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 
 ### 6.4 ローカル Docker CI ゲートと Pre-Push フック（`compose.ci.yaml`・`scripts/ci/run-ci-docker.*`・`.githooks/pre-push`）
 
-1. **分離された CI Compose スタック（`compose.ci.yaml`、`name: hust-power-ci`）**: ローカルの `hust-power` スタックおよび `hust_power_pgdata` に一切触れず、固定コンテナ群（5つのJSワークスペースすべてに匿名 `node_modules` ボリュームを分離した `ci-node` `node:26.13.1-alpine3.24`、`ci-python` `python:3.12.16-slim-bookworm`、`/var/run/docker.sock` と `hust_power_ci_m2_cache` をマウントした `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine`、および `ci-docs` `node:26.13.1-alpine3.24`）内で検証スイート全体を実行します。
+1. **分離された CI Compose スタック（`compose.ci.yaml`、`name: hust-power-ci`）**: ローカルの `hust-power` スタックおよび `hust_power_pgdata` に一切触れず、固定コンテナ群（5つのJSワークスペースすべてに匿名 `node_modules` ボリュームを分離した `ci-node` `node:26.13.1-alpine3.24`、`ci-python` `python:3.12.16-slim-bookworm`（`ai-service`）、`ci-vision` `python:3.12.16-slim-bookworm`（モデル・動画ダウンロード無しの `vision-service` 用 `ruff + mypy + pytest`）、`/var/run/docker.sock` と `hust_power_ci_m2_cache` をマウントした `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine`、および `ci-docs` `node:26.13.1-alpine3.24`）内で検証スイート全体を実行します。
 2. **ワンコマンド ローカル Docker CI**:
 
    ```bash
@@ -324,8 +325,8 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    ./scripts/ci/run-ci-docker.ps1
    ```
 
-   フェイルファスト順で以下を実行します：`.gemini` == `.claude`（`18/18` SHA-256）一致検証および追跡対象シークレット／禁止ファイル検査 -> `packages` + `frontend`（`tsc`・`eslint --max-warnings=0`・`svgo:check`・`test`・`build`） -> `e2e`（`typecheck`・`lint`・`test:mock`） -> `ai-service`（`ruff check .`・`mypy app`・`pytest -q`） -> `backend`（Testcontainers `postgres:18.7-alpine3.24` による `mvn -B clean verify`） -> ドキュメント検証（`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`） -> 本番イメージビルド検証（`docker compose -f compose.yaml -f compose.prod.yaml build`） -> `hust-power-ci` クリーンアップ。
-3. **実 LLM 呼び出しゼロ**: `compose.ci.yaml`、`scripts/ci/run-ci-docker.*`、`.githooks/pre-push` のいずれも `GROQ_API_KEY*`・`OPENROUTER_API_KEY*`・`ORCAROUTER_API_KEY*` を渡さず、すべての AI／E2E 検証をモック／フェイク（`npm run test:mock`・`pytest` フェイク）のみで完結させます。
+   フェイルファスト順で以下を実行します：`.gemini` == `.claude`（`18/18` SHA-256）一致検証および追跡対象シークレット／禁止ファイル検査 -> `packages` + `frontend`（`tsc`・`eslint --max-warnings=0`・`svgo:check`・`test`・`build`） -> `e2e`（`typecheck`・`lint`・`test:mock`） -> `ai-service`（`ruff check .`・`mypy app`・`pytest -q`） -> `vision-service`（`ruff check .`・`mypy app`・`pytest -q` 合成フィクスチャ検証） -> `backend`（Testcontainers `postgres:18.7-alpine3.24` による `mvn -B clean verify`） -> ドキュメント検証（`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`） -> 本番イメージビルド検証（`docker compose -f compose.yaml -f compose.prod.yaml build`） -> `hust-power-ci` クリーンアップ。
+3. **実 LLM 呼び出しゼロ・実カメラゼロ**: `compose.ci.yaml`、`scripts/ci/run-ci-docker.*`、`.githooks/pre-push` のいずれも `GROQ_API_KEY*`・`OPENROUTER_API_KEY*`・`ORCAROUTER_API_KEY*`・`.onnx` 重み・`.mp4` 動画を渡さず、すべての AI・Vision・E2E 検証をモック／合成フィクスチャのみで完結させます。
 4. **バージョン管理された Pre-Push フック**: クローンごとに1度有効化し、`git push` 前にシークレット検査・`.gemini`/`.claude` 一致確認・ローカル Docker CI を自動実行します：
 
    ```bash

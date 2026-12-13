@@ -4,7 +4,7 @@
 - **Primary Users**: HUST IT and engineering students (`STUDENT`), lending counter staff (`STAFF`), and system administrators (`ADMIN`) across `D9`, `TC`, `D4`, and `Tạ Quang Bửu Library` (`TQB`) on `375px` mobile, `768px` tablet, `1024–1366px` laptop, and `1440–1920px+` external desktop displays.
 - **Languages**: Trilingual live UI (`vi` default with full Vietnamese diacritics, `en`, `ja`).
 - **Governing Rules & Skills**: `.gemini/rules/06-ui-ux-and-design-system.md`, `.gemini/skills/ui-ux-design/SKILL.md`, `.gemini/skills/custom-icon-design/SKILL.md`.
-- **Scope Note (Round 3–24 Overhaul)**: Rebranded **Hust Power** design specification — clean minimalist surfaces with **mandatory global ban on caro/grid/checkerboard/graph-paper backgrounds** (`antiCaroGuard.test.ts`), calibrated W3C DTCG `v2.0.0` tokens (`--pl-brand-accent`, `--pl-max-workspace: 1840px`), Round 11 compact desktop density (`--pl-control-h: 38px`, `--pl-control-compact-h: 34px` on `pointer: fine` `>= 768px` with `>= 44px` preserved on mobile/coarse pointers and `/login` isolated), TopCV-inspired pill/card/stepper polish (`--pl-radius-card: 12px`, `--pl-radius-pill: 999px`, `--pl-duration-hover: 160ms`, `--pl-shadow-hover`), recalculated 26-pair Light/Dark WCAG 2.2 AA contrast, self-hosted `@fontsource/*` static emission (`build.assetsInlineLimit: 0`), Dual **2D Architectural Blueprint** + **Realistic HUST 3D** 4-level spatial drill-down (`HUST_CAMPUS_3D`: `Campus -> Building -> Floor -> Room` with `dvh` stage sizing & `computeBoundingBoxCameraFit`) with direct `'2d'` WebGL fallback, `1920x1080` + compact `375x812` layouts, shared WAI-ARIA APG Select-Only `<Select>` control, `motion/react` choreography (including non-blocking `BrandIntroSplash` hidden under `prefers-reduced-motion: reduce`), 4-channel color-blind legend, bespoke Tier-2 **`HustPowerLogo`** (`mark`, `lockup`, `splash`) + `favicon.svg`, Round 4–24 Local Auth & Email Verification Polish (`/login`, `/verify-email`, `/forgot-password`), and authenticated-only Big-Tech AI popup & sculpted 3D robot launcher.
+- **Scope Note (Round 3–24 Overhaul)**: Rebranded **Hust Power** design specification — clean minimalist surfaces with **mandatory global ban on caro/grid/checkerboard/graph-paper backgrounds** (`antiCaroGuard.test.ts`), calibrated W3C DTCG `v2.0.0` tokens (`--pl-brand-accent`, `--pl-max-workspace: 1840px`), Round 11 compact desktop density (`--pl-control-h: 38px`, `--pl-control-compact-h: 34px` on `pointer: fine` `>= 768px` with `>= 44px` preserved on mobile/coarse pointers and `/login` isolated), TopCV-inspired pill/card/stepper polish (`--pl-radius-card: 12px`, `--pl-radius-pill: 999px`, `--pl-duration-hover: 160ms`, `--pl-shadow-hover`), recalculated 26-pair Light/Dark WCAG 2.2 AA contrast, self-hosted `@fontsource/*` static emission (`build.assetsInlineLimit: 0`), Dual **2D Architectural Blueprint** + **Realistic HUST 3D** 3-level spatial drill-down with Level 2 Floor Focus (`HUST_CAMPUS_3D`: `Campus -> Building Cutaway -> Floor Focus -> Room` with `dvh` stage sizing & `computeBoundingBoxCameraFit`) with direct `'2d'` WebGL fallback, `1920x1080` + compact `375x812` layouts, shared WAI-ARIA APG Select-Only `<Select>` control, `motion/react` choreography (including non-blocking `BrandIntroSplash` hidden under `prefers-reduced-motion: reduce`), 4-channel color-blind legend, bespoke Tier-2 **`HustPowerLogo`** (`mark`, `lockup`, `splash`) + `favicon.svg`, Round 4–24 Local Auth & Email Verification Polish (`/login`, `/verify-email`, `/forgot-password`), and authenticated-only Big-Tech AI popup & sculpted 3D robot launcher.
 
 ---
 
@@ -606,52 +606,46 @@ To satisfy WCAG 2.2 SC 1.4.1 under **Protanopia**, **Deuteranopia**, **Tritanopi
 
 ---
 
-## 5. 4-Level Interactive HUST 3D Spatial Architecture (`HUST_CAMPUS_3D`)
+## 5. 3-Level Interactive HUST 3D Spatial Architecture w/ Floor Focus (`HUST_CAMPUS_3D`)
 
-### 5.1 Coordinate System, Streets, Gates & Landmarks
+### 5.1 Coordinate System, Streets, Gates, Landmarks & T3 Campus Assets
 
-- **Right-Handed 3D Space**: `X` runs West -> East (`-62..+62`), `Z` runs North -> South (`-62..+62`), `1 unit ≈ 4.2m` (~26 ha HUST campus), `Y` elevation `1 floor ≈ 1.0 unit`.
+- **Right-Handed 3D Space (`hustCampusLayout.ts`)**: `X` runs West -> East (`-68..+68`), `Z` runs North -> South (`-64..+64`, `HUST_CAMPUS_BOUNDS`, `1 unit = 6.0 m`, ~26 ha HUST campus), `Y` elevation `1 floor ≈ 0.8 unit`.
 - **5 Street Axes**:
-  - `Đại Cồ Việt` (`NORTH`, `[-64, -56] -> [64, -56]`)
-  - `Giải Phóng` (`WEST`, `[-56, -64] -> [-56, 64]`)
-  - `Trần Đại Nghĩa` (`EAST`, `[56, -64] -> [56, 64]`)
-  - `Tạ Quang Bửu` (`INTERNAL_SOUTH`, `[-56, 24] -> [56, 24]`)
-  - `Lê Thanh Nghị` (`SOUTH`, `[-64, 57] -> [64, 57]`)
-- **3 Gates & 3 Campus Landmarks**:
-  - `Cổng Parabol` (`[-50, -34]` on Giải Phóng — recessed `~20m` inside the campus boundary reflecting the Nov 2026 preservation relocation), `Cổng Số 1 Đại Cồ Việt` (`[-12, -53]`), `Cổng Trần Đại Nghĩa` (`[53, -8]`).
-  - `Quảng trường C1` (`[-16, -34]`), `Hồ Tiền` (`[-10, -8]`), `Sân vận động Bách Khoa` (`[-8, 40]`).
+  - `Đại Cồ Việt` (`NORTH`), `Giải Phóng` (`WEST`), `Trần Đại Nghĩa` (`EAST`), `Tạ Quang Bửu` (`INTERNAL_SOUTH`), `Lê Thanh Nghị` (`SOUTH`), rendered with sidewalks, curbs, `CROSSWALK_ANCHORS`, kerb ramps, `16` bollards (`HUST_SIDEWALK_BOLLARDS`), and `8` wayfinding poles (`HUST_WAYFINDING_POLES`).
+- **3 Gates, Perimeter & 3 Campus Landmarks**:
+  - `Cổng Parabol` (`[-53.5, -6.8]` on Giải Phóng — equipped with guard booth, barrier arms, and `createGateTotemTexture` totems), `Cổng Số 1 Đại Cồ Việt` (`[-30.5, -52.5]`), `Cổng Trần Đại Nghĩa` (`[11.0, -6.5]`), set inside `HUST_PERIMETER_FENCE_SEGMENTS` + `HUST_GATE_OPENINGS` across 4 OSM boundary zones (`central-west`, `east-b1`, `southeast-tc`, `stadium-complex`).
+  - `Quảng trường C1` (`[-30.6, -29.4]` with non-grid staggered running-bond stone paving `plazaStoneTex`), `Hồ Tiền` (`[-26.8, 10.1]` with stepped limestone bank), `Sân vận động Bách Khoa` (`[51.3, 45.2]` with goalposts & track rails), `3` covered parking sheds (`HUST_PARKING_ZONES`), `2` enclosed sports courts (`HUST_SPORTS_COURTS` with hoops & slatted net), and `44` instanced surrounding urban context blocks (`HUST_URBAN_CONTEXT_BLOCKS` via `UrbanContextBlocksMesh`, `castShadow={false}`).
 
-### 5.2 14 Buildings: 4 Live Hust Power Active (`powerLinkEnabled`) vs 10 Contextual HUST Landmarks
+### 5.2 14 Buildings: 4 Live Hust Power Active (`powerLinkEnabled`) vs 10 Contextual View-Only Landmarks
 
-| Code | Status (`powerLinkEnabled`) | Position `[x, z]` | Footprint `[w, d]` & Floors | Silhouette Type | Live Counters & Sample Rooms |
+| Code | Status (`powerLinkEnabled`) | Position `[x, z]` | Footprint `[w, d]` & Floors | Silhouette Type | Live Counters & Room Coverage (`310` Rooms Total) |
 | --- | --- | --- | --- | --- | --- |
-| **`D9`** | **`true` (MVP Active)** | `[18, 10]` | `[16, 7.5]`, `5` floors | `LECTURE_SLAB_HIGHLIGHT` | `D9-T1` · `D9-302`, `D9-306`, `D9-401`, `D9-501` |
-| **`TQB`** | **`true` (MVP Active)** | `[-2, 14]` | `[20, 14]`, `10` floors (5-floor podium) | `LIBRARY_PODIUM_TOWER` | `TQB-T3`, `TQB-T4` · `TQB-301`, `TQB-303`, `TQB-401`, `TQB-402`, `TQB-501` |
-| **`D4`** | **`true` (MVP Active)** | `[-36, -18]` | `[14, 7]`, `5` floors | `LECTURE_SLAB_HIGHLIGHT` | `D4-T1` · `D4-302` |
-| **`TC`** | **`true` (MVP Active)** | `[38, 44]` | `[16, 9]`, `5` floors | `LECTURE_SLAB_HIGHLIGHT` | `TC-T1` · `TC-204` |
-| `C1` | `false` (Contextual) | `[-12, -43]` | `[34, 8]`, `4` floors | `C1_WINGED_HALL` | Administration landmark facing C1 Plaza |
-| `C2` | `false` (Contextual) | `[12, -42]` | `[12, 10]`, `3` floors | `AUDITORIUM_BLOCK` | C2 Auditorium east of C1 |
-| `C7` | `false` (Contextual) | `[36, -34]` | `[18, 16]`, `9` floors | `E_SHAPED_TOWER` | Smart SAHEP E-shaped building (2 Trần Đại Nghĩa) |
-| `D3` | `false` (Contextual) | `[36, -12]` | `[15, 7]`, `5` floors | `LECTURE_SLAB` | East lecture block along Trần Đại Nghĩa |
-| `D3-5` | `false` (Contextual) | `[36, -4]` | `[11, 8]`, `5` floors | `CONNECTOR_BRIDGE` | Connector linking D3 & D5 |
-| `D5` | `false` (Contextual) | `[36, 4]` | `[15, 7]`, `5` floors | `LECTURE_SLAB` | East lecture block south of D3-5 |
-| `D6` | `false` (Contextual) | `[-36, -6]` | `[14, 7]`, `5` floors | `LECTURE_SLAB` | West lecture block between D4 & D8 |
-| `D8` | `false` (Contextual) | `[-36, 8]` | `[16, 9]`, `11` floors | `MODERN_HIGHRISE` | 11-story high-tech tower |
-| `D7` | `false` (Contextual) | `[16, -2]` | `[13, 6.5]`, `5` floors | `LECTURE_SLAB` | Paired behind TQB with D9 |
-| `B1` | `false` (Contextual) | `[-34, 34]` | `[16, 12]`, `10` floors | `PODIUM_TOWER` | SoICT (17 Tạ Quang Bửu) |
+| **`D9`** | **`true` (MVP Active)** | `[-13.3, 15.4]` | `[15.1, 4.6]`, `5` floors | `LECTURE_SLAB_HIGHLIGHT` | `D9-T1` · PowerLink rooms (`127` active rooms across 4 buildings) |
+| **`TQB`** | **`true` (MVP Active)** | `[-13.3, 3.9]` | `[13.9, 8.7]`, `10` floors | `LIBRARY_PODIUM_TOWER` | `TQB-T3`, `TQB-T4` · `TQB-301..501` library & group study rooms |
+| **`D4`** | **`true` (MVP Active)** | `[-49.0, 7.5]` | `[7.6, 3.7]`, `5` floors | `LECTURE_SLAB_HIGHLIGHT` | `D4-T1` · Compact classrooms (`D4-201..402`) |
+| **`TC`** | **`true` (MVP Active)** | `[27.9, 35.8]` | `[13.7, 15.4]`, `5` floors | `LECTURE_SLAB_HIGHLIGHT` | `TC-T1` · East-south lecture rooms (`TC-204..402`) |
+| `C1` | `false` (View-Only) | `[-30.5, -44.3]` | `[28.3, 5.2]`, `4` floors | `C1_WINGED_HALL` | `32` view-only rooms (`C1-101..318`, admin landmark) |
+| `C2` | `false` (View-Only) | `[-44.7, -32.3]` | `[5.9, 12.2]`, `3` floors | `AUDITORIUM_BLOCK` | `5` view-only rooms (C2 auditorium & foyer west of C1) |
+| `C7` | `false` (View-Only) | `[2.4, -17.3]` | `[10.0, 15.4]`, `9` floors | `E_SHAPED_TOWER` | `6` view-only rooms (SAHEP E-shaped tower; `C7-614M` etc.) |
+| `D3` | `false` (View-Only) | `[1.9, -2.3]` | `[12.1, 3.5]`, `5` floors | `LECTURE_SLAB` | `14` view-only rooms (east lecture slab) |
+| `D3-5` | `false` (View-Only) | `[6.6, 2.5]` | `[2.6, 6.5]`, `5` floors | `CONNECTOR_BRIDGE` | `8` view-only rooms (`D3-5-101..501` connector) |
+| `D5` | `false` (View-Only) | `[0.8, 5.4]` | `[10.1, 2.9]`, `5` floors | `LECTURE_SLAB` | `18` view-only rooms (lecture slab south of D3-5) |
+| `D6` | `false` (View-Only) | `[-38.3, 6.5]` | `[10.3, 3.3]`, `4` floors | `LECTURE_SLAB` | `20` view-only rooms (calibrated to `4` floors in `seed/V24`) |
+| `D7` | `false` (View-Only) | `[0.2, 10.4]` | `[10.3, 4.0]`, `5` floors | `LECTURE_SLAB` | `26` view-only rooms (paired behind TQB with D9) |
+| `D8` | `false` (View-Only) | `[-38.7, 12.8]` | `[10.9, 3.8]`, `11` floors | `MODERN_HIGHRISE` | `32` view-only rooms (11-story high-tech tower) |
+| `B1` | `false` (View-Only) | `[29.8, 2.8]` | `[14.6, 9.7]`, `10` floors | `PODIUM_TOWER` | `22` view-only rooms (SoICT, incl. `B1-HOI-TRUONG`) |
 
-> **Scope & Room-Naming Clarification**: Only the **4 active buildings (`D9`, `TC`, `D4`, `TQB`)** carry live desk, outlet, and 100W power-bank counter telemetry (`powerLinkEnabled: true` in API/DB, togglable dynamically by `ADMIN` via `PATCH /api/v1/admin/buildings/{buildingCode}`). Clicking any of the **10 contextual HUST landmarks** opens an architectural context card stating *"Chưa lắp cảm biến Hust Power (Giai đoạn mở rộng)"* (*"Hust Power sensors not yet installed (Expansion phase)"*) with a **1-tap jump button to the nearest active Hust Power building**. Real HUST room codes such as `D3,5-201`, `C7-E301`, and `B1-301a` are supported by the frontend/backend search parser (`D3,5` <-> `D3-5`, wing `E`, split `a/b`) to guide students cleanly rather than returning opaque 404 errors.
+> **Scope & Room-Naming Clarification**: Only the **4 active buildings (`D9`, `TC`, `D4`, `TQB`)** carry live desk, outlet, and 100W power-bank counter telemetry (`powerLinkEnabled: true` in API/DB, togglable dynamically by `ADMIN` via `PATCH /api/v1/admin/buildings/{buildingCode}`). All **10 contextual buildings (`C1`–`B1`)** are fully navigable through Building Cutaway and Floor Focus (`86` total `building_floors`: `60` verified + `26` honestly flagged `verified: false`; `183` sourced view-only rooms with `viewOnly: true`, `0` desks, and nullable `capacitySeats` when unverified — never fabricated). When availability/outlet filters are active, SQL excludes `view_only = TRUE` rooms and reports `excludedViewOnlyCount` in the UI notice. Case-insensitive normalization (`idx_rooms_upper_code` + `RoomCodeNormalizer`: `D3,5-201` -> `D3-5-201`, `c7-614m` -> `C7-614M`, `B1-hoi-truong` -> `B1-HOI-TRUONG`) returns seeded view-only rooms or `contextualGuidance` with a **1-tap jump button to the nearest active PowerLink building**.
 
-### 5.3 4-Level Drill-Down Interaction Model (`Campus -> Building -> Floor -> Room`)
+### 5.3 Floor-First 3-Level Drill-Down w/ Level 2 Floor Focus (`Campus -> Building Cutaway -> Floor Focus -> Room`)
 
-1. **Level 1 — Campus 3D (`/map`)**: Renders the full 26-ha HUST layout. Active buildings (`D9`, `TC`, `D4`, `TQB`) display live port-availability beacons and clickable cards; contextual buildings render in subtle architectural blueprint tone.
-2. **Level 2 — Building Cutaway / Floor Stack (`/map/:buildingCode`)**: Selecting an active building animates the camera smoothly (`--pl-duration-scene: 420ms`) and renders the floor stack (`T1` / `T3–T4` highlighting 100W lending counters `D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`; `T2–T5` displaying selectable floors with live free-port summaries for the active shift).
-3. **Level 3 — Floor Plan Stage (`/map/:buildingCode/floor/:floorNumber`)**: Opens directly inside the main spatial stage (`FloorPlanWorld3D` + `FloorBlueprint2D`, removing `RoomFloorSheet`), displaying the corridor axis, north/south room rows with `corridorSign`-aligned room plaques (`plaqueY = 1.46`) and desks/doors, and interactive floor lending counters (`onSelectCounter` jumps straight to `/lending` with the counter pre-selected).
-4. **Level 4 — Room 3D Desk & Outlet Blueprint (`/map/:buildingCode/:roomCode`)**: Generates authentic room geometry from `roomProfile`:
-   - `LECTURE_TIERED` (`D9-401`, `D9-501`, `D9-306`, `TC-204`): Podium/board at front, tiered elevation (`y += 0.08 * row` on `D9-401`/`D9-501`), powered `WALL_OUTLET` / `WINDOW_OUTLET` outer rows vs unpowered `CENTER_NO_OUTLET` center rows.
-   - `CLASSROOM_COMPACT` (`D4-302`): 5x2 compact cluster (`40` seats) highlighting scarce perimeter sockets and prompting `D4-T1` 100W lending.
-   - `LIBRARY_STUDY` (`TQB-301`, `TQB-303`, `TQB-401`, `TQB-402`): Long reading islands + window counters (`USB_C` / `THREE_PIN`), no lecture podium.
-   - `LIBRARY_GROUP` (`TQB-501`): 4–6 seat group clusters equipped with 3–4 port multi-socket hubs supporting `minFreePorts >= 2` / `>= 3` group filters.
+1. **Level 1 — Campus 3D (`/map`)**: Renders the 14-building OSM-grounded HUST campus (`D9`, `TC`, `D4`, `TQB` with live availability beacons vs subtle slate contextual landmarks `C1..B1`), plus `UrbanContextBlocksMesh`, fence, gates, parking sheds, and sports courts.
+2. **Level 2 — Building Cutaway / Floor Stack (`/map/:buildingCode`)**: Smoothly frames any of the **14 buildings** (`--pl-duration-scene: 420ms`), rendering selectable floors (`floorFunctions` metadata tags verified functions vs honest unverified state) and highlighting 100W lending counters (`D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4`) on active buildings.
+3. **Level 2 (Floor Focus Sub-State) — Isolated Floor Plate (`/map/:buildingCode/floor/:floorNumber`)**: Opens directly inside `SpatialStage` (`FloorPlanWorld3D` / `FloorBlueprint2D`, `380ms` `is-floor-entering` transition or `0ms` under `reducedMotion`), rendering **corridor + room footprints only with ZERO desks** for immediate architectural legibility, localized floor function labels (`floorMeta`), and a synchronized bidirectional room list (`.pl-spatial-floor-room-list` / `data-testid="floor-side-room-list"`) linked via `highlightedRoomCode` + `aria-live="polite"` `data-testid="spatial-live-region"`. Invalid routes display accessible inline recovery panels (`data-testid="stage-error-..."`).
+4. **Level 3 — Room Blueprint or View-Only Drawer (`/map/:buildingCode/:roomCode`)**:
+   - **PowerLink Rooms (`LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`)**: Full 3D/2D desk and outlet geometry (`WALL_OUTLET`, `WINDOW_OUTLET`, `CENTER_NO_OUTLET`, tiered elevation, 3–4 port hubs).
+   - **Contextual View-Only Rooms (`viewOnly: true`, incl. `OFFICE_LAB` & `AUDITORIUM`)**: Renders an honest View-Only drawer (`ROOM_VIEW_ONLY_DESKS_UNMAPPED`, zero desks, nullable capacity, `sourceRef`, and nearest active PowerLink jump CTA).
 
 ---
 
@@ -659,8 +653,9 @@ To satisfy WCAG 2.2 SC 1.4.1 under **Protanopia**, **Deuteranopia**, **Tritanopi
 
 - **Dual `'2d'` / `'3d'` View Modes (`SpatialStage.tsx`)**:
   - Persisted via `localStorage` key `'powerlink.spatial.viewMode'` (defaulting to `'3d'`, writing only on explicit user toggle).
-  - **Realistic HUST 3D (`CampusScene3D`, `BuildingCutaway3D`, `FloorPlanWorld3D`, `RoomBlueprint3D`)**: Zero `<gridHelper>`; renders authentic HUST terrain (`Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, trees, walkways, 5 street axes with road signs), multi-material windowed/roofed 14-building facades (`C1`, `C7` E-shape, `TQB`, `D8` 11F, `D9`, `D4`, `TC`, etc.), corridor-oriented Level-3 floor worlds (`FloorPlanWorld3D` with `includeLighting={false}` inside `SpatialCanvas3D`, `corridorSign` symmetry, `data-draw-calls <= 120`), and detailed 3D classroom interiors (podium/board, windows, perimeter conduit, desks/chairs). `computeBoundingBoxCameraFit` automatically frames the active 3D scene bounding box across all 4 levels on mount, level changes, `ResizeObserver` events, and `Reset View`.
-  - **2D Architectural Blueprint (`CampusBlueprint2D`, `BuildingBlueprint2D`, `FloorBlueprint2D`, `RoomBlueprint2D`)**: Derived from the Phase 1 schematic prototype (commit `0fe2f51`, superseded by `frontend/index.html` + `frontend/src/features/spatial/`) — `800x800` campus schematic with 5 roads, 3 gates, compass, and 14 buildings; building floor stack differentiating counter floors (`T1`/`T3`/`T4`) and selectable floors; keyboard-focusable Level-3 floor layout (`FloorBlueprint2D`) with localized `aria-label` attributes; and Level-4 room floorplans featuring `wall-top` (podium/board or librarian zone + door), `wall-left` (corridor power strip), `wall-right` (windows), and color-coded desk grid with `.pl-plug-strip` port cells + 4-channel color-blind legend.
+  - **Theme-Synced 3D Palette (`campusTheme.ts`)**: `CampusEnvironmentPalette` synchronizes Light (`#F6F6F3` daylight blueprint) and Dark (`#0B0F17` evening campus) sky, fog, tarmac, plaza limestone, grass, Hồ Tiền water, and contextual facade tokens across `CampusScene3D`, `BuildingCutaway3D`, `FloorPlanWorld3D`, and `RoomBlueprint3D`.
+  - **Realistic HUST 3D (`CampusScene3D`, `BuildingCutaway3D`, `FloorPlanWorld3D`, `RoomBlueprint3D`)**: Zero `<gridHelper>`; renders complete OSM-grounded HUST perimeter & infrastructure (fences, 3 gates incl. Parabol booth/barriers/totems, sidewalks, kerb ramps, bollards, wayfinding poles, 3 covered parking sheds, 2 sports courts with hoops/slatted net, stadium goalposts, Hồ Tiền stepped bank, running-bond `plazaStoneTex` paving, `44` instanced `UrbanContextBlocksMesh` city blocks with `castShadow={false}`), 14-building facades (`D6` calibrated to `4` floors), Floor-First `FloorPlanWorld3D` (corridor + footprints only, ZERO desks, `includeLighting={false}`), and 4 active classroom profiles (`RoomBlueprint3D`). Telemetry reporters (`DrawCallReporter` -> `data-draw-calls`, `CampusTrianglesReporter` -> `data-triangles`) enforce Round 27 budgets (`<= 160` target / `<= 180` max draw calls, `<= 180,000` triangles desktop / `<= 130,000` mobile, `60 FPS` target / `>= 45 FPS` GPU floor, `CLS <= 0.05`, `<= 250 MB` heap / `<= 35 MB` growth over 20 transitions).
+  - **2D Architectural Blueprint (`CampusBlueprint2D`, `BuildingBlueprint2D`, `FloorBlueprint2D`, `RoomBlueprint2D`)**: `800x800` campus schematic achieving full parity with 3D (perimeter fence, 3 gates, 5 roads, parking sheds, sports courts, instanced city context hints, 14 buildings, compass); building floor stack (`T1..Tn`) for all 14 buildings with verified function tags & counter pills; Floor-First `FloorBlueprint2D` rendering room bays only (zero desks) synced with `.pl-spatial-floor-room-list`; and room blueprint or view-only info plate when `desks = []`.
 - **Lazy Code Splitting**: `@react-three/fiber@9.8.2` and `three@0.187.0` load exclusively via `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups`, keeping initial route paint light. Orbit/pan/zoom controls stay strictly clamped within campus/room bounds and are paired with accessible keyboard/button camera controls (`Reset View`, distinct `Zoom In (+)` / `Zoom Out (-)`, `Switch Floor`).
 - **Mandatory WebGL Resilience (`ErrorBoundary` + `webglcontextlost` -> `'2d'`)**:
   - Probe WebGL support on mount; wrap `<Canvas>` in a React `ErrorBoundary`; attach a `webglcontextlost` listener calling `event.preventDefault()`.
@@ -682,10 +677,10 @@ flowchart TD
   Lazy --> Watchdog["Layer 4: 4000ms First-Frame Watchdog & webglcontextlost"]
   Watchdog -->|"Timeout or Context Lost"| Fallback
   Watchdog -->|"First Frame OK"| Campus["Level 1: CampusScene3D - 14 Buildings & 5 Streets"]
-  Campus -->|"Click Active D9 / TC / D4 / TQB"| Building["Level 2: BuildingCutaway3D - Floors & Counters"]
-  Campus -->|"Click Contextual C1..B1"| CueCard["Architecture Context Card + 1-Tap Jump"]
-  Building -->|"Select Floor"| Floor["Level 3: FloorPlanWorld3D - Corridor, Plaques & Counters"]
-  Floor -->|"Select Room"| Room["Level 4: RoomBlueprint3D - 4 Room Profiles & Ports"]
+  Campus -->|"Click Any of 14 Buildings"| Building["Level 2: BuildingCutaway3D - Floors & Counters"]
+  Building -->|"Select Floor"| Floor["Level 2 Floor Focus: FloorPlanWorld3D - Footprints Only, Zero Desks"]
+  Floor -->|"Select PowerLink Room"| Room["Level 3: RoomBlueprint3D - 4 Room Profiles & Ports"]
+  Floor -->|"Select View-Only Room"| ViewOnly["Level 3: View-Only Room Info + Nearest PowerLink CTA"]
   Fallback -->|"User Clicks Retry 3D"| Probe
 ```
 
@@ -734,9 +729,11 @@ flowchart TD
 - **Authenticated-Only AI Assistant (`App.tsx`)**: `canUseAiAssistant = inAuthorizedWorkspace && !isPasswordSetupActive` ensures `AiRobotTrigger` and `AiAssistantDrawer` mount **ONLY** for authenticated users (`ROLE_STUDENT`, `ROLE_STAFF`, `ROLE_ADMIN`) on valid workspace routes (`/map*`, `/lending`, `/staff*`, `/admin*`) — **NEVER** on `/`, `/login`, `/verify-email`, `/forgot-password`, `/403`, `/404`, or when unauthenticated.
 - **Sculpted 3D Robot Mascot & Big-Tech Compact Popup (`AiRobotTrigger.tsx`, `AiRobotCanvas3D.tsx`, `AiRobotSvg2D.tsx`, `AiAssistantDrawer.tsx`)**: Circular `56px` mobile / `64px` desktop sculpted 3D companion robot (`ExtrudeGeometry` curved visor `createCurvedVisorShape`, glowing LED blinking eyes, Parabol torso + 100W core, `FIRST_FRAME_WATCHDOG_MS = 4000`, `webglcontextlost` -> `AiRobotSvg2D` fallback) opening a bottom-right floating popup (`z-index: 55`; `width: min(424px, calc(100vw - 32px))` desktop):
   - **Compact Single-Row Header (`52–56px`, ~53px)**: `32x32px` scoped `.pl-ai-header-avatar` + `"HustPower AI"` + compact `.pl-ai-role-badge` + 3 `44x44px` icon actions (history `pl-clock` opening `.pl-ai-history-popover`, new conversation `pl-plus`, close `pl-close`).
-  - **Generous Chat Viewport (`.pl-ai-messages`, `>= 72–78%` height)**: Personalized empty-state greeting (`welcomeGreeting`) + 3 role-tailored `.pl-ai-suggestion-btn` quick chips, crisp chat bubbles, `.pl-ai-thinking-dots`, and inline `AiActionCard`.
+  - **Generous Chat Viewport (`.pl-ai-messages`, `>= 72–78%` height)**: Personalized empty-state greeting (`resolveSafeDisplayName` suppresses raw `G_*` / username fallbacks so `welcomeGreeting` displays real `displayName`), 3 role-tailored `.pl-ai-suggestion-btn` quick chips, crisp sanitized chat bubbles (zero leaked backend tool names, `G_*` group tokens, JSON blobs, or raw `snake_case` statuses), collapsed `<details className="pl-ai-sources-disclosure">` human-readable checked-source summary (`AiToolSourcesDisclosure` mapping via `resolveAiToolLabel`), inline `AiActionCard`, and student-only **`AiRichCardList` (`HOLD_QR` & `LOAN_TIMER`)**:
+    - **`HOLD_QR` Preview Card & `HoldQrModal` Reuse**: Zero-secret card hydrated against `GET /api/v1/student/my-status`; opens the reused `HoldQrModal` (`showTerminalStates`, `fallbackHold`, `onOpenLending`) with real ISO/IEC 18004 `QrMatrixSvg`, GPU-composited `transform: scaleX(...)` + `opacity` countdown bar (`.pl-hold-qr-progress-fill`), and terminal states (`CONVERTED`, `CANCELLED`, `EXPIRED`, `data-testid="hold-qr-terminal-state"`).
+    - **`LOAN_TIMER` Preview Card**: Live battery countdown, urgency badge, and inline `30m`/`60m` extend confirmation within the lending extension window (`<= extensionWindowMinutes`).
   - **Unified Pill Composer (`.pl-ai-composer-pill`)**: Auto-resizing `<textarea rows={1}>` (`max-height: 108px`, `spellCheck={false}`, `data-gramm="false"`, `data-gramm_editor="false"`, `data-enable-grammarly="false"` to block extension overlays) + aligned `>= 44x44px` send button (`.pl-btn-icon-mobile` + `.pl-btn-label-desktop`).
-- **Responsive Icon+Text vs Icon-Only Action Buttons**: `>= 768px` shows Icon + single-line `white-space: nowrap` text; `< 768px` collapses secondary action/filter buttons cleanly via `.pl-btn-icon-mobile` (`>= 44x44px` tap target, localized `aria-label` & `title`), backed by `43` Tier-1 icons (`pl-refresh` added).
+- **Responsive Icon+Text vs Icon-Only Action Buttons**: `>= 768px` shows Icon + single-line `white-space: nowrap` text; `< 768px` collapses secondary action/filter buttons cleanly via `.pl-btn-icon-mobile` (`>= 44x44px` tap target, localized `aria-label` & `title`), backed by **`49` Tier-1 icons** (`pl-refresh`, `pl-floorplan`, etc.).
 
 ```mermaid
 stateDiagram-v2
@@ -781,7 +778,7 @@ Hust Power prohibits external icon packs (`lucide`, `heroicons`, `font-awesome`,
 - **Hardware & Campus Schematics (`ComplexSvg.tsx`)**: 100W PD Power Bank internal cutaway (battery cells, USB-C ports, wattage bus), round-pin adapter + extension cord schematics, and HUST architectural building silhouettes (`D9`, `TC`, `D4`, `TQB`, `C7` E-shape, `Cổng Parabol`) grouped into semantic `<g>` layers (`base-chassis`, `surface-tint`, `technical-lines`, `energy-flow`).
 - **`useId()` Defs Safety & Tier 2 SVGO (`frontend/svgo.tier2.config.mjs`)**: Generates unique sanitized IDs for all `<linearGradient>`, `<radialGradient>`, `<pattern>`, `<clipPath>`, and `<mask>` definitions; preserves `id` attributes and `<defs>` (`cleanupIds: false`, `removeUselessDefs: false`, omit `'id'` from `removeAttrs`, do NOT force global `convertColors: { currentColor: true }`), while still stripping `<title>` and `<desc>` and retaining `viewBox` and `aria-*`.
 
-### 8.3 Accessible `<Icon />` Contract & 6 Baseline Proof Icons (`24x24`, `43` Tier-1 Icons Total)
+### 8.3 Accessible `<Icon />` Contract & 6 Baseline Proof Icons (`24x24`, `49` Tier-1 Icons Total)
 
 ```tsx
 export type IconName =

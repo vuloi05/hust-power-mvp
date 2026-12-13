@@ -1,3 +1,4 @@
+<!-- cspell:words onnxruntime onnx dfine pyyaml opencv PDPL -->
 # 02 — Kiến trúc Hệ thống & Thiết kế Backend (`docs/vi/02-architecture-and-backend.md`)
 
 **Điều hướng**: [README](../../README.md) | [01. Đặc tả Sản phẩm](01-product-specification.md) | **02. Kiến trúc & Backend** | [03. API & Cơ sở dữ liệu](03-api-and-database.md) | [04. Giao diện 3D & Thiết kế](04-frontend-3d-and-design.md) | [05. Hướng dẫn Docker & Demo](05-docker-demo-runbook.md)
@@ -17,9 +18,11 @@
         |                     try_files SPA fallback + Gzip + Cache bất biến + Header OWASP/HSTS
         |--- proxy /api/v1/ai/* SSE (proxy_buffering off) -> http://ai-service:8000/api/v1/ai/
         |                       [Python 3.12 FastAPI ai-service: Groq/OrcaRouter/OpenRouter + RBAC + RtkCompressor]
+        |--- proxy /api/v1/rooms/*/camera*, /events & /api/v1/admin/cameras/* -> http://backend:8080/api/
         |--- proxy ngược /api/* (`backend_pool` keepalive 32) -> http://backend:8080/api/
         v
 [Spring Boot 4.2.0 / Java 25 LTS + Build-Time AppCDS (`app.jsa`)]
+  |-- Vision Proxy & Fusion (HttpClient + HMAC X-Vision-Secret, fallback an toàn khi vision-service tắt)
   |-- Luồng ảo Java 25 (JEP 491) + HikariCP giới hạn (max 16)
   |-- Spring Security 7.2.0 + CORS (JWT RFC 7519 HS256: HUST_POWER_SESSION + HUST_POWER_REFRESH)
   |-- EmailVerificationService (HUST MSSV & allow-list domain + SHA-256 token + POST /verify-email)
@@ -45,9 +48,16 @@ flowchart TB
   Nginx -->|"/api/* (keepalive 32) & /actuator/health"| CoreSvc["Spring Boot 4.2.0 :8080 - Java 25 + AppCDS"]
   AiSvc -->|"9Router 6 Tầng Khóa động"| LLM["Groq / OrcaRouter / OpenRouter"]
   AiSvc -->|"Chuyển tiếp Bearer JWT Caller"| CoreSvc
-  AiSvc -->|"psycopg3 Pool + /health 5s TTL"| PG[("PostgreSQL 18.7 :5432 - 21 Bảng - V1..V19")]
+  AiSvc -->|"psycopg3 Pool + /health 5s TTL"| PG[("PostgreSQL 18.7 :5432 - 24 Bảng - V1..V26")]
   CoreSvc -->|"HikariCP max 16 / SCRAM-SHA-256"| PG
+  CoreSvc -.->|"Internal HTTP + HMAC (tùy chọn, fallback an toàn)"| VisionSvc["FastAPI vision-service :8002 - ONNX D-FINE-N"]
 ```
+
+### 1.2 Microservice AI Thị giác (`vision-service`, Round 28)
+
+- **Kiến trúc Sidecar Độc lập Lỗi (`vision-service` :8002 / dev :8003)**: Container `python:3.12.16-slim-bookworm` sử dụng `onnxruntime==1.24.4` (intra/inter-op thread cap cho VPS 2 vCPU) và mô hình `D-FINE-N` (`dfine-nano-coco` FP32 `15.26 MiB`, `model.onnx`) cùng `opencv-python-headless==5.1.0.95` (wheel động LGPL-2.1 FFmpeg) và `PyYAML==6.0.3` để đọc đa giác định chuẩn `calibration/d4_201.yaml`.
+- **Fail-Closed & Quyền Riêng tư (PDPL `91/2025/QH15`)**: Mặc định chỉ stream video demo có gắn nhãn `"Video minh họa"` (`source_kind='DEMO'`). Mọi nguồn không phải `DEMO` tự động ép làm mờ khuôn mặt/người hoặc từ chối stream với `503 Service Unavailable`; tuyệt đối không truyền camera thật trong repo hoặc CI.
+- **Bảo mật & Dung hợp Trạng thái**: `vision-service` không nối trực tiếp cơ sở dữ liệu PostgreSQL mà giao tiếp nội bộ với `backend` bằng chữ ký HMAC-SHA256 `X-Vision-Secret`. `backend` sở hữu bảng `room_cameras`, `vision_desk_states`, `vision_audit_events` (`V25`/`V26`), phân phát `GET /api/v1/rooms/{code}/camera` + `camera/stream` (`Range`/`206`) + SSE `/events` chỉ qua HttpOnly cookie `HUST_POWER_SESSION` (không đặt token trên URL), và ưu tiên check-in thủ công / bảo trì của sinh viên và quản trị viên cao hơn trạng thái AI (`STUDENT` / `ADMIN` > `CAMERA`). `backend` **không** phụ thuộc khởi động vào `vision-service` nên ứng dụng cốt lõi luôn chạy ổn định dù `vision-service` tắt hoặc lỗi.
 
 ### Ranh giới Mã nguồn (`Round 1` -> `Round 2` -> `Round 3` -> `Round 4` -> `Round 5` -> `Hợp nhất Flyway 2 Thư mục`)
 

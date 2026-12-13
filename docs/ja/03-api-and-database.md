@@ -151,7 +151,7 @@
   - リクエスト：`{ "currentPassword": "...", "newPassword": "<8..72、前後空白を保持>" }`（ローカルパスワード未設定アカウントは `409 PASSWORD_SETUP_REQUIRED`）。`currentPassword` を定数時間検証（`401 CURRENT_PASSWORD_INVALID`）し、再利用（`400 PASSWORD_REUSE`）と脆弱パスワード（`400 PASSWORD_TOO_WEAK`）を拒否、`token_version` 更新と `user_refresh_tokens` 失効のうえで回転済み Cookie 付き `200 AuthResponse` を返します。
 - **公開貸出ポリシー＆フロアマップ**:
   - `GET /api/v1/lending/policy` -> `200 { allowedDurationsMinutes: [30, 60, 90, 120], defaultDurationMinutes: 120, maxLoanDurationMinutes: 120, extensionWindowMinutes: 5, loanReminderMinutes: 5 }`（`Cache-Control: no-cache, private` + `ETag`）。
-  - `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse`（指定階全室の `RoomMapDetailResponse[]`、`SpatialStage` 内の階層3 `FloorPlanWorld3D` / `FloorBlueprint2D` 用、`Cache-Control: no-cache, private` + `ETag`）。
+  - `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse`（指定階全室の `RoomMapDetailResponse[]`、`SpatialStage` 内の階層2フロアフォーカスサブ状態 `FloorPlanWorld3D` / `FloorBlueprint2D` 用、`Cache-Control: no-cache, private` + `ETag`）。
 - **後方互換エンドポイント**:
   - `POST /api/v1/auth/staff-login`（`{ "username": "staff_d9", "password": "<env-or-demo-password>" }` -> `200 { token, role: "ROLE_STAFF", counterCode: "D9-T1", expiresAt }`）。（パスワード不要の `POST /api/v1/auth/student-session` は削除されました。）
 
@@ -250,7 +250,7 @@ sequenceDiagram
 
 ### 4.1 `GET /api/v1/topology/buildings` -> `200 BuildingSummary[]`
 
-全 **14棟のHUST建物**（`powerLinkEnabled: true` の `D9`・`TC`・`D4`・`TQB`、および `powerLinkEnabled: false` の `C1`・`C2`・`C7`・`D3`・`D3-5`・`D5`・`D6`・`D7`・`D8`・`B1`）を返却します：
+全 **14棟のHUST建物**（`powerLinkEnabled: true` の `D9`・`TC`・`D4`・`TQB`、および `powerLinkEnabled: false` の `C1`・`C2`・`C7`・`D3`・`D3-5`・`D5`・`D6`・`D7`・`D8`・`B1`）を返却します。各建物には Floor-First ドリルダウン向けの **`floorFunctions`**（検証済み `building_floors` の階別機能ラベル・コード・`verified` フラグを含む `Map<Integer, FloorFunctionSummary>`）が含まれます：
 
 ```json
 [
@@ -262,36 +262,44 @@ sequenceDiagram
     "zone": "SOUTHEAST_LECTURE",
     "powerLinkEnabled": true,
     "floors": 5,
-    "mapX": 18.0,
-    "mapZ": 10.0,
-    "footprintW": 16.0,
-    "footprintD": 7.5,
-    "height": 5.0,
+    "mapX": -13.3,
+    "mapZ": 15.4,
+    "footprintW": 11.4,
+    "footprintD": 4.2,
+    "height": 4.0,
     "silhouetteType": "LECTURE_SLAB_HIGHLIGHT",
     "architecturalCues": "5-story lecture slab paired behind TQB with D7",
     "architecturalCueKeys": ["d9_south_slab", "d9_t1_counter"],
     "totalDesks": 88,
     "availablePortsCount": 34,
-    "nearbyCountersCount": 1
+    "nearbyCountersCount": 1,
+    "floorFunctions": {
+      "1": { "floorNumber": 1, "functionCode": "LOBBY_LENDING", "labelEn": "Floor 1 Lobby & Counter D9-T1", "labelJa": "1階ロビー・D9-T1貸出カウンター", "verified": true }
+    }
   }
 ]
 ```
 
 ### 4.2 `GET /api/v1/rooms`
 
-クエリパラメータ：`buildingCode`、`shiftCode`、`onlyAvailable`、`minFreePorts`（`>= 1`）、`outletType`（`TWO_PIN` | `THREE_PIN` | `USB_C`）、`query`（教室コード検索）。不正なフィルタ値（例：`minFreePorts < 1` や未知の `outletType`）を指定した場合は `400 Bad Request`（`VALIDATION_ERROR`、`violations` 付き）を返します。各 `RoomSummary` には `totalDesks`、`availableDesks`（`availableDesksCount`）、`freePorts`、`totalPorts`、`outletTypes` が含まれます。
+クエリパラメータ：`buildingCode`、`shiftCode`、`onlyAvailable`、`minFreePorts`（`>= 1`）、`outletType`（`TWO_PIN` | `THREE_PIN` | `USB_C`）、`query`（教室コード検索）。不正なフィルタ値（例：`minFreePorts < 1` や未知の `outletType`）を指定した場合は `400 Bad Request`（`VALIDATION_ERROR`、`violations` 付き）を返します。各 `RoomSummary` には `viewOnly`、`sourceRef`、null許容の `capacitySeats`、`totalDesks`、`availableDesks`（`availableDesksCount`）、`freePorts`、`totalPorts`、`outletTypes` が含まれます。
 
 - **`BETWEEN_SHIFTS` 時の自動フォールバック**: `BETWEEN_SHIFTS` 時間帯に `shiftCode` が省略された場合、バックエンドは `nextShiftCode`（夜間は `CA_1`、`09:15–09:20` は `CA_2` 等）の空き状況を解決して返し、夜間デモでも空データを防ぐため `resolvedShiftCode` および `previewNextShift: true` を付与します。
-- **HUST教室コード正規化**: バリエーション表記（`D3,5-201` <-> `D3-5-201`、`C7-E301`、`B1-301a`、`TQB-P301` -> `TQB-301`）を正規化します。周辺棟の教室（`D3,5-201`、`C7-E301`、`B1-301a`）を検索した場合は、曖昧な404ではなく `contextualGuidance`（`requestedQuery`、`normalizedCode`、`landmarkBuildingCode`、`landmarkNameVi/En/Ja`、`nearestActiveBuildingCode`、`guidanceVi/En/Ja`、`distanceMeters`、`walkMinutes`）および最寄りのHust Power対応棟の `rooms` 一覧を返します。
+- **フィルタ時の表示専用教室除外（`excludedViewOnlyCount`）**: 空き状況・電源フィルタ（`onlyAvailable=true`・`minFreePorts != null`・`outletType != null`）が有効な場合、SQL述語（`r.view_only = FALSE`）により表示専用教室を自動除外し、0件として混在させません。レスポンスには `excludedViewOnlyCount` を含め、UIに明示バナーを表示します。
+- **HUST教室コード正規化・周辺棟ガイダンス**: 大文字・小文字を区別しないインデックス `idx_rooms_upper_code`（`UPPER(code)`）と `RoomCodeNormalizer` により、`D3,5-201` -> `D3-5-201`、`c7-614m` -> `C7-614M`、`B1-hoi-truong` -> `B1-HOI-TRUONG`、`TQB-P301` -> `TQB-301` を正規化します。シード済み表示専用教室に一致した場合はその教室（`viewOnly: true`）とともに `contextualGuidance`（`requestedQuery`・`normalizedCode`・`landmarkBuildingCode`・`landmarkNameVi/En/Ja`・`nearestActiveBuildingCode`・`guidanceVi/En/Ja`・`distanceMeters`・`walkMinutes`）を返却し、未シード教室（例：`C7-E301`）検索時も最寄りの PowerLink 棟への案内を返します。
 
 ### 4.3 `GET /api/v1/rooms/{roomCode}/map?shiftCode=` -> `200 RoomMapDetail` | `400 Bad Request` | `404 Not Found`
 
 返却フィールド：
 
-- `room`: `{ code, nameVi, nameEn, nameJa, buildingCode, floorNumber, roomProfile, capacitySeats, layoutWidth, layoutHeight, noiseLevel, hasNearWindow }`
-  （`roomProfile`: `LECTURE_TIERED` | `CLASSROOM_COMPACT` | `LIBRARY_STUDY` | `LIBRARY_GROUP`）
-- `desks`: `DeskNode[]`（`id`、`deskCode`、`gridX`、`gridY`、`elevationLevel`、`zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`、`hasOutlet`、`status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`、`totalPorts`、`freePorts`、`outletTypes`、`extensionCordRecommended`、`activeHolderMasked`、`lastVerifiedAt`、`ports`: `OutletPort[]`）
-- `nearbyAvailableRooms`: `RoomSummary[]`（同階または同棟内の空き電源あり教室）。
+- `room`: `{ code, nameVi, nameEn, nameJa, buildingCode, floorNumber, roomProfile, capacitySeats, layoutWidth, layoutHeight, noiseLevel, hasNearWindow, viewOnly, sourceRef }`
+  （`roomProfile`: `LECTURE_TIERED` | `CLASSROOM_COMPACT` | `LIBRARY_STUDY` | `LIBRARY_GROUP` | `OFFICE_LAB` | `AUDITORIUM`；HUST公式定員が未検証の室では `capacitySeats` を `null` とし推測補完しません）
+- `desks`: `DeskNode[]`（`viewOnly: true` の表示専用室では `[]`；PowerLink 室では `id`、`deskCode`、`gridX`、`gridY`、`elevationLevel`、`zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`、`hasOutlet`、`status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`、`totalPorts`、`freePorts`、`outletTypes`、`extensionCordRecommended`、`activeHolderMasked`、`lastVerifiedAt`、`ports`: `OutletPort[]`）
+- `nearbyAvailableRooms`: `RoomSummary[]`（同階または同棟内の空き電源あり PowerLink 教室）。
+
+### 4.3a `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse`
+
+`SpatialStage`（`FloorPlanWorld3D` / `FloorBlueprint2D`）の Level 2 階別フォーカス向けに、全14棟（`C1`..`B1`・`D6` 1–4階を含む表示専用棟も対象）の指定階全室をバッチSQL＋Caffeineキャッシュ（`Cache-Control: no-cache, private` + `ETag`）で `{ buildingCode, floorNumber, resolvedShiftCode, previewNextShift, viewOnly, floorMeta, rooms: RoomMapDetailResponse[] }` として返却します。`floorMeta` は `{ floorNumber, functionCode, labelVi, labelEn, labelJa, verified, sourceRef }` を持ち、`60` 検証済み階と `26` 未検証階（`verified: false`）を厳格に区別します。
 
 ### 4.4 学生向け座席アクション・利用中セッション（`STUDENT` または `ADMIN`、IDOR保護）
 
@@ -387,14 +395,15 @@ stateDiagram-v2
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql`（奇数バージョン `V1, V3, V5...`、DDL専用）：全 `20` テーブル、外部キー、`CHECK` 制約、明示的 `27` インデックス（部分/一意/`INCLUDE` カバリング）、および `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE` を統合定義し、`schema/V3__hardening_constraints.sql` で部分一意インデックス `ux_power_loans_active_battery`（計 `28` インデックス）と `5` つの時系列 `CHECK` 制約（`chk_class_shifts_time_order`・`chk_desk_sessions_time_order`・`chk_power_holds_time_order`・`chk_power_loans_time_order`・`chk_user_refresh_tokens_time_order`）を追加。
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql`（偶数バージョン `V2, V4, V6...`、DML専用）：初期データ（`14` 棟、`5` `class_shifts`、`17` `rooms`、`287` `desks`（全 `CENTER_NO_OUTLET` に `extension_cord_recommended = TRUE`）、`288` `outlet_ports`、`1` `desk_session`、`5` `lending_counters`（`TQB-T4 = 0/10`）、`46` `battery_units`（`AVAILABLE` 数を保つため `-07` `CHARGING` を使用）、`1` `staff_users` + `13` `app_users`（`!BOOTSTRAP_PENDING!`）、`3` `power_holds`、`4` `power_loans`、`4` `desk_reports`、`ai_config(id=1, guest_chat_enabled=FALSE)`、`rtk_stats(id=1)`）を統合投入。
-- 統合後の不変性ルール：すべての適用済みマイグレーション（`V1`–`V19` および `prod/V8`）は厳格に不変です。DDL追加は奇数バージョン（`schema/V5__performance_indexes.sql`、`schema/V7__r13_hardening.sql`、`schema/V9__r14_hardening.sql`、`schema/V11__r19_profile_and_lending_duration.sql`、`schema/V13`・`V15`・`V17`、およびレガシー外部ログイン保留テーブルと関連カラムを削除し `chk_app_users_auth_provider` を `'LOCAL'` のみに限定する計 **`21` テーブル構成**の `schema/V19`）、シード／バックフィル追加は偶数バージョン（`seed/V6`・`seed/V10`・`seed/V14`、および `schema/V19` 適用前に外部ログイン専用行を整理する `seed/V18`）、本番専用のデモ運用データ削除は `db/migration/prod/V8__clean_prod_demo_operational_data.sql`（`application-prod.yml` のみで有効）として追加します。
+- 統合後の不変性ルール：すべての適用済みマイグレーション（`V1`–`V19` および `prod/V8`）は厳格に不変です。DDL追加は奇数バージョン（`schema/V5__performance_indexes.sql`、`schema/V7__r13_hardening.sql`、`schema/V9__r14_hardening.sql`、`schema/V11__r19_profile_and_lending_duration.sql`、`schema/V13`・`V15`・`V17`、`'LOCAL'` のみへ限定する `schema/V19`、および `building_floors`・`rooms.view_only`・`rooms.source_ref`・null許容 `rooms.capacity_seats`・拡張 `room_profile` 制約・`idx_rooms_upper_code`・`ai_messages.cards` を追加し計 **`22` テーブル構成**とする Round 27 `schema/V23__r27_building_floors_and_ai_cards.sql`）、シード／バックフィル追加は偶数バージョン（`seed/V6`・`seed/V10`・`seed/V14`・`seed/V18`、および `D6` を4階へ較正し `86` 階データと `183` 表示専用教室を投入する Round 27 `seed/V24__r27_contextual_building_floors.sql`）、本番専用のデモ運用データ削除は `db/migration/prod/V8__clean_prod_demo_operational_data.sql`（`application-prod.yml` のみで有効）として追加します。
 
-### 7.1 主要テーブル・統合ユーザー・トークン・AIテーブル・空間カラム（`schema/V1`）
+### 7.1 主要テーブル・統合ユーザー・トークン・AIテーブル・空間カラム（`schema/V1` + `schema/V23`）
 
 | テーブル | 主要カラムおよびドメイン制約 |
 | --- | --- |
 | `buildings` | `id`、`code`（UNIQUE）、`name_vi`、`name_en`、`name_ja`、`zone`、**`powerlink_enabled`**、**`map_x`**、**`map_z`**、**`footprint_w`**、**`footprint_d`**、**`floor_count`**、`height`、**`silhouette_type`**、`architectural_cues`。 |
-| `rooms` | `id`、`building_id`（FK）、`code`（UNIQUE）、`name_vi`、`name_en`、`name_ja`、`floor_number`、**`room_profile`**、`capacity_seats`、`layout_width`、`layout_height`、`noise_level`、`has_near_window`。 |
+| `building_floors` | `id`、`building_id`（FK）、`floor_number`（`>= 1`）、`function_code`、`label_vi`、`label_en`、`label_ja`、`verified`（`BOOLEAN NOT NULL DEFAULT FALSE`）、`source_ref`、`UNIQUE (building_id, floor_number)`（`schema/V23`）。 |
+| `rooms` | `id`、`building_id`（FK）、`code`（UNIQUE + `idx_rooms_upper_code`）、`name_vi`、`name_en`、`name_ja`、`floor_number`、**`room_profile`**（`LECTURE_TIERED` \| `CLASSROOM_COMPACT` \| `LIBRARY_STUDY` \| `LIBRARY_GROUP` \| `OFFICE_LAB` \| `AUDITORIUM`）、`capacity_seats`（未検証時は null 許容）、`layout_width`、`layout_height`、`noise_level`、`has_near_window`、**`view_only`**（`BOOLEAN NOT NULL DEFAULT FALSE`）、**`source_ref`**（`schema/V23`）。 |
 | `desks` | `id`、`room_id`（FK）、`desk_code`、`grid_x`、`grid_y`、**`elevation_level`**、`zone`、`has_outlet`、`status`、`total_ports`、`free_ports`、`extension_cord_recommended`、`last_verified_at`、`CHECK (free_ports >= 0 AND free_ports <= total_ports)`。 |
 | `outlet_ports` | `id`、`desk_id`（FK）、`port_index`、`outlet_type`（`TWO_PIN` \| `THREE_PIN` \| `USB_C`）、`status`。 |
 | `class_shifts` | `id`、`code`（UNIQUE: `CA_1`..`CA_4`, `SELF_STUDY`）、`name_vi`、`name_en`、`name_ja`、`start_time`、`end_time`、`sort_order`。 |
@@ -409,15 +418,15 @@ stateDiagram-v2
 | `password_reset_tokens` | `id`、`user_id`（FK `ON DELETE CASCADE`）、`token_hash`（SHA-256 hex、UNIQUE）、`created_at`、`expires_at`、`used_at`、`attempts`（`>= 0`）、`max_attempts`（`5`、`CHECK (attempts <= max_attempts)`）、`chk_password_reset_expiry`（`expires_at > created_at`）。 |
 | `email_verification_tokens` | `id`、`user_id`（FK `ON DELETE CASCADE`）、`token_hash`（SHA-256 hex、UNIQUE）、`created_at`、`expires_at`、`used_at`、`chk_email_verification_expiry`（`expires_at > created_at`、`schema/V13`）。 |
 | `ai_config` & `rtk_stats` | AIランタイム設定のシングルトン表（`id = 1`：`primary_provider IN ('groq','openrouter','orcarouter')`・`groq_model*`・`orcarouter_model*`・`openrouter_model*`・`reasoning_effort`・`temperature`・`max_tokens`・`max_tool_steps`・`guest_chat_enabled`（既定 `FALSE`）・`student_auto_tools_enabled`・`rtk_compression_enabled`・`rate_limit_rpm_*`・`custom_system_notes`）および `rtk_stats` 累計カウンタ。 |
-| `ai_conversations`・`ai_messages`・`ai_usage_logs` | ユーザー別会話スレッド（`username`・`user_role`・`language`）、メッセージ履歴（`pending_action` JSONB・`tools_used`・`state_changed`・`links`）、および9Router利用ログ（`provider`・`model`・`key_slot`・`prompt_tokens`・`completion_tokens`・`total_tokens`・`rtk_chars_saved`・`latency_ms`・`status`・`failover_used`）。 |
+| `ai_conversations`・`ai_messages`・`ai_usage_logs` | ユーザー別会話スレッド（`username`・`user_role`・`language`）、メッセージ履歴（`pending_action` JSONB、`cards` JSONB `DEFAULT '[]'::jsonb` 秘密トークン除外 `V23`、`tools_used`・`state_changed`・`links`）、および9Router利用ログ（`provider`・`model`・`key_slot`・`prompt_tokens`・`completion_tokens`・`total_tokens`・`rtk_chars_saved`・`latency_ms`・`status`・`failover_used`）。 |
 
-> **空間カラム整合性確認**: HUST 3Dに必須の9つの空間カラム（`map_x`・`map_z`・`footprint_w`・`footprint_d`・`floor_count`・`silhouette_type`・`powerlink_enabled`・`room_profile`・`elevation_level`）はすべて `DESIGN_DIRECTION.md § 5` と1対1で対応します。
+> **空間カラム整合性確認**: HUST 3Dに必須の9つの空間カラム（`map_x`・`map_z`・`footprint_w`・`footprint_d`・`floor_count`・`silhouette_type`・`powerlink_enabled`・`room_profile`・`elevation_level`）に加え、Round 27 の `building_floors` と `rooms.view_only` が `DESIGN_DIRECTION.md § 5` と1対1で対応します。
 
-### 7.2 シードデータ・デモアカウント（`seed/V2` + `StaffBootstrapInitializer`）
+### 7.2 シードデータ・デモアカウント（`seed/V2` + `seed/V24` + `StaffBootstrapInitializer`）
 
-- **14棟**: Hust Power対応棟4棟（`D9`・`TQB`・`D4`・`TC`）+ 周辺棟10棟（`C1`・`C2`・`C7`・`D3`・`D3-5`・`D5`・`D6`・`D7`・`D8`・`B1`）を `HUST_CAMPUS_3D` の正確な座標で登録。
+- **14棟・`86` 階情報（`building_floors`）**: Hust Power対応棟4棟（`D9`・`TQB`・`D4`・`TC`）+ 周辺表示専用棟10棟（`C1`・`C2`・`C7`・`D3`・`D3-5`・`D5`・`D6`・`D7`・`D8`・`B1`；`D6` は4階建てへ較正）を `hustCampusLayout.ts` の正確な OSM 座標へ同期。全 `86` 階のうち `60` 階は一次資料検証済みの機能メタデータ（`verified = TRUE`）、`26` 階は未検証フラグ（`verified = FALSE`）を誠実に保持。
 - **5シフト**: `CA_1`、`CA_2`、`CA_3`、`CA_4`、`SELF_STUDY`。
-- **17教室・`287` 座席・`288` コンセント口**: 全 `17` 室（`D9-201`・`D9-302`・`D9-306`・`D9-401`・`D9-501`・`D4-201`・`D4-302`・`D4-402`・`TC-204`・`TC-301`・`TC-402`・`TQB-301`・`TQB-302`・`TQB-303`・`TQB-401`・`TQB-402`・`TQB-501`）で `WALL_OUTLET`・`WINDOW_OUTLET`・`CENTER_NO_OUTLET`（`extension_cord_recommended = TRUE`）・`MAINTENANCE` コンセント、`1` 件のアクティブな `desk_session`、および全4種の `roomProfile` を網羅。
+- **合計 `310` 教室（PowerLink `127` 室 + 表示専用 `183` 室）・基準 `287` 座席**: `WALL_OUTLET`・`WINDOW_OUTLET`・`CENTER_NO_OUTLET`（`extension_cord_recommended = TRUE`）・`MAINTENANCE` コンセント、`1` 件のアクティブな `desk_session`、全6種の `roomProfile` を網羅。`seed/V24` では検証済み出典に基づく `183` の表示専用室（`C1`: `32`、`C2`: `5`、`C7`: `6`、`D3`: `14`、`D3-5`: `8`、`D5`: `18`、`D6`: `20`、`D7`: `26`、`D8`: `32`、`B1`: `22`）を追加し、`view_only = TRUE`・座席 `0`・未検証定員は `capacity_seats = NULL`（`57` 室が `NULL`、`C7-E301` 等の未検証コードは除外）。
 - **5貸出カウンター・`46` バッテリー**: `D9-T1`・`TC-T1`・`D4-T1`・`TQB-T3`・`TQB-T4`（在庫切れフォールバックテスト用に `TQB-T4 = 0/10`）、`3` 件の `power_holds`、`4` 件の `power_loans`（`20235768`/`20225678` の `RETURNED` 履歴、`20215432` の `ACTIVE` 貸出、`20245123` の `OVERDUE` 貸出は `AVAILABLE` 数を維持するため `-07` `CHARGING` ユニットを使用）、および `4` 件の `desk_reports`（`2` `'OPEN'`・`1` `'RESOLVED'`・`1` `'DISMISSED'`）。
 - **シード済みデモアカウント（`HUST_POWER_DEMO_SEED_AUTH_ENABLED=false` の `prod` 環境では無効化）**:
   - `seed/V2` は全 `13` シードアカウント（`staff_*`・`counter_staff`・学生・`admin_hust`）を `password_hash = '!BOOTSTRAP_PENDING!'` として初期化し、SQL内に弱い固定BCryptハッシュを残しません。
@@ -443,16 +452,19 @@ stateDiagram-v2
   - `idx_power_holds_expiry`（`status = 'HELD'`）、`idx_desk_sessions_autoreset`（`status = 'ACTIVE'`）、`idx_power_loans_due`（`status = 'ACTIVE'`）
   - `idx_rooms_building_cover`、`idx_desks_room_cover`、`idx_counters_building_cover`（Index-Only Scan 用 `INCLUDE` カバリングインデックス）
   - `idx_ai_conversations_user_updated`（`INCLUDE`）、`idx_ai_messages_conv_created`、`idx_ai_usage_logs_created_cover`（`INCLUDE`）、`idx_ai_usage_logs_role_created`、`idx_ai_usage_logs_provider_model_created`
-- **Round 11 パフォーマンスインデックス（`[TARGET]`、`schema/V5__performance_indexes.sql`）**:
+- **Round 11 & Round 27 パフォーマンスインデックス（`schema/V5`・`schema/V23`）**:
   - `idx_outlet_ports_desk_cover` on `outlet_ports (desk_id, port_index) INCLUDE (outlet_type, status, id)`
   - `idx_power_loans_active_counter_checkout` on `power_loans (counter_id, checked_out_at DESC, id DESC) WHERE status IN ('ACTIVE', 'OVERDUE')`
   - `idx_power_holds_active_qr_lower` on `power_holds (LOWER(qr_payload)) WHERE status = 'HELD'`
-- **検証結果**: ホットクエリおよびスイーパー述語は実PostgreSQL `18.7` で `EXPLAIN (ANALYZE, BUFFERS)` により検証済みです。
+  - `idx_building_floors_building_floor` on `building_floors (building_id, floor_number) INCLUDE (function_code, label_vi, label_en, label_ja, verified, source_ref)`（`schema/V23`）
+  - `idx_rooms_upper_code` on `rooms (UPPER(code))`（`schema/V23`、`C7-614M`・`D3-5-101`・`B1-HOI-TRUONG` の大文字・小文字無視検索で `Index Scan` を検証済み）
+- **検証結果**: ホットクエリ（`building_floors` 結合・`UPPER(code)` 検索）およびスイーパー述語は実PostgreSQL `18.7` で `EXPLAIN (ANALYZE, BUFFERS)` により検証済みです。
 
-### 7.4 全21テーブル データベースER図（`schema/V1` + `schema/V13` + `schema/V19`）
+### 7.4 全22テーブル データベースER図（`schema/V1` + `V13` + `V19` + `V23`）
 
 ```mermaid
 erDiagram
+  buildings ||--o{ building_floors : "describes"
   buildings ||--o{ rooms : "contains"
   buildings ||--o{ lending_counters : "hosts"
   rooms ||--o{ desks : "contains"
@@ -481,11 +493,18 @@ erDiagram
     boolean powerlink_enabled
     integer floor_count
   }
+  building_floors {
+    bigint id PK
+    bigint building_id FK
+    integer floor_number
+    boolean verified
+  }
   rooms {
     bigint id PK
     bigint building_id FK
     varchar code UK
     varchar room_profile
+    boolean view_only
   }
   desks {
     bigint id PK
@@ -603,6 +622,7 @@ erDiagram
     uuid conversation_id FK
     varchar role
     jsonb pending_action
+    jsonb cards
   }
   ai_usage_logs {
     bigint id PK
@@ -611,7 +631,39 @@ erDiagram
     varchar provider
     varchar status
   }
+  room_cameras {
+    bigint id PK
+    bigint room_id FK
+    varchar camera_code UK
+    varchar source_kind
+    boolean is_demo
+    boolean enabled
+  }
+  vision_desk_states {
+    bigint id PK
+    bigint desk_id FK
+    bigint camera_id FK
+    varchar vision_status
+    double confidence
+    timestamptz observed_at
+  }
+  vision_audit_events {
+    bigint id PK
+    bigint camera_id FK
+    varchar actor_username
+    varchar action
+    timestamptz created_at
+  }
 ```
+
+### 6.2 Vision AI 教室カメラエンドポイント（`Round 28`・クッキー専用）
+
+- **`GET /api/v1/rooms/{roomCode}/camera` -> `200 RoomCameraMetadataResponse`（未認証 `401`）**：`HttpOnly` セッションクッキー `HUST_POWER_SESSION` のみを受け付け、`roomCode`・`cameraCode`・`sourceKind`（`DEMO`）・`isDemo`・`blurEnforced`・`enabled`・`healthStatus`・`loopDurationMs`・`loopEpochAt`・`serverNow`・`privacyNotice`・`disclaimerLabel`（`"Video minh họa"`）・`streamUrl`・`eventsUrl` および `[0..1]` 正規化ポリゴン付き `overlays`（`CAMERA` | `STUDENT` | `ADMIN` | `NONE`）を返します。
+- **`GET /api/v1/rooms/{roomCode}/camera/stream` -> `200` / `206 Partial Content`（`video/mp4`）**：クッキー専用の `HTTP Range` プロキシ（`Accept-Ranges: bytes`、`Cache-Control: private, no-store`、URLの `?token=` は無視・拒否）。無効化・Vision停止・ぼかし未保証の非デモ入力時は `503 Service Unavailable`（`VISION_UNAVAILABLE` / `VISION_NON_DEMO_REFUSED`）を返します。
+- **`GET /api/v1/rooms/{roomCode}/events`（`text/event-stream`・クッキー専用）**：教室スコープのSSEストリーム（`vision-desk-update`・`camera-status-update`）を `RoomCameraPanel` および `OutletMapWorkspace` へ配信します。
+- **`POST /api/v1/admin/cameras/{roomCode}/toggle`（`ROLE_ADMIN`、`STUDENT`/`STAFF` は `403`）**：教室カメラを有効／無効化し（`{ "enabled": boolean }`）、`vision_audit_events` 記録後に `camera-status-update` を配信します。
+- **内部取り込み `POST /api/v1/internal/vision/observations`**（`X-Vision-Secret` HMAC）：`D-FINE-N` 推論結果を受領し、`observedAt`/`confidence` を検証後に `vision_desk_states` へ保存し、`MAINTENANCE` > `STUDENT` > `CAMERA` の優先順で実効状態を統合します。
+- **マイグレーション `V25` & `V26`**：`schema/V25__r28_vision_cameras_and_desk_state.sql` で3テーブル（`room_cameras`・`vision_desk_states`・`vision_audit_events`）を作成し、`seed/V26__r28_demo_camera_seed.sql` で `D4-201` のデモカメラ `CAM-D4-201`（初期状態 `UNKNOWN`）と初期監査イベントを投入します。
 
 ---
 

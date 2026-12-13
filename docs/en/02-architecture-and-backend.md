@@ -1,3 +1,4 @@
+<!-- cspell:words onnxruntime onnx dfine pyyaml opencv PDPL -->
 # 02 — System Architecture & Backend Design (`docs/en/02-architecture-and-backend.md`)
 
 **Navigation**: [README](../../README.md) | [01. Product Spec](01-product-specification.md) | **02. Architecture & Backend** | [03. API & Database](03-api-and-database.md) | [04. Frontend 3D & Design](04-frontend-3d-and-design.md) | [05. Docker & Demo Runbook](05-docker-demo-runbook.md)
@@ -18,9 +19,11 @@
         |                     try_files SPA fallback + Gzip + Immutable Cache + OWASP/HSTS Headers
         |--- /api/v1/ai/* SSE proxy (resolver + proxy_buffering off) -> http://ai-service:8000/api/v1/ai/
         |                       [Python 3.12 FastAPI ai-service: Groq/OrcaRouter/OpenRouter + RBAC + RtkCompressor]
+        |--- /api/v1/rooms/*/camera*, /events & /api/v1/admin/cameras/* -> http://backend:8080/api/
         |--- /api/* reverse proxy -> http://backend_pool/api/
         v
 [Spring Boot 4.2.0 / Java 25 LTS (Build-Time AppCDS .jsa)]
+  |-- Vision Proxy & Fusion (HttpClient + HMAC X-Vision-Secret, fail-safe when vision-service is off)
   |-- Java 25 Virtual Threads (JEP 491) + Bounded HikariCP (max 16)
   |-- Spring Security 7.2.0 + CORS (RFC 7519 HS256 JWT: HUST_POWER_SESSION + HUST_POWER_REFRESH, LOCAL auth)
   |-- EmailVerificationService (HUST MSSV & domain allow-list + SHA-256 token + POST /verify-email)
@@ -46,9 +49,16 @@ flowchart TB
   Nginx -->|"/api/* & /actuator/health (keepalive 32)"| CoreSvc["Spring Boot 4.2.0 :8080 - Java 25 AppCDS"]
   AiSvc -->|"9Router 6-Tier Dynamic Keys"| LLM["Groq / OrcaRouter / OpenRouter"]
   AiSvc -->|"Caller JWT Forward"| CoreSvc
-  AiSvc -->|"psycopg3 Pool"| PG[("PostgreSQL 18.7 :5432 - 21 Tables - V1..V19")]
+  AiSvc -->|"psycopg3 Pool"| PG[("PostgreSQL 18.7 :5432 - 24 Tables - V1..V26")]
   CoreSvc -->|"HikariCP max 16 / SCRAM-SHA-256"| PG
+  CoreSvc -.->|"Internal HTTP + HMAC (optional, fail-safe)"| VisionSvc["FastAPI vision-service :8002 - ONNX D-FINE-N"]
 ```
+
+### 1.2 Vision AI Sidecar Microservice (`vision-service`, Round 28)
+
+- **Fault-Isolated Sidecar (`vision-service` :8002 / dev :8003)**: `python:3.12.16-slim-bookworm` runs `onnxruntime==1.24.4` (intra/inter-op thread cap for 2-vCPU VPS targets) and `D-FINE-N` (`dfine-nano-coco` FP32 `15.26 MiB`, `model.onnx`) together with `opencv-python-headless==5.1.0.95` (unmodified LGPL-2.1 FFmpeg dynamic wheel) and `PyYAML==6.0.3` for normalized polygon calibration (`calibration/d4_201.yaml`).
+- **Fail-Closed Privacy Guardrails (PDPL `91/2025/QH15`)**: Demo-only streaming (`source_kind='DEMO'`) displays the mandatory `"Video minh họa"` badge; any non-demo feed enforces server-side face/person blur or refuses streaming with `503 Service Unavailable`, and zero live camera feeds or `.onnx`/`.mp4` blobs exist in Git or CI.
+- **Security & Priority State Fusion**: `vision-service` has zero direct PostgreSQL access and communicates internally with `backend` via HMAC-SHA256 `X-Vision-Secret`. `backend` owns `room_cameras`, `vision_desk_states`, and `vision_audit_events` (`V25`/`V26`), serves `GET /api/v1/rooms/{code}/camera`, `camera/stream` (`Range`/`206`), and room-scoped SSE `/events` strictly via `HttpOnly` cookie `HUST_POWER_SESSION` (never URL tokens), and prioritizes `MAINTENANCE` and `STUDENT` check-ins above `CAMERA` occupancy. `backend` does **not** depend on `vision-service` for startup or core availability.
 
 ### Codebase Boundary (`Round 1` -> `Round 2` -> `Round 3` -> `Round 4` -> `Round 5` -> `Microservice & Flyway Consolidation`)
 

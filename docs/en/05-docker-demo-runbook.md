@@ -1,3 +1,4 @@
+<!-- cspell:words onnx -->
 # 05 — Docker Compose Stack, Production VPS & Demo Runbook (`docs/en/05-docker-demo-runbook.md`)
 
 **Navigation**: [README](../../README.md) | [01. Product Spec](01-product-specification.md) | [02. Architecture & Backend](02-architecture-and-backend.md) | [03. API & Database](03-api-and-database.md) | [04. Frontend 3D & Design](04-frontend-3d-and-design.md) | **05. Docker & Demo Runbook**
@@ -214,13 +215,13 @@ Expected confirmations:
 
 Open `http://localhost:3000` or `http://127.0.0.1:3000` (defaults cleanly to `/map` as public read-only view, while `AiRobotTrigger` and `AiAssistantDrawer` appear strictly after signing in on authenticated workspace routes `/map`, `/lending`, `/staff`, or `/admin`) in a browser and demonstrate the end-to-end Hust Power workflow:
 
-### Part A — Minimalist Auth (`/login`), Email Verification (`/verify-email`), Forgot Password (`/forgot-password`) & 4-Level Dual 2D/3D Campus
+### Part A — Minimalist Auth (`/login`), Email Verification (`/verify-email`), Forgot Password (`/forgot-password`) & 3-Level Dual 2D/3D Campus (w/ Floor Focus)
 
 1. **Clean Single-Provider Login, Verified HUST Register & Forgot Password (`/login`, `/verify-email`, `/forgot-password`)**: Show the clean centered production card (`HustPowerLogo`, student-only placeholders, `"Forgot password?"` aligned cleanly inside `.pl-auth-label-row`), switch between `[Sign In | Quick Register]` tabs (validating `^20[1-3][0-9]{5}$`, `@sis.hust.edu.vn`, and matching student code inside the email local part before `+tag`), submit registration to reach the uniform `201` `pendingVerification` state and confirm via `/verify-email`, and test **Forgot password?** -> `/forgot-password` (request reset code for a verified student -> obtain `sandboxPreviewCode` in local mode -> set new password -> verify old session revocation and sign in with the new password).
 2. **Minimalist Header & Dual `'3d'` / `'2d'` Spatial Stage**: Showcase the compact **Language Dropdown** (`VI`/`EN`/`JA`), compact **Theme Icon Switch** (`role="switch"`), and consolidated **Account/Utility Menu** (`HealthBadge` only appears on the bar when `down`). Explore `Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, 4 active buildings (`D9`, `TC`, `D4`, `TQB` across **17 rooms**), and 10 contextual landmarks (`C1`–`B1`), toggling live between **3D Campus** and **2D Blueprint**.
 3. **Contextual Landmark Guard**: Click `C7` or `C1` to display its architectural context card and use the **1-tap jump** button to navigate directly to `D9` (confirming `searchQuery` resets cleanly).
 4. **Trilingual, Theme & 4-Channel Color-Blind Legend**: Toggle live between `vi` -> `en` -> `ja` via Language Dropdown, switch Light <-> Dark via Theme Icon Switch, and open the **4-Channel Color-Blind Legend** + **3-Step Onboarding** from the Account/Utility Menu.
-5. **4-Level Drill-Down (`Campus -> Building -> Floor -> Room`), Interactive Counters & Room 2D/3D Blueprint**: Drill down along `/map` -> `/map/D9` (Level 2 floor selector) -> `/map/D9/floor/4` (Level 3 `FloorBlueprint2D` / `FloorPlanWorld3D` with corridor-oriented doors and counters) -> `/map/D9/D9-401` or `/map/TQB/TQB-501` (or click a lending counter badge/mesh in Level 2/Level 3 to jump directly to `/lending` with that counter selected), filter by `onlyAvailable` and `minFreePorts >= 2`, tap **Check-In**, open the collapsible report toggle inside `DeskInspectorDrawer`, and tap **"Rời chỗ" (Leave Desk)**.
+5. **3-Level Drill-Down w/ Floor Focus (`Campus -> Building Cutaway -> Floor Focus -> Room`), Interactive Counters & Room 2D/3D Blueprint**: Drill down along `/map` -> `/map/D9` (Level 2 Building Cutaway floor selector) -> `/map/D9/floor/4` (Level 2 Floor Focus sub-state `FloorBlueprint2D` / `FloorPlanWorld3D` with corridor-oriented doors and counters) -> `/map/D9/D9-401` or `/map/TQB/TQB-501` (Level 3 room blueprint, or click a lending counter badge/mesh in Level 2 / Floor Focus to jump directly to `/lending` with that counter selected), filter by `onlyAvailable` and `minFreePorts >= 2`, tap **Check-In**, open the collapsible report toggle inside `DeskInspectorDrawer`, and tap **"Rời chỗ" (Leave Desk)**.
 
 ### Part B — Student 100W Quick Hold & Nearest Counter Fallback (`/lending`)
 
@@ -273,7 +274,7 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 ### 6.2 TLS Certificates, `compose.prod.yaml` & `infra/nginx/vps-tls.conf`
 
 1. Place `fullchain.pem` and `privkey.pem` inside `./infra/nginx/certs/` (or set `HUST_POWER_TLS_CERT_DIR=/etc/letsencrypt/live/<your-domain>` and `HUST_POWER_ACME_WEBROOT=/var/www/certbot`).
-2. `compose.prod.yaml` applies `ports: !reset []` on `db`, `backend`, `ai-service`, and `frontend` (keeping `db` internal via `expose: ["5432"]`) so PostgreSQL, Spring Boot, FastAPI `ai-service`, and internal Nginx never bind to `0.0.0.0`. Only `tls-proxy` (`nginx:1.30.8-alpine3.24`) exposes `80` and `443`, enforcing HTTP->HTTPS `301` redirects, `/healthz`, `/.well-known/acme-challenge/`, TLS `1.2`/`1.3`, `Strict-Transport-Security`, OWASP `security-headers.conf`, SSE `/api/v1/ai/` routing, and `/api/` + `/actuator/health` proxying to `backend:8080`.
+2. `compose.prod.yaml` applies `ports: !reset []` on `db`, `backend`, `ai-service`, `vision-service`, and `frontend` (keeping `db` internal via `expose: ["5432"]`) so PostgreSQL, Spring Boot, FastAPI `ai-service`, `vision-service`, and internal Nginx never bind to `0.0.0.0`. By default `vision-service` is placed under `profiles: ["vision"]` (OFF by default on `2 vCPU / 2-4 GiB RAM` VPS hosts unless operators explicitly enable `--profile vision` and `HUST_POWER_VISION_ENABLED=true`). Only `tls-proxy` (`nginx:1.30.8-alpine3.24`) exposes `80` and `443`, enforcing HTTP->HTTPS `301` redirects, `/healthz`, `/.well-known/acme-challenge/`, TLS `1.2`/`1.3`, `Strict-Transport-Security`, OWASP `security-headers.conf`, SSE `/api/v1/ai/` routing, and `/api/` + `/actuator/health` proxying to `backend:8080`.
 3. Launch or upgrade the production VPS stack:
 
    ```bash
@@ -311,7 +312,7 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 
 ### 6.4 Local Docker CI Gate & Pre-Push Hook (`compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, `.githooks/pre-push`)
 
-1. **Isolated CI Compose Stack (`compose.ci.yaml`, `name: hust-power-ci`)**: Runs the full verification suite inside pinned containers (`ci-node` `node:26.13.1-alpine3.24` with isolated anonymous `node_modules` volumes across all 5 JS workspaces, `ci-python` `python:3.12.16-slim-bookworm`, `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine` with `/var/run/docker.sock` and `hust_power_ci_m2_cache`, and `ci-docs` `node:26.13.1-alpine3.24`) without touching the local `hust-power` stack or `hust_power_pgdata`.
+1. **Isolated CI Compose Stack (`compose.ci.yaml`, `name: hust-power-ci`)**: Runs the full verification suite inside pinned containers (`ci-node` `node:26.13.1-alpine3.24` with isolated anonymous `node_modules` volumes across all 5 JS workspaces, `ci-python` `python:3.12.16-slim-bookworm` for `ai-service`, `ci-vision` `python:3.12.16-slim-bookworm` for `vision-service` running `ruff + mypy + pytest` without downloading model weights or video assets, `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine` with `/var/run/docker.sock` and `hust_power_ci_m2_cache`, and `ci-docs` `node:26.13.1-alpine3.24`) without touching the local `hust-power` stack or `hust_power_pgdata`.
 2. **One-Command Local Docker CI**:
 
    ```bash
@@ -324,8 +325,8 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    ./scripts/ci/run-ci-docker.ps1
    ```
 
-   Executes in fail-fast order: `.gemini` == `.claude` (`18/18` SHA-256) parity & tracked secret/forbidden-file scan -> `packages` + `frontend` (`tsc`, `eslint --max-warnings=0`, `svgo:check`, `test`, `build`) -> `e2e` (`typecheck`, `lint`, `test:mock`) -> `ai-service` (`ruff check .`, `mypy app`, `pytest -q`) -> `backend` (`mvn -B clean verify` with Testcontainers `postgres:18.7-alpine3.24`) -> docs lint (`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`) -> production image build (`docker compose -f compose.yaml -f compose.prod.yaml build`) -> `hust-power-ci` teardown.
-3. **Zero Live LLM Calls**: Neither `compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, nor `.githooks/pre-push` passes `GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, or `ORCAROUTER_API_KEY*`; all AI and E2E checks run exclusively against mocks/fakes (`npm run test:mock`, `pytest` fakes).
+   Executes in fail-fast order: `.gemini` == `.claude` (`18/18` SHA-256) parity & tracked secret/forbidden-file scan -> `packages` + `frontend` (`tsc`, `eslint --max-warnings=0`, `svgo:check`, `test`, `build`) -> `e2e` (`typecheck`, `lint`, `test:mock`) -> `ai-service` (`ruff check .`, `mypy app`, `pytest -q`) -> `vision-service` (`ruff check .`, `mypy app`, `pytest -q` using synthetic tests) -> `backend` (`mvn -B clean verify` with Testcontainers `postgres:18.7-alpine3.24`) -> docs lint (`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`) -> production image build (`docker compose -f compose.yaml -f compose.prod.yaml build`) -> `hust-power-ci` teardown.
+3. **Zero Live LLM Calls & Zero Live Cameras**: Neither `compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, nor `.githooks/pre-push` passes `GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, `ORCAROUTER_API_KEY*`, `.onnx` model weights, or `.mp4` files; all AI, Vision, and E2E checks run strictly against mocks and synthetic fixtures.
 4. **Versioned Pre-Push Hook**: Enable once per clone so `git push` always validates secret hygiene, `.gemini`/`.claude` parity, and local Docker CI before pushing:
 
    ```bash

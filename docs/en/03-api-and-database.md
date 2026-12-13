@@ -248,7 +248,7 @@ Resolves the current HUST shift from the injected `Clock` (`Asia/Ho_Chi_Minh`) a
 
 ### 4.1 `GET /api/v1/topology/buildings` -> `200 BuildingSummary[]`
 
-Returns all **14 HUST buildings** (`D9`, `TC`, `D4`, `TQB` with `powerLinkEnabled: true`; `C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8`, `B1` with `powerLinkEnabled: false`):
+Returns all **14 HUST buildings** (`D9`, `TC`, `D4`, `TQB` with `powerLinkEnabled: true`; `C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8`, `B1` with `powerLinkEnabled: false`), each now carrying **`floorFunctions`** (`Map<Integer, FloorFunctionSummary>` with verified `building_floors` function labels/codes + `verified` flags for the Floor-First drill-down):
 
 ```json
 [
@@ -260,40 +260,44 @@ Returns all **14 HUST buildings** (`D9`, `TC`, `D4`, `TQB` with `powerLinkEnable
     "zone": "SOUTHEAST_LECTURE",
     "powerLinkEnabled": true,
     "floors": 5,
-    "mapX": 18.0,
-    "mapZ": 10.0,
-    "footprintW": 16.0,
-    "footprintD": 7.5,
-    "height": 5.0,
+    "mapX": -13.3,
+    "mapZ": 15.4,
+    "footprintW": 11.4,
+    "footprintD": 4.2,
+    "height": 4.0,
     "silhouetteType": "LECTURE_SLAB_HIGHLIGHT",
     "architecturalCues": "5-story lecture slab paired behind TQB with D7",
     "architecturalCueKeys": ["d9_south_slab", "d9_t1_counter"],
     "totalDesks": 88,
     "availablePortsCount": 34,
-    "nearbyCountersCount": 1
+    "nearbyCountersCount": 1,
+    "floorFunctions": {
+      "1": { "floorNumber": 1, "functionCode": "LOBBY_LENDING", "labelEn": "Floor 1 Lobby & Counter D9-T1", "labelJa": "1階ロビー・D9-T1貸出カウンター", "verified": true }
+    }
   }
 ]
 ```
 
 ### 4.2 `GET /api/v1/rooms`
 
-Query parameters: `buildingCode`, `shiftCode`, `onlyAvailable`, `minFreePorts` (`>= 1`), `outletType` (`TWO_PIN` | `THREE_PIN` | `USB_C`), `query` (room-code search). Invalid filter values (e.g., `minFreePorts < 1` or unknown `outletType`) return `400 Bad Request` (`VALIDATION_ERROR` with `violations`). Each `RoomSummary` includes `totalDesks`, `availableDesks` (`availableDesksCount`), `freePorts`, `totalPorts`, and `outletTypes`.
+Query parameters: `buildingCode`, `shiftCode`, `onlyAvailable`, `minFreePorts` (`>= 1`), `outletType` (`TWO_PIN` | `THREE_PIN` | `USB_C`), `query` (room-code search). Invalid filter values (e.g., `minFreePorts < 1` or unknown `outletType`) return `400 Bad Request` (`VALIDATION_ERROR` with `violations`). Each `RoomSummary` includes `viewOnly`, `sourceRef`, nullable `capacitySeats`, `totalDesks`, `availableDesks` (`availableDesksCount`), `freePorts`, `totalPorts`, and `outletTypes`.
 
 - **Automatic `BETWEEN_SHIFTS` Fallback**: When `shiftCode` is omitted during any `BETWEEN_SHIFTS` window, the backend resolves availability against `nextShiftCode` (`CA_1` overnight, `CA_2` at `09:15–09:20`, etc.) and returns `resolvedShiftCode` + `previewNextShift: true` so evening/night demos stay populated.
-- **HUST Room-Code Normalization**: Normalizes variant formats (`D3,5-201` <-> `D3-5-201`, `C7-E301`, `B1-301a`, `TQB-P301` -> `TQB-301`). Querying a contextual landmark room (`D3,5-201`, `C7-E301`, `B1-301a`) returns `contextualGuidance` (`requestedQuery`, `normalizedCode`, `landmarkBuildingCode`, `landmarkNameVi/En/Ja`, `nearestActiveBuildingCode`, `guidanceVi/En/Ja`, `distanceMeters`, `walkMinutes`) and populates `rooms` from the nearest active Hust Power building instead of an opaque `404`.
+- **Filter Exclusion & `excludedViewOnlyCount`**: When any availability/outlet filter is active (`onlyAvailable=true`, `minFreePorts != null`, or `outletType != null`), view-only rooms (`viewOnly: true`) are automatically excluded via SQL predicate (`r.view_only = FALSE`) rather than returned with `0` outlets, and the response reports `excludedViewOnlyCount` so the UI displays an explicit notice (`"Contextual view-only rooms excluded from active outlet filters"`).
+- **HUST Room-Code Normalization & Contextual Guidance**: Case-insensitive index `idx_rooms_upper_code` (`UPPER(code)`) plus `RoomCodeNormalizer` normalizes variant formats (`D3,5-201` -> `D3-5-201`, `c7-614m` -> `C7-614M`, `B1-hoi-truong` -> `B1-HOI-TRUONG`, `TQB-P301` -> `TQB-301`, plus verified `C1-101..318`, `C2`, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8`, `B1` rooms). Resolving a seeded view-only room returns that room (`viewOnly: true`) along with `contextualGuidance` (`requestedQuery`, `normalizedCode`, `landmarkBuildingCode`, `landmarkNameVi/En/Ja`, `nearestActiveBuildingCode`, `guidanceVi/En/Ja`, `distanceMeters`, `walkMinutes`). Unseeded contextual queries (such as unseeded `C7-E301`) still resolve `contextualGuidance` pointing to the nearest active PowerLink building.
 
 ### 4.3 `GET /api/v1/rooms/{roomCode}/map?shiftCode=` -> `200 RoomMapDetail` | `400 Bad Request` | `404 Not Found`
 
 Returns:
 
-- `room`: `{ code, nameVi, nameEn, nameJa, buildingCode, floorNumber, roomProfile, capacitySeats, layoutWidth, layoutHeight, noiseLevel, hasNearWindow }`
-  (`roomProfile`: `LECTURE_TIERED` | `CLASSROOM_COMPACT` | `LIBRARY_STUDY` | `LIBRARY_GROUP`)
-- `desks`: `DeskNode[]` (`id`, `deskCode`, `gridX`, `gridY`, `elevationLevel`, `zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`, `hasOutlet`, `status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`, `totalPorts`, `freePorts`, `outletTypes`, `extensionCordRecommended`, `activeHolderMasked`, `lastVerifiedAt`, `ports`: `OutletPort[]`)
-- `nearbyAvailableRooms`: `RoomSummary[]` (closest rooms on the same floor or building with free ports).
+- `room`: `{ code, nameVi, nameEn, nameJa, buildingCode, floorNumber, roomProfile, capacitySeats, layoutWidth, layoutHeight, noiseLevel, hasNearWindow, viewOnly, sourceRef }`
+  (`roomProfile`: `LECTURE_TIERED` | `CLASSROOM_COMPACT` | `LIBRARY_STUDY` | `LIBRARY_GROUP` | `OFFICE_LAB` | `AUDITORIUM`; `capacitySeats` is nullable when official HUST seating is unverified, and must never be fabricated)
+- `desks`: `DeskNode[]` (`[]` for `viewOnly: true` rooms; for PowerLink rooms: `id`, `deskCode`, `gridX`, `gridY`, `elevationLevel`, `zone`: `WALL_OUTLET` | `WINDOW_OUTLET` | `CENTER_NO_OUTLET`, `hasOutlet`, `status`: `AVAILABLE` | `IN_USE` | `NO_OUTLET` | `MAINTENANCE`, `totalPorts`, `freePorts`, `outletTypes`, `extensionCordRecommended`, `activeHolderMasked`, `lastVerifiedAt`, `ports`: `OutletPort[]`)
+- `nearbyAvailableRooms`: `RoomSummary[]` (closest PowerLink rooms on the same floor or building with free ports).
 
 ### 4.3a `GET /api/v1/rooms/floor-map?buildingCode=&floorNumber=&shiftCode=` -> `200 FloorMapResponse`
 
-Returns `{ buildingCode, floorNumber, resolvedShiftCode, previewNextShift, rooms: RoomMapDetailResponse[] }` for all rooms on the selected building floor via batched SQL + Caffeine caching (`Cache-Control: no-cache, private` + `ETag`), powering Level 3 directly inside `SpatialStage` (`FloorPlanWorld3D` / `FloorBlueprint2D`).
+Returns `{ buildingCode, floorNumber, resolvedShiftCode, previewNextShift, viewOnly, floorMeta, rooms: RoomMapDetailResponse[] }` for **all 14 buildings** (including contextual view-only buildings such as `C1`..`B1`, `D6` floors `1..4`) via batched SQL + Caffeine caching (`Cache-Control: no-cache, private` + `ETag`), powering Level 2 Floor Focus directly inside `SpatialStage` (`FloorPlanWorld3D` / `FloorBlueprint2D`). `floorMeta` carries `{ floorNumber, functionCode, labelVi, labelEn, labelJa, verified, sourceRef }`, distinguishing `60` verified floors from `26` honest unverified floors (`verified: false`).
 
 ### 4.4 Student Desk Actions & Active Session (`STUDENT` or `ADMIN`, IDOR Guard)
 
@@ -378,8 +382,8 @@ All 8 `/api/v1/admin/**` endpoints strictly require `ROLE_ADMIN` (`401` unauthen
 Routed via Nginx (`proxy_buffering off` for SSE) before `/api/*`:
 
 - **`GET /api/v1/ai/health`** (Public) -> `200 { status, service: "ai-service", timestamp }` (status-only; zero provider names, models, or key counts exposed publicly).
-- **`POST /api/v1/ai/chat`** (Authenticated JWT/cookie required -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; `401 UNAUTHORIZED_STAFF` when unauthenticated or invalid JWT; `[TARGET]` emits `Cache-Control: no-store` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Returns JSON (`reply`, `toolsUsed`, `pendingAction`, `stateChanged`, `links`, `usage`) or SSE (`event: meta`, `status`, `delta`, `action`, `done`, `error`). Automated tests and `/browser` audits MUST use mocks/fakes (`npm run test:mock`, `pytest` fakes) and MUST NOT spam live LLM upstreams.
-- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Authenticated users only (`401 UNAUTHORIZED_STAFF` unauthenticated, `403` IDOR, `409` replay/expired; `[TARGET]` emits `Cache-Control: no-store`). Executes confirmed mutations via `backend` using Zero-Trust token forwarding.
+- **`POST /api/v1/ai/chat`** (Authenticated JWT/cookie required -> `ROLE_STUDENT` | `ROLE_STAFF` | `ROLE_ADMIN`; `401 UNAUTHORIZED_STAFF` when unauthenticated or invalid JWT; `[TARGET]` emits `Cache-Control: no-store` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) -> `{ message, conversationId?, language, stream?, context? }`. Returns JSON (`reply`, `toolsUsed`, `pendingAction`, `cards`, `stateChanged`, `links`, `usage`) or SSE (`event: meta`, `status`, `delta`, `action`, `done` [carrying `cards`], `error`). Round 27 T5 sanitizes assistant replies so raw backend tool names, `G_*` group identifiers, JSON blocks, and raw `snake_case` statuses never leak to users; Round 27 T6 emits structured, non-secret `HOLD_QR` and `LOAN_TIMER` cards (`cards: AiCard[]`) exclusively for `ROLE_STUDENT` (never `ROLE_STAFF`/`ROLE_ADMIN`), preserving zero secret `qrPayload` tokens inside `ai_messages.cards` or SSE payloads (the UI renders verified pickup tokens strictly after authenticated `GET /api/v1/student/my-status` hydration via `HoldQrModal`). Automated tests and `/browser` audits MUST use mocks/fakes (`npm run test:mock`, `pytest` fakes) and MUST NOT spam live LLM upstreams.
+- **`GET /api/v1/ai/history?conversationId=`** & **`POST /api/v1/ai/actions/confirm`** (`{ actionId, conversationId? }`) -> Authenticated users only (`401 UNAUTHORIZED_STAFF` unauthenticated, `403` IDOR, `409` replay/expired; `[TARGET]` emits `Cache-Control: no-store`). Executes confirmed mutations via `backend` using Zero-Trust token forwarding, returning persisted `cards` on `history` (including historical fallback when a `HELD` hold becomes `CONVERTED`/`CANCELLED`/`EXPIRED`) and immediate `cards` on `confirm` for hold creation / extension / cancellation.
 - **`GET/PUT /api/v1/ai/admin/config`**, **`GET /api/v1/ai/admin/router-status`**, **`GET /api/v1/ai/admin/usage?range=24h|7d|30d`** -> `ROLE_ADMIN` only (`403` otherwise).
 
 ---
@@ -390,14 +394,15 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
 
 - `backend/src/main/resources/db/migration/schema/V1__init_schema.sql` (odd versions `V1, V3, V5...`, DDL only): consolidates all `20` tables, foreign keys, `CHECK` constraints, `27` explicit partial/unique/covering `INCLUDE` indexes, and `ai_config.guest_chat_enabled BOOLEAN NOT NULL DEFAULT FALSE`; `schema/V3__hardening_constraints.sql` adds partial unique index `ux_power_loans_active_battery` (`28` indexes total) plus `5` time-order `CHECK` constraints (`chk_class_shifts_time_order`, `chk_desk_sessions_time_order`, `chk_power_holds_time_order`, `chk_power_loans_time_order`, `chk_user_refresh_tokens_time_order`).
 - `backend/src/main/resources/db/migration/seed/V2__seed_initial_data.sql` (even versions `V2, V4, V6...`, DML only): consolidates initial seed data (`14` buildings, `5` `class_shifts`, `17` `rooms`, `287` `desks` with `CENTER_NO_OUTLET` `extension_cord_recommended = TRUE`, `288` `outlet_ports`, `1` `desk_session`, `5` `lending_counters` with `TQB-T4 = 0/10`, `46` `battery_units` using `-07` `CHARGING` units to keep counter `AVAILABLE` counts intact, `1` `staff_users` + `13` `app_users` with `!BOOTSTRAP_PENDING!`, `3` `power_holds`, `4` `power_loans`, `4` `desk_reports`, `ai_config(id=1, guest_chat_enabled=FALSE)`, `rtk_stats(id=1)`).
-- Post-consolidation immutability: `V1`–`V17` and `prod/V8` remain strictly immutable. DDL updates progress via odd versions (`schema/V5__performance_indexes.sql`, `schema/V7__r13_hardening.sql`, `schema/V9__r14_hardening.sql`, `schema/V11__r19_profile_and_lending_duration.sql`, `schema/V13`, `schema/V15`, `schema/V17`, and Round 24 `schema/V19` dropping the legacy pending challenge table, external identity index/columns, and enforcing `chk_app_users_auth_provider CHECK (auth_provider IN ('LOCAL'))` via `NOT VALID` + `VALIDATE CONSTRAINT` for `21` tables total), seed/backfill updates progress via even versions (`seed/V6__update_seed_staff_admin_emails.sql`, `seed/V10__r14_bootstrap_and_report_hygiene.sql`, `seed/V14__backfill_verified_and_migrate_google_users.sql`, and Round 24 `seed/V18` converting any legacy external-provider rows to `'LOCAL'` while preserving `email_verified`), and production-only demo operational cleanup runs via `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (enabled exclusively in `application-prod.yml`).
+- Post-consolidation immutability: `V1`–`V17` and `prod/V8` remain strictly immutable. DDL updates progress via odd versions (`schema/V5__performance_indexes.sql`, `schema/V7__r13_hardening.sql`, `schema/V9__r14_hardening.sql`, `schema/V11__r19_profile_and_lending_duration.sql`, `schema/V13`, `schema/V15`, `schema/V17`, Round 24 `schema/V19` enforcing `chk_app_users_auth_provider CHECK (auth_provider IN ('LOCAL'))`, and Round 27 `schema/V23__r27_building_floors_and_ai_cards.sql` adding `building_floors`, `rooms.view_only`, `rooms.source_ref`, nullable `rooms.capacity_seats`, expanded `room_profile` check constraint, `idx_rooms_upper_code`, and `ai_messages.cards` for `22` tables total), seed/backfill updates progress via even versions (`seed/V6__update_seed_staff_admin_emails.sql`, `seed/V10__r14_bootstrap_and_report_hygiene.sql`, `seed/V14__backfill_verified_and_migrate_google_users.sql`, Round 24 `seed/V18` converting any legacy external-provider rows to `'LOCAL'` while preserving `email_verified`, and Round 27 `seed/V24__r27_contextual_building_floors.sql` calibrating `D6 = 4` floors, populating `86` `building_floors` rows, and adding `183` sourced view-only rooms across `10` contextual buildings), and production-only demo operational cleanup runs via `db/migration/prod/V8__clean_prod_demo_operational_data.sql` (enabled exclusively in `application-prod.yml`).
 
-### 7.1 Core Tables, Unified Users, Tokens, AI Tables & Spatial Columns (`schema/V1`)
+### 7.1 Core Tables, Unified Users, Tokens, AI Tables & Spatial Columns (`schema/V1` + `schema/V23`)
 
 | Table | Key Columns & Domain Constraints |
 | --- | --- |
 | `buildings` | `id`, `code` (UNIQUE), `name_vi`, `name_en`, `name_ja`, `zone`, **`powerlink_enabled`**, **`map_x`**, **`map_z`**, **`footprint_w`**, **`footprint_d`**, **`floor_count`**, `height`, **`silhouette_type`**, `architectural_cues`. |
-| `rooms` | `id`, `building_id` (FK), `code` (UNIQUE), `name_vi`, `name_en`, `name_ja`, `floor_number`, **`room_profile`**, `capacity_seats`, `layout_width`, `layout_height`, `noise_level`, `has_near_window`. |
+| `building_floors` | `id`, `building_id` (FK), `floor_number` (`>= 1`), `function_code`, `label_vi`, `label_en`, `label_ja`, `verified` (`BOOLEAN NOT NULL DEFAULT FALSE`), `source_ref`, `UNIQUE (building_id, floor_number)` (`schema/V23`). |
+| `rooms` | `id`, `building_id` (FK), `code` (UNIQUE + `idx_rooms_upper_code`), `name_vi`, `name_en`, `name_ja`, `floor_number`, **`room_profile`** (`LECTURE_TIERED` \| `CLASSROOM_COMPACT` \| `LIBRARY_STUDY` \| `LIBRARY_GROUP` \| `OFFICE_LAB` \| `AUDITORIUM`), `capacity_seats` (nullable when unverified), `layout_width`, `layout_height`, `noise_level`, `has_near_window`, **`view_only`** (`BOOLEAN NOT NULL DEFAULT FALSE`), **`source_ref`** (`schema/V23`). |
 | `desks` | `id`, `room_id` (FK), `desk_code`, `grid_x`, `grid_y`, **`elevation_level`**, `zone`, `has_outlet`, `status`, `total_ports`, `free_ports`, `extension_cord_recommended`, `last_verified_at`, `CHECK (free_ports >= 0 AND free_ports <= total_ports)`. |
 | `outlet_ports` | `id`, `desk_id` (FK), `port_index`, `outlet_type` (`TWO_PIN` \| `THREE_PIN` \| `USB_C`), `status`. |
 | `class_shifts` | `id`, `code` (UNIQUE: `CA_1`..`CA_4`, `SELF_STUDY`), `name_vi`, `name_en`, `name_ja`, `start_time`, `end_time`, `sort_order`. |
@@ -412,15 +417,15 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
 | `password_reset_tokens` | `id`, `user_id` (FK `ON DELETE CASCADE`), `token_hash` (SHA-256 hex, UNIQUE), `created_at`, `expires_at`, `used_at`, `attempts` (`>= 0`), `max_attempts` (`5`, `CHECK (attempts <= max_attempts)`), `chk_password_reset_expiry` (`expires_at > created_at`). |
 | `email_verification_tokens` | `id`, `user_id` (FK `ON DELETE CASCADE`), `token_hash` (SHA-256 hex, UNIQUE), `created_at`, `expires_at`, `used_at`, `chk_email_verification_expiry` (`expires_at > created_at`) (`schema/V13`). |
 | `ai_config` & `rtk_stats` | Singleton (`id = 1`) AI runtime configuration (`primary_provider IN ('groq','openrouter','orcarouter')`, `groq_model*`, `orcarouter_model*`, `openrouter_model*`, `reasoning_effort`, `temperature`, `max_tokens`, `max_tool_steps`, `guest_chat_enabled` defaulting to `FALSE`, `student_auto_tools_enabled`, `rtk_compression_enabled`, `rate_limit_rpm_*`, `custom_system_notes`) and cumulative `rtk_stats` counters. |
-| `ai_conversations`, `ai_messages` & `ai_usage_logs` | Scoped conversation threads (`username`, `user_role`, `language`), persisted turns (`pending_action` JSONB, `tools_used`, `state_changed`, `links`), and 9Router telemetry logs (`provider`, `model`, `key_slot`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `rtk_chars_saved`, `latency_ms`, `status`, `failover_used`). |
+| `ai_conversations`, `ai_messages` & `ai_usage_logs` | Scoped conversation threads (`username`, `user_role`, `language`), persisted turns (`pending_action` JSONB, `cards` JSONB `DEFAULT '[]'::jsonb` without secrets `V23`, `tools_used`, `state_changed`, `links`), and 9Router telemetry logs (`provider`, `model`, `key_slot`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `rtk_chars_saved`, `latency_ms`, `status`, `failover_used`). |
 
-> **Spatial Coverage Check**: All 9 required HUST 3D spatial columns (`map_x`, `map_z`, `footprint_w`, `footprint_d`, `floor_count`, `silhouette_type`, `powerlink_enabled`, `room_profile`, `elevation_level`) map 1:1 to `DESIGN_DIRECTION.md § 5`.
+> **Spatial Coverage Check**: All 9 required HUST 3D spatial columns (`map_x`, `map_z`, `footprint_w`, `footprint_d`, `floor_count`, `silhouette_type`, `powerlink_enabled`, `room_profile`, `elevation_level`) plus Round 27 `building_floors` and `rooms.view_only` map 1:1 to `DESIGN_DIRECTION.md § 5`.
 
-### 7.2 Seed Inventory & Demo Accounts (`seed/V2` + `StaffBootstrapInitializer`)
+### 7.2 Seed Inventory & Demo Accounts (`seed/V2` + `seed/V24` + `StaffBootstrapInitializer`)
 
-- **14 Buildings**: 4 active (`D9`, `TQB`, `D4`, `TC`) + 10 contextual landmarks (`C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8`, `B1`) with exact `HUST_CAMPUS_3D` coordinates.
+- **14 Buildings & `86` `building_floors`**: 4 active PowerLink buildings (`D9`, `TQB`, `D4`, `TC`) + 10 contextual view-only buildings (`C1`, `C2`, `C7`, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8`, `B1`, with `D6` calibrated to `4` floors) synced to exact OSM coordinates in `hustCampusLayout.ts`. Across all `86` building floors, `60` carry verified primary-source function metadata (`verified = TRUE`) and `26` carry honest unverified state (`verified = FALSE`).
 - **5 Class Shifts**: `CA_1`, `CA_2`, `CA_3`, `CA_4`, `SELF_STUDY`.
-- **17 Seeded Rooms, `287` Desks & `288` Outlet Ports**: All `17` rooms (`D9-201`, `D9-302`, `D9-306`, `D9-401`, `D9-501`, `D4-201`, `D4-302`, `D4-402`, `TC-204`, `TC-301`, `TC-402`, `TQB-301`, `TQB-302`, `TQB-303`, `TQB-401`, `TQB-402`, `TQB-501`) covering `WALL_OUTLET`, `WINDOW_OUTLET`, `CENTER_NO_OUTLET` (`extension_cord_recommended = TRUE`), `MAINTENANCE` sockets, `1` active `desk_session`, and all 4 `roomProfile` types.
+- **`310` Total Seeded Rooms (`127` PowerLink + `183` Contextual View-Only), `287` Base Desks (scaled across PowerLink rooms)**: Covers `WALL_OUTLET`, `WINDOW_OUTLET`, `CENTER_NO_OUTLET` (`extension_cord_recommended = TRUE`), `MAINTENANCE` sockets, `1` active `desk_session`, and all 6 `roomProfile` types. `seed/V24` adds `183` sourced view-only rooms (`C1`: `32`, `C2`: `5`, `C7`: `6`, `D3`: `14`, `D3-5`: `8`, `D5`: `18`, `D6`: `20`, `D7`: `26`, `D8`: `32`, `B1`: `22`) with `view_only = TRUE`, `0` desks, and nullable `capacity_seats` (`57` unverified capacities left `NULL`; unverified codes such as `C7-E301` excluded).
 - **5 Lending Counters & `46` Batteries**: `D9-T1`, `TC-T1`, `D4-T1`, `TQB-T3`, `TQB-T4` (`TQB-T4 = 0/10` for nearest-counter fallback testing), `3` `power_holds`, `4` `power_loans` (historical `RETURNED` for `20235768`/`20225678`, `ACTIVE` for `20215432`, `OVERDUE` for `20245123` using `-07` `CHARGING` units to keep counter `AVAILABLE` counts untouched), and `4` `desk_reports` (`2` `'OPEN'`, `1` `'RESOLVED'`, `1` `'DISMISSED'`).
 - **Seeded Demo Accounts (disabled in `prod` when `HUST_POWER_DEMO_SEED_AUTH_ENABLED=false`)**:
   - `seed/V2` initializes all `13` `app_users` accounts (`staff_*`, `counter_staff`, students, `admin_hust`) with `password_hash = '!BOOTSTRAP_PENDING!'` (never storing weak BCrypt hashes in SQL).
@@ -446,16 +451,19 @@ Schema DDL and seed DML are strictly split into a two-folder odd/even structure 
   - `idx_power_holds_expiry` (`status = 'HELD'`), `idx_desk_sessions_autoreset` (`status = 'ACTIVE'`), `idx_power_loans_due` (`status = 'ACTIVE'`)
   - `idx_rooms_building_cover`, `idx_desks_room_cover`, `idx_counters_building_cover` (`INCLUDE` covering indexes for Index-Only Scans)
   - `idx_ai_conversations_user_updated` (`INCLUDE`), `idx_ai_messages_conv_created`, `idx_ai_usage_logs_created_cover` (`INCLUDE`), `idx_ai_usage_logs_role_created`, `idx_ai_usage_logs_provider_model_created`
-- **Round 11 Performance Indexes (`[TARGET]`, `schema/V5__performance_indexes.sql`)**:
+- **Round 11 & Round 27 Performance Indexes (`schema/V5`, `schema/V23`)**:
   - `idx_outlet_ports_desk_cover` on `outlet_ports (desk_id, port_index) INCLUDE (outlet_type, status, id)`
   - `idx_power_loans_active_counter_checkout` on `power_loans (counter_id, checked_out_at DESC, id DESC) WHERE status IN ('ACTIVE', 'OVERDUE')`
   - `idx_power_holds_active_qr_lower` on `power_holds (LOWER(qr_payload)) WHERE status = 'HELD'`
-- **Verification**: Hot queries and sweeper predicates pass `EXPLAIN (ANALYZE, BUFFERS)` against real PostgreSQL `18.7`.
+  - `idx_building_floors_building_floor` on `building_floors (building_id, floor_number) INCLUDE (function_code, label_vi, label_en, label_ja, verified, source_ref)` (`schema/V23`)
+  - `idx_rooms_upper_code` on `rooms (UPPER(code))` (`schema/V23`, verified `Index Scan` for `C7-614M` / `D3-5-101` / `B1-HOI-TRUONG`)
+- **Verification**: Hot queries (`building_floors` topology join and `UPPER(code)` room lookup) and sweeper predicates pass `EXPLAIN (ANALYZE, BUFFERS)` against real PostgreSQL `18.7`.
 
-### 7.4 Complete 21-Table Database ER Diagram (`schema/V1` + `schema/V13` + `schema/V19`)
+### 7.4 Complete 22-Table Database ER Diagram (`schema/V1` + `V13` + `V19` + `V23`)
 
 ```mermaid
 erDiagram
+  buildings ||--o{ building_floors : "describes"
   buildings ||--o{ rooms : "contains"
   buildings ||--o{ lending_counters : "hosts"
   rooms ||--o{ desks : "contains"
@@ -484,11 +492,18 @@ erDiagram
     boolean powerlink_enabled
     integer floor_count
   }
+  building_floors {
+    bigint id PK
+    bigint building_id FK
+    integer floor_number
+    boolean verified
+  }
   rooms {
     bigint id PK
     bigint building_id FK
     varchar code UK
     varchar room_profile
+    boolean view_only
   }
   desks {
     bigint id PK
@@ -606,6 +621,7 @@ erDiagram
     uuid conversation_id FK
     varchar role
     jsonb pending_action
+    jsonb cards
   }
   ai_usage_logs {
     bigint id PK
@@ -614,7 +630,39 @@ erDiagram
     varchar provider
     varchar status
   }
+  room_cameras {
+    bigint id PK
+    bigint room_id FK
+    varchar camera_code UK
+    varchar source_kind
+    boolean is_demo
+    boolean enabled
+  }
+  vision_desk_states {
+    bigint id PK
+    bigint desk_id FK
+    bigint camera_id FK
+    varchar vision_status
+    double confidence
+    timestamptz observed_at
+  }
+  vision_audit_events {
+    bigint id PK
+    bigint camera_id FK
+    varchar actor_username
+    varchar action
+    timestamptz created_at
+  }
 ```
+
+### 6.2 Vision AI Room Camera Endpoints (`Round 28`, Cookie-Only)
+
+- **`GET /api/v1/rooms/{roomCode}/camera` -> `200 RoomCameraMetadataResponse` (`401` unauthenticated)**: Accepts `HttpOnly` session cookie `HUST_POWER_SESSION` only. Returns `roomCode`, `cameraCode`, `sourceKind` (`DEMO`), `isDemo`, `blurEnforced`, `enabled`, `healthStatus`, `loopDurationMs`, `loopEpochAt`, `serverNow`, `privacyNotice`, `disclaimerLabel` (`"Video minh họa"`), `streamUrl`, `eventsUrl`, and `overlays` with normalized `[0..1]` desk polygons (`polygonNormalized`), `visionStatus`, `effectiveStatus`, and `provenance` (`CAMERA` | `STUDENT` | `ADMIN` | `NONE`).
+- **`GET /api/v1/rooms/{roomCode}/camera/stream` -> `200` / `206 Partial Content` (`video/mp4`)**: Cookie-only `HTTP Range` proxy (`Accept-Ranges: bytes`, `Cache-Control: private, no-store`; URL `?token=` parameters are ignored/rejected). Returns `503 Service Unavailable` (`VISION_UNAVAILABLE` / `VISION_NON_DEMO_REFUSED`) if disabled, vision is off, or a non-demo source lacks verified blur protection.
+- **`GET /api/v1/rooms/{roomCode}/events` (`text/event-stream`, Cookie-Only)**: Room-scoped SSE feed emitting `vision-desk-update` and `camera-status-update` updates to `RoomCameraPanel` and `OutletMapWorkspace`.
+- **`POST /api/v1/admin/cameras/{roomCode}/toggle` (`ROLE_ADMIN`, `403` for `STUDENT`/`STAFF`)**: Enables or disables a room camera (`{ "enabled": boolean }`), records an entry in `vision_audit_events`, and broadcasts `camera-status-update`.
+- **Internal Ingestion `POST /api/v1/internal/vision/observations`** (`X-Vision-Secret` HMAC): Receives `D-FINE-N` detections, clamps `observedAt`/`confidence`, persists `vision_desk_states`, and computes fused occupancy with priority `MAINTENANCE` > `STUDENT` check-in > `CAMERA`.
+- **Migrations `V25` & `V26`**: `schema/V25__r28_vision_cameras_and_desk_state.sql` creates `room_cameras`, `vision_desk_states`, and `vision_audit_events`; `seed/V26__r28_demo_camera_seed.sql` seeds demo camera `CAM-D4-201` on room `D4-201` with initial `UNKNOWN` states and an audit event.
 
 ---
 
