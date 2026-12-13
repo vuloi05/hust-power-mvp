@@ -1,0 +1,63 @@
+room_code: "D4-201"
+camera_code: "CAM-D4-201"
+source_kind: "DEMO"
+# Thresholds and hysteresis windows tuned strictly on separate tuning segment
+# airc_017 (00:00-01:50) and evaluated untouched on held-out airc_029 (03:32-05:28).
+occupied_confirm_sec: 3.0
+free_confirm_sec: 4.0
+person_confidence_threshold: 0.22
+min_bbox_iou: 0.20
+stale_frame_timeout_sec: 10.0
+
+# Normalized [0..1] polygons mapped strictly to 6 real near-camera computer seats
+# (chair + desk + monitor) in D4-201 (all with active outlets in seed/V2).
+# The lower-left bag-drop zone from R28B has been removed completely.
+# All polygons are kept strictly outside the center aisle (x ~ 0.40..0.53) to reject passers-by.
+#
+# Monitored real seats:
+# - A1: Front-left desk, left seat (L1-left)
+# - A2: Front-left desk, right seat (L1-right)
+# - A3: Row-2 left desk, left seat (L2-left)
+# - A4: Row-2 left desk, right seat (L2-right)
+# - B1: Front-right desk, right seat (R1-right)
+# - B2: Row-2 right desk, left seat (R2-left)
+#
+# Omitted desks (remain UNMONITORED):
+# - A5, B3, B4, B5: farther down the room / NO_OUTLET center desks.
+desks:
+  - desk_code: "A1"
+    polygon:
+      - [0.20, 0.385]
+      - [0.295, 0.385]
+      - [0.295, 0.56]
+      - [0.19, 0.56]
+  - desk_code: "A2"
+    polygon:
+      - [0.30, 0.385]
+      - [0.395, 0.385]
+      - [0.395, 0.56]
+      - [0.30, 0.56]
+  - desk_code: "A3"
+    polygon:
+      - [0.24, 0.28]
+      - [0.315, 0.28]
+      - [0.315, 0.38]
+      - [0.24, 0.38]
+  - desk_code: "A4"
+    polygon:
+      - [0.32, 0.28]
+      - [0.395, 0.28]
+      - [0.395, 0.38]
+      - [0.32, 0.38]
+  - desk_code: "B1"
+    polygon:
+      - [0.65, 0.54]
+      - [0.86, 0.54]
+      - [0.87, 0.80]
+      - [0.64, 0.80]
+  - desk_code: "B2"
+    polygon:
+      - [0.535, 0.385]
+      - [0.645, 0.385]
+      - [0.645, 0.53]
+      - [0.535, 0.53]
