@@ -649,6 +649,14 @@ const REQUIRED_ENV_EXAMPLE_KEYS: readonly string[] = [
   "CLOUDINARY_CLOUD_NAME",
   "CLOUDINARY_API_KEY",
   "CLOUDINARY_API_SECRET",
+  "VISION_SERVICE_PORT",
+  "VISION_SERVICE_DEV_PORT",
+  "HUST_POWER_VISION_ENABLED",
+  "HUST_POWER_VISION_SECRET",
+  "VISION_SOURCE_KIND",
+  "VISION_DEMO_VIDEO_PATH",
+  "VISION_MODEL_PATH",
+  "VISION_CALIBRATION_PATH",
 ];
 
 const BASE_AI_KEY_NAMES = [
@@ -834,6 +842,8 @@ export function assertComposeParity(
     "frontend-dev",
     "ai-service",
     "ai-service-dev",
+    "vision-service",
+    "vision-service-dev",
   ] as const) {
     const svcBlock = extractComposeServiceBlock(composeContent, boundService);
     if (!svcBlock) {
@@ -908,6 +918,23 @@ export function assertComposeParity(
       /(?:-\s*["']?5432["']?(?:\s|$)|expose\s*:\s*\[(?:[^\]]*,\s*)?["']?5432["']?(?:\s*,[^\]]*)?\s*\])/,
       `${context}: compose.prod.yaml db service must expose 5432`,
     );
+    const composeVisionBlock = extractComposeServiceBlock(composeContent, "vision-service");
+    if (composeVisionBlock) {
+      const prodVisionBlock = extractComposeServiceBlock(composeProdContent, "vision-service");
+      assert.ok(prodVisionBlock.length > 0, `${context}: compose.prod.yaml missing vision-service profile overlay`);
+      const prodVisionPorts = extractServiceSubSection(prodVisionBlock, "ports");
+      assert.match(
+        prodVisionPorts,
+        /ports\s*:\s*!reset\s*\[\s*\]/,
+        `${context}: compose.prod.yaml vision-service must reset ports with !reset []`,
+      );
+      const prodVisionProfiles = extractServiceSubSection(prodVisionBlock, "profiles");
+      assert.match(
+        prodVisionProfiles,
+        /vision/,
+        `${context}: compose.prod.yaml vision-service must stay under profiles: ["vision"]`,
+      );
+    }
   }
 }
 
@@ -998,6 +1025,18 @@ export function assertEnvExampleParity(content: string, context: string): void {
   }
   assert.equal(vars.get("AI_SERVICE_PORT"), "8000", `${context}: AI_SERVICE_PORT must be 8000`);
   assert.equal(vars.get("AI_SERVICE_DEV_PORT"), "8001", `${context}: AI_SERVICE_DEV_PORT must be 8001`);
+  assert.equal(vars.get("VISION_SERVICE_PORT"), "8002", `${context}: VISION_SERVICE_PORT must be 8002`);
+  assert.equal(vars.get("VISION_SERVICE_DEV_PORT"), "8003", `${context}: VISION_SERVICE_DEV_PORT must be 8003`);
+  assert.equal(
+    vars.get("HUST_POWER_VISION_ENABLED"),
+    "false",
+    `${context}: HUST_POWER_VISION_ENABLED must default to false in .env.example`,
+  );
+  assert.equal(
+    vars.get("HUST_POWER_VISION_SECRET"),
+    "",
+    `${context}: HUST_POWER_VISION_SECRET must stay empty in .env.example`,
+  );
   const domainVal = vars.get("HUST_POWER_DOMAIN") ?? "";
   assert.ok(domainVal.length > 0 && !/\s/.test(domainVal), `${context}: HUST_POWER_DOMAIN must be non-empty without whitespace`);
   assert.ok((vars.get("GROQ_MODEL") ?? "").trim().length > 0, `${context}: GROQ_MODEL must be non-empty`);

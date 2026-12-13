@@ -2,6 +2,14 @@ export type SupportedLocale = "vi" | "en" | "ja";
 
 export type UserRole = "STUDENT" | "STAFF" | "ADMIN";
 
+export type VisionSourceKind = "DEMO" | "AUTHORIZED_CAMERA";
+
+export type VisionCameraHealthStatus = "ONLINE" | "DEGRADED" | "OFFLINE" | "DISABLED";
+
+export type VisionDeskStatus = "OCCUPIED" | "FREE" | "UNKNOWN" | "UNMONITORED";
+
+export type DeskStatusProvenance = "CHECK_IN" | "CAMERA" | "REPORT" | "DEFAULT";
+
 export type AuthProvider = "LOCAL";
 
 export type JwtTokenType = "access" | "refresh";
@@ -45,7 +53,9 @@ export type RoomProfile =
   | "LECTURE_TIERED"
   | "CLASSROOM_COMPACT"
   | "LIBRARY_STUDY"
-  | "LIBRARY_GROUP";
+  | "LIBRARY_GROUP"
+  | "OFFICE_LAB"
+  | "AUDITORIUM";
 
 export type DeskZone = "WALL_OUTLET" | "WINDOW_OUTLET" | "CENTER_NO_OUTLET";
 
@@ -247,6 +257,18 @@ export interface ShiftStatusResponse {
   activeCheckInShiftCode?: SelectableShiftCode | null;
 }
 
+export interface BuildingFloorSummaryDto {
+  floorNumber: number;
+  functionCode: string;
+  labelVi: string;
+  labelEn: string;
+  labelJa: string;
+  hasVerifiedRooms: boolean;
+  verificationNoteVi?: string | null;
+  verificationNoteEn?: string | null;
+  verificationNoteJa?: string | null;
+}
+
 export interface BuildingSummary {
   code: string;
   nameVi: string;
@@ -254,6 +276,7 @@ export interface BuildingSummary {
   nameJa: string;
   zone: string;
   powerLinkEnabled: boolean;
+  viewOnly?: boolean;
   floors: number;
   mapX: number;
   mapZ: number;
@@ -266,6 +289,7 @@ export interface BuildingSummary {
   totalDesks: number;
   availablePortsCount: number;
   nearbyCountersCount: number;
+  floorFunctions?: BuildingFloorSummaryDto[];
 }
 
 export interface RoomSummary {
@@ -276,7 +300,7 @@ export interface RoomSummary {
   buildingCode: string;
   floorNumber: number;
   roomProfile: RoomProfile;
-  capacitySeats: number;
+  capacitySeats: number | null;
   layoutWidth: number;
   layoutHeight: number;
   noiseLevel: string;
@@ -285,8 +309,12 @@ export interface RoomSummary {
   availableDesks?: number;
   freePorts?: number;
   outletTypes?: OutletType[];
+  isEstimated?: boolean;
+  viewOnly?: boolean;
+  sourceRef?: string | null;
   resolvedShiftCode?: ShiftCode;
   previewNextShift?: boolean;
+  hasCamera?: boolean;
 }
 
 export interface ContextualLandmarkGuidance {
@@ -314,6 +342,7 @@ export interface RoomSearchResponse {
   resolvedShiftCode?: ShiftCode;
   previewNextShift?: boolean;
   contextualGuidance?: ContextualLandmarkGuidance | null;
+  excludedViewOnlyCount?: number;
 }
 
 export type RoomsApiPayload = RoomSummary[] | RoomSearchResponse;
@@ -350,6 +379,10 @@ export interface DeskNode {
   activeHolderMasked: string | null;
   lastVerifiedAt: string | null;
   ports: OutletPort[];
+  provenance?: DeskStatusProvenance;
+  visionStatus?: VisionDeskStatus;
+  visionObservedAt?: string | null;
+  advisoryFlag?: string | null;
 }
 
 export interface RoomDetailInfo {
@@ -360,17 +393,69 @@ export interface RoomDetailInfo {
   buildingCode: string;
   floorNumber: number;
   roomProfile: RoomProfile;
-  capacitySeats: number;
+  capacitySeats: number | null;
   layoutWidth: number;
   layoutHeight: number;
   noiseLevel: string;
   hasNearWindow: boolean;
+  isEstimated?: boolean;
+  viewOnly?: boolean;
+  sourceRef?: string | null;
 }
 
 export interface RoomMapDetail {
   room: RoomDetailInfo;
   desks: DeskNode[];
   nearbyAvailableRooms: RoomSummary[];
+  resolvedShiftCode?: ShiftCode;
+  previewNextShift?: boolean;
+  viewOnly?: boolean;
+  contextualGuidance?: ContextualLandmarkGuidance | null;
+  hasCamera?: boolean;
+}
+
+export interface RoomCameraOverlayDto {
+  deskId: number;
+  deskCode: string;
+  monitored: boolean;
+  visionStatus: VisionDeskStatus;
+  effectiveStatus: DeskStatus;
+  provenance: DeskStatusProvenance;
+  confidence: number | null;
+  observedAt: string | null;
+  polygon: Array<[number, number]>;
+}
+
+export interface RoomCameraInfoResponse {
+  roomCode: string;
+  cameraCode: string;
+  hasCamera: boolean;
+  sourceKind: VisionSourceKind;
+  isDemo: boolean;
+  enabled: boolean;
+  healthStatus: VisionCameraHealthStatus;
+  blurEnforced: boolean;
+  noticeTextVi: string;
+  noticeTextEn: string;
+  noticeTextJa: string;
+  streamUrl: string;
+  loopEpochAt: string;
+  loopDurationMs: number;
+  serverNow: string;
+  overlays: RoomCameraOverlayDto[];
+}
+
+export interface AdminCameraToggleRequest {
+  enabled: boolean;
+  reason?: string;
+}
+
+export interface AdminCameraToggleResponse {
+  roomCode: string;
+  cameraCode: string;
+  enabled: boolean;
+  healthStatus: VisionCameraHealthStatus;
+  updatedAt: string;
 }
 
 export interface FloorMapResponse {
@@ -379,6 +464,9 @@ export interface FloorMapResponse {
   resolvedShiftCode: ShiftCode;
   previewNextShift: boolean;
   rooms: RoomMapDetail[];
+  viewOnly?: boolean;
+  floorMeta?: BuildingFloorSummaryDto | null;
+  contextualGuidance?: ContextualLandmarkGuidance | null;
 }
 
 export interface DeskCheckInRequest {
@@ -787,6 +875,36 @@ export interface AiUsageMetadata {
   latencyMs: number;
 }
 
+export interface AiHoldQrCard {
+  type: "HOLD_QR";
+  holdId: number;
+  pickupCode: string;
+  counterCode: string;
+  counterName: string;
+  status: HoldStatus;
+  needExtensionCord?: boolean;
+  requestedLoanMinutes?: number;
+  heldAt?: string | null;
+  expiresAt?: string | null;
+}
+
+export interface AiLoanTimerCard {
+  type: "LOAN_TIMER";
+  loanId: number;
+  counterCode: string;
+  counterName: string;
+  batterySerial?: string | null;
+  batteryChargePercent?: number | null;
+  hasExtensionCord?: boolean;
+  status: LoanStatus;
+  checkedOutAt?: string | null;
+  dueAt?: string | null;
+  extensionCount?: number;
+  maxExtensions?: number;
+}
+
+export type AiRichCard = AiHoldQrCard | AiLoanTimerCard;
+
 export interface AiChatResponse {
   conversationId: string;
   role: AiRole;
@@ -795,6 +913,7 @@ export interface AiChatResponse {
   pendingAction: AiPendingAction | null;
   stateChanged: string[];
   links: AiLink[];
+  cards?: AiRichCard[];
   usage: AiUsageMetadata;
 }
 
@@ -815,6 +934,7 @@ export interface AiHistoryMessage {
   pendingAction?: AiPendingAction | null;
   stateChanged?: string[];
   links?: AiLink[];
+  cards?: AiRichCard[];
   provider?: string | null;
   model?: string | null;
   promptTokens?: number;
@@ -845,6 +965,7 @@ export interface AiActionConfirmResponse {
   message: string;
   stateChanged: string[];
   links?: AiLink[];
+  cards?: AiRichCard[];
 }
 
 export interface AiAdminConfig {

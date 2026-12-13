@@ -677,13 +677,14 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       query: string;
       expectedNormalized: string;
       expectedBuilding: string;
+      expectSeededViewOnly: boolean;
       locale: SupportedLocale;
     }> = [
-      { query: "D3,5-201", expectedNormalized: "D3-5-201", expectedBuilding: "D3-5", locale: "vi" },
-      { query: "D3,5-201", expectedNormalized: "D3-5-201", expectedBuilding: "D3-5", locale: "en" },
-      { query: "D3,5-201", expectedNormalized: "D3-5-201", expectedBuilding: "D3-5", locale: "ja" },
-      { query: "C7-E301", expectedNormalized: "C7-E301", expectedBuilding: "C7", locale: "en" },
-      { query: "B1-301a", expectedNormalized: "B1-301A", expectedBuilding: "B1", locale: "vi" },
+      { query: "D3,5-201", expectedNormalized: "D3-5-201", expectedBuilding: "D3-5", expectSeededViewOnly: true, locale: "vi" },
+      { query: "D3,5-201", expectedNormalized: "D3-5-201", expectedBuilding: "D3-5", expectSeededViewOnly: true, locale: "en" },
+      { query: "D3,5-201", expectedNormalized: "D3-5-201", expectedBuilding: "D3-5", expectSeededViewOnly: true, locale: "ja" },
+      { query: "C7-E301", expectedNormalized: "C7-E301", expectedBuilding: "C7", expectSeededViewOnly: false, locale: "en" },
+      { query: "B1-301a", expectedNormalized: "B1-301A", expectedBuilding: "B1", expectSeededViewOnly: true, locale: "vi" },
     ];
 
     for (const tc of landmarkCases) {
@@ -701,12 +702,16 @@ await describe("Tier 3 — Pairwise Cross-Feature Interaction Tests", async () =
       assert.ok(VIETNAMESE_CHAR_PATTERN.test(guidance.guidanceVi));
       assert.ok(guidance.guidanceEn.trim().length > 0);
       assert.ok(guidance.guidanceJa.trim().length > 0);
-      assert.ok(normalized.rooms.length >= 1);
-      assert.ok(normalized.rooms.every((r) => enabledCodes.has(r.buildingCode)));
-
-      const firstRoom = assertPresent(normalized.rooms[0], "Fallback room missing");
-      const fallbackMap = await getRoomMapOrThrow(client, firstRoom.code);
-      assert.ok(fallbackMap.desks.length >= 1);
+      if (tc.expectSeededViewOnly) {
+        const firstRoom = normalized.rooms[0];
+        assert.ok(firstRoom);
+        assert.equal(firstRoom.viewOnly, true);
+        const viewOnlyMap = await getRoomMapOrThrow(client, firstRoom.code);
+        assert.equal(viewOnlyMap.desks.length, 0);
+        assert.ok(viewOnlyMap.nearbyAvailableRooms.length >= 1);
+      } else {
+        assert.equal(normalized.rooms.length, 0);
+      }
     }
   });
 
