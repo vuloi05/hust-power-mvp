@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
+from app.agent.cards import is_safe_ai_link
 from app.config import settings
 from app.core.errors import ApiProblemError, localized_error_text
 from app.core.security import AiPrincipal
@@ -32,6 +33,7 @@ PUBLIC_READ_TOOLS = frozenset(
         "get_current_shift",
         "list_buildings",
         "search_rooms",
+        "get_floor_map",
         "get_room_map",
         "list_counters",
     }
@@ -123,8 +125,8 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
         "function": {
             "name": "list_buildings",
             "description": (
-                "List all 14 HUST buildings with PowerLink status, free outlet port counts, "
-                "and nearby counter counts."
+                "List all 14 HUST buildings with PowerLink activation status, viewOnly flag, "
+                "floorFunctions (with hasVerifiedRooms), free outlet port counts, and nearby counter counts."
             ),
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
@@ -134,12 +136,16 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
         "function": {
             "name": "search_rooms",
             "description": (
-                "Search study/lecture rooms with live free outlet counts, noise level, and outlet types."
+                "Search study/lecture rooms across all 14 HUST buildings with live free outlet counts, "
+                "viewOnly status, excludedViewOnlyCount, and contextualGuidance for view-only landmarks."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "buildingCode": {"type": "string", "description": "Building code e.g. D9, TC, D4, TQB."},
+                    "buildingCode": {
+                        "type": "string",
+                        "description": "Building code e.g. D9, TC, D4, TQB, C1, C7, D3-5, B1.",
+                    },
                     "shiftCode": {
                         "type": "string",
                         "enum": ["CA_1", "CA_2", "CA_3", "CA_4", "SELF_STUDY"],
@@ -158,11 +164,41 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
                     "query": {
                         "type": "string",
                         "description": (
-                            "Optional room code (e.g. D9-306, TQB-401) or landmark code (C7). "
-                            "Do NOT pass descriptive adjectives like 'quiet' or 'yen tinh'."
+                            "Optional room code (e.g. D9-306, D3-5-201, C7-614M, B1-HOI-TRUONG) or "
+                            "landmark code (C7). Do NOT pass descriptive adjectives like 'quiet'."
                         ),
                     },
                 },
+            },
+        },
+    },
+    "get_floor_map": {
+        "type": "function",
+        "function": {
+            "name": "get_floor_map",
+            "description": (
+                "Inspect a specific building floor across all 14 HUST buildings, including floor "
+                "function metadata, hasVerifiedRooms, viewOnly status, rooms, and contextualGuidance."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "buildingCode": {
+                        "type": "string",
+                        "description": "Building code e.g. D9, TQB, C7, D3-5, B1.",
+                    },
+                    "floorNumber": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "description": "1-based floor number within the building.",
+                    },
+                    "shiftCode": {
+                        "type": "string",
+                        "enum": ["CA_1", "CA_2", "CA_3", "CA_4", "SELF_STUDY"],
+                    },
+                },
+                "required": ["buildingCode", "floorNumber"],
             },
         },
     },
@@ -171,13 +207,18 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
         "function": {
             "name": "get_room_map",
             "description": (
-                "Inspect desk-by-desk outlet layout, zones "
-                "(WALL_OUTLET/WINDOW_OUTLET/CENTER_NO_OUTLET), free ports, and desk IDs for a room."
+                "Inspect room details, viewOnly flag, contextualGuidance, and desk-by-desk outlet "
+                "layout (WALL_OUTLET/WINDOW_OUTLET/CENTER_NO_OUTLET) for any verified HUST room."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "roomCode": {"type": "string", "description": "Room code e.g. D9-306, TQB-401, TC-204."},
+                    "roomCode": {
+                        "type": "string",
+                        "description": (
+                            "Room code e.g. D9-306, TQB-401, D3-5-201, D3,5-201, C7-614M, B1-HOI-TRUONG."
+                        ),
+                    },
                     "shiftCode": {
                         "type": "string",
                         "enum": ["CA_1", "CA_2", "CA_3", "CA_4", "SELF_STUDY"],
@@ -610,7 +651,8 @@ def _fold_vi_for_match(text: str) -> str:
 
 _KW_DESK = re.compile(
     r"(phong|room|ban|desk|cho ngoi|o cam|outlet|usb|cong|check.?in|roi cho|roi ban|leave|"
-    r"bao hong|report|sua|yen tinh|quiet|roommap|d9-|tqb-|tc-|d4-|部屋|コンセント)",
+    r"bao hong|report|sua|yen tinh|quiet|roommap|tang|floor|hoi truong|"
+    r"d9-|tqb-|tc-|d4-|c1-|c2-|c7-|d3-|d3,5-|d5-|d6-|d7-|d8-|b1-|部屋|コンセント)",
     re.IGNORECASE,
 )
 _KW_LENDING = re.compile(
@@ -619,7 +661,7 @@ _KW_LENDING = re.compile(
     re.IGNORECASE,
 )
 _KW_SHIFT_BLDG = re.compile(
-    r"(ca hoc|shift|may gio|building|toa|campus|c1|c2|c7|d3|d5|d6|d7|d8|b1|"
+    r"(ca hoc|shift|may gio|building|toa|campus|tang|floor|c1|c2|c7|d3-5|d3,5|d3|d5|d6|d7|d8|b1|"
     r"d9|d4|tc|tqb|キャンパス|時限)",
     re.IGNORECASE,
 )
@@ -669,7 +711,14 @@ def resolve_scoped_tools(
     has_shift_kw = bool(_KW_SHIFT_BLDG.search(folded_query)) or has_building_ctx
 
     if role == "ANONYMOUS":
-        _add("search_rooms", "get_room_map", "list_counters", "list_buildings", "get_current_shift")
+        _add(
+            "search_rooms",
+            "get_floor_map",
+            "get_room_map",
+            "list_counters",
+            "list_buildings",
+            "get_current_shift",
+        )
     elif role == "ROLE_STUDENT":
         if has_lending_kw and not has_desk_kw:
             _add(
@@ -684,11 +733,12 @@ def resolve_scoped_tools(
             _add(
                 "search_rooms",
                 "get_room_map",
+                "get_floor_map",
+                "list_buildings",
                 "get_my_active_desk",
                 "check_in_desk",
                 "leave_desk",
                 "report_desk_issue",
-                "get_current_shift",
             )
         else:
             # Combined or general student intent: prioritize explicit secondary action keywords
@@ -708,7 +758,7 @@ def resolve_scoped_tools(
                 "list_counters",
                 "create_hold_5m",
                 "check_in_desk",
-                "get_current_shift",
+                "get_floor_map",
             )
             if has_shift_kw and "list_buildings" not in selected:
                 _add("list_buildings")
@@ -809,14 +859,24 @@ def _state_changed_for_tool(tool_name: str) -> list[str]:
     return []
 
 
+def extract_building_code_from_room(room_code: str) -> str:
+    """Extract canonical building code from roomCode without splitting D3-5-xxx into D3."""
+    cleaned = room_code.strip().upper()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("D3-5-") or cleaned.startswith("D3,5-") or cleaned in ("D3-5", "D3,5"):
+        return "D3-5"
+    return cleaned.split("-", 1)[0] if "-" in cleaned else cleaned
+
+
 def _dedupe_links(links: list[dict[str, str]]) -> list[dict[str, str]]:
     seen: set[str] = set()
     out: list[dict[str, str]] = []
     for item in links:
-        to = item.get("to") or ""
-        if to and to not in seen:
+        to = str(item.get("to") or "").strip()
+        if to and is_safe_ai_link(to) and to not in seen:
             seen.add(to)
-            out.append(item)
+            out.append({"label": str(item.get("label") or to), "to": to})
     return out
 
 
@@ -1212,11 +1272,45 @@ async def execute_tool_call(
                 if fallback_data.get("rooms"):
                     rooms_data = {**fallback_data, "relaxedFilter": True}
             for room in (rooms_data.get("rooms") or [])[:2]:
-                b_code = room.get("buildingCode")
                 r_code = room.get("code")
+                b_code = room.get("buildingCode") or (
+                    extract_building_code_from_room(str(r_code)) if r_code else None
+                )
                 if b_code and r_code:
-                    links.append({"label": r_code, "to": f"/map/{b_code}/{r_code}"})
+                    links.append({"label": str(r_code), "to": f"/map/{b_code}/{r_code}"})
+            guidance = rooms_data.get("contextualGuidance")
+            if isinstance(guidance, dict):
+                nearest_bldg = _parse_safe_code(guidance.get("nearestActiveBuildingCode"))
+                if nearest_bldg:
+                    links.append({"label": nearest_bldg.upper(), "to": f"/map/{nearest_bldg.upper()}"})
             return ToolOutcome(output=rooms_data, links=_dedupe_links(links))
+
+        if tool_name == "get_floor_map":
+            raw_bldg = _parse_safe_code(args.get("buildingCode"))
+            if not raw_bldg:
+                return _validation_error_outcome(
+                    "buildingCode is required and must be a valid building code."
+                )
+            bldg_norm = "D3-5" if raw_bldg.upper() in ("D3,5", "D3-5") else raw_bldg.upper()
+            floor_num = _parse_positive_int(args.get("floorNumber"))
+            if floor_num is None or floor_num > 30:
+                return _validation_error_outcome("floorNumber must be an integer between 1 and 30.")
+            floor_shift_code = args.get("shiftCode")
+            if floor_shift_code is not None and not isinstance(floor_shift_code, str):
+                return _validation_error_outcome("shiftCode must be a string.")
+            floor_map = await bc.get_floor_map(
+                bldg_norm,
+                floor_num,
+                shift_code=floor_shift_code,
+                language=language,
+            )
+            links.append({"label": f"{bldg_norm} F{floor_num}", "to": f"/map/{bldg_norm}/floor/{floor_num}"})
+            guidance = floor_map.get("contextualGuidance")
+            if isinstance(guidance, dict):
+                nearest_bldg = _parse_safe_code(guidance.get("nearestActiveBuildingCode"))
+                if nearest_bldg:
+                    links.append({"label": nearest_bldg.upper(), "to": f"/map/{nearest_bldg.upper()}"})
+            return ToolOutcome(output=floor_map, links=_dedupe_links(links))
 
         if tool_name == "get_room_map":
             room_code = _parse_safe_code(args.get("roomCode"))
@@ -1229,10 +1323,15 @@ async def execute_tool_call(
                 return _validation_error_outcome("shiftCode must be a string.")
             room_map = await bc.get_room_map(room_code, shift_code=map_shift_code, language=language)
             room_obj = room_map.get("room") or {}
-            b_code = room_obj.get("buildingCode")
-            r_code = room_obj.get("code") or room_code.upper()
+            r_code = str(room_obj.get("code") or room_code.upper())
+            b_code = room_obj.get("buildingCode") or extract_building_code_from_room(r_code)
             if b_code:
                 links.append({"label": r_code, "to": f"/map/{b_code}/{r_code}"})
+            guidance = room_map.get("contextualGuidance")
+            if isinstance(guidance, dict):
+                nearest_bldg = _parse_safe_code(guidance.get("nearestActiveBuildingCode"))
+                if nearest_bldg:
+                    links.append({"label": nearest_bldg.upper(), "to": f"/map/{nearest_bldg.upper()}"})
             return ToolOutcome(output=room_map, links=_dedupe_links(links))
 
         if tool_name == "list_counters":
@@ -1251,7 +1350,7 @@ async def execute_tool_call(
             active_desk_info = await bc.get_my_active_desk(raw_token, language=language)
             if active_desk_info and active_desk_info.get("roomCode"):
                 r_code = str(active_desk_info["roomCode"])
-                b_code = r_code.split("-")[0] if "-" in r_code else ""
+                b_code = extract_building_code_from_room(r_code)
                 if b_code:
                     links.append({"label": r_code, "to": f"/map/{b_code}/{r_code}"})
             return ToolOutcome(
@@ -1700,9 +1799,10 @@ async def execute_tool_call(
                 )
             resolved_desk_code = str(desk_obj.get("deskCode") or f"#{resolved_desk_id}")
             room_links: list[dict[str, str]] = []
-            if resolved_room and "-" in resolved_room:
-                b_code = resolved_room.split("-")[0]
-                room_links.append({"label": resolved_room, "to": f"/map/{b_code}/{resolved_room}"})
+            if resolved_room:
+                b_code = extract_building_code_from_room(resolved_room)
+                if b_code:
+                    room_links.append({"label": resolved_room, "to": f"/map/{b_code}/{resolved_room}"})
             free_ports_val = _parse_non_negative_int(desk_obj.get("freePorts"))
             desk_status = str(desk_obj.get("status", "")).upper()
             if (
@@ -2036,7 +2136,7 @@ def _parse_non_negative_int(value: Any) -> int | None:
     return None
 
 
-_SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.,_-]{0,31}$")
 
 
 def _parse_non_empty_str(value: Any) -> str | None:
@@ -2602,9 +2702,10 @@ async def execute_confirmed_action(
             language=language,
         )
         r_code = str(result.get("roomCode") or params.get("roomCode") or "")
-        if r_code and "-" in r_code:
-            b_code = r_code.split("-")[0]
-            links.append({"label": r_code, "to": f"/map/{b_code}/{r_code}"})
+        if r_code:
+            b_code = extract_building_code_from_room(r_code)
+            if b_code:
+                links.append({"label": r_code, "to": f"/map/{b_code}/{r_code}"})
         msg = (
             f"Checked in at {result.get('deskCode', '')}."
             if language == "en"
