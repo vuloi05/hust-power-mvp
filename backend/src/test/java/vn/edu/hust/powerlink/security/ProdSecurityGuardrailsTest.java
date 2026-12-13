@@ -20,6 +20,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import vn.edu.hust.powerlink.config.PowerlinkMailProperties;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
+import vn.edu.hust.powerlink.config.PowerlinkVisionProperties;
 
 class ProdSecurityGuardrailsTest {
 
@@ -517,6 +518,22 @@ class ProdSecurityGuardrailsTest {
                     assertThat(props.authSecret()).isEqualTo("0123456789abcdef0123456789abcdef");
                     assertThat(props.effectiveJwtIssuer()).isEqualTo("hust-power");
                 });
+    }
+
+    @Test
+    void visionDefaultsToDisabledInProdYamlAndDefaultProperties() throws java.io.IOException {
+        PowerlinkVisionProperties defaultProps = new PowerlinkVisionProperties();
+        assertThat(defaultProps.enabled()).isFalse();
+        assertThat(defaultProps.hasInternalSecret()).isFalse();
+
+        org.springframework.core.io.ClassPathResource prodYaml =
+                new org.springframework.core.io.ClassPathResource("application-prod.yml");
+        org.springframework.boot.env.YamlPropertySourceLoader loader =
+                new org.springframework.boot.env.YamlPropertySourceLoader();
+        var sources = loader.load("prod", prodYaml);
+        MockEnvironment env = new MockEnvironment();
+        sources.forEach(ps -> env.getPropertySources().addLast(ps));
+        assertThat(env.getProperty("powerlink.vision.enabled", Boolean.class)).isFalse();
     }
 
     @Configuration(proxyBeanMethods = false)

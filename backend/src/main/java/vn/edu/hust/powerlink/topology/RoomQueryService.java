@@ -50,56 +50,20 @@ public class RoomQueryService {
         Map<String, BuildingEntity> buildingsByCode = allBuildings.stream()
                 .collect(Collectors.toMap(building -> building.getCode(), Function.identity()));
 
-        ContextualMatch contextualMatch = detectContextualBuilding(
-                normalizedBuilding,
-                normalizedQuery,
-                buildingsByCode
-        );
-        if (contextualMatch != null) {
-            String requestedQuery = (filter.query() != null && !filter.query().isBlank())
-                    ? filter.query().trim()
-                    : contextualMatch.queriedCode();
-            Optional<GuidanceResolution> resolution = buildGuidanceResolution(
-                    requestedQuery,
-                    contextualMatch.queriedCode(),
-                    contextualMatch.building(),
-                    allBuildings
-            );
-            if (resolution.isEmpty()) {
-                return new RoomsResponse(
-                        List.of(),
-                        shiftResolution.shiftCode().name(),
-                        shiftResolution.previewNextShift(),
-                        null
-                );
-            }
-            List<RoomSummaryResponse> fallbackRooms = roomSummaryCacheReader.findRoomsCached(
-                    resolution.get().nearestActive().getId(),
-                    deskMinPorts,
-                    filterAvailable,
-                    filter.outletType(),
-                    null
-            );
-            return new RoomsResponse(
-                    fallbackRooms,
-                    shiftResolution.shiftCode().name(),
-                    shiftResolution.previewNextShift(),
-                    resolution.get().guidance()
-            );
-        }
-
         Long buildingId = null;
+        BuildingEntity selectedBuilding = null;
         if (!normalizedBuilding.isEmpty()) {
-            BuildingEntity selected = buildingsByCode.get(normalizedBuilding);
-            if (selected == null) {
+            selectedBuilding = buildingsByCode.get(normalizedBuilding);
+            if (selectedBuilding == null) {
                 return new RoomsResponse(
                         List.of(),
                         shiftResolution.shiftCode().name(),
                         shiftResolution.previewNextShift(),
-                        null
+                        null,
+                        0
                 );
             }
-            buildingId = selected.getId();
+            buildingId = selectedBuilding.getId();
         }
 
         String queryPattern = normalizedQuery.isEmpty()
@@ -113,12 +77,24 @@ public class RoomQueryService {
                 filter.outletType(),
                 queryPattern
         );
+        int excludedViewOnlyCount = filterAvailable
+                ? roomSummaryCacheReader.countExcludedViewOnlyRoomsCached(buildingId, queryPattern)
+                : 0;
+
+        ContextualRoomGuidanceResponse guidance = resolveGuidanceForQuery(
+                selectedBuilding,
+                normalizedQuery,
+                filter.query(),
+                buildingsByCode,
+                allBuildings
+        );
 
         return new RoomsResponse(
                 rooms,
                 shiftResolution.shiftCode().name(),
                 shiftResolution.previewNextShift(),
-                null
+                guidance,
+                excludedViewOnlyCount
         );
     }
 
@@ -141,6 +117,40 @@ public class RoomQueryService {
         return null;
     }
 
+    public ContextualRoomGuidanceResponse buildContextualGuidanceForBuilding(BuildingEntity landmark) {
+        if (landmark == null || landmark.isPowerlinkEnabled()) {
+            return null;
+        }
+        List<BuildingEntity> allBuildings = buildingTopologyService.findAllBuildings();
+        return buildGuidanceResolution(
+                landmark.getCode(),
+                landmark.getCode(),
+                landmark,
+                allBuildings
+        ).map(resolution -> resolution.guidance()).orElse(null);
+    }
+
+    public Optional<BuildingEntity> findNearestActiveBuilding(String landmarkBuildingCode) {
+        List<BuildingEntity> allBuildings = buildingTopologyService.findAllBuildings();
+        Optional<BuildingEntity> landmarkOpt = allBuildings.stream()
+                .filter(b -> b.getCode().equals(landmarkBuildingCode))
+                .findFirst();
+        if (landmarkOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        BuildingEntity landmark = landmarkOpt.get();
+        return allBuildings.stream()
+                .filter(candidate -> candidate.isPowerlinkEnabled())
+                .min(Comparator
+                        .comparingDouble((BuildingEntity candidate) -> CampusDistanceCalculator.distanceMeters(
+                                landmark.getMapX(),
+                                landmark.getMapZ(),
+                                candidate.getMapX(),
+                                candidate.getMapZ()
+                        ))
+                        .thenComparingLong(candidate -> candidate.getId()));
+    }
+
     public static String extractBuildingPrefix(String normalizedCode) {
         if (normalizedCode == null || normalizedCode.isBlank()) {
             return null;
@@ -155,30 +165,37 @@ public class RoomQueryService {
         return normalizedCode;
     }
 
-    private ContextualMatch detectContextualBuilding(
-            String normalizedBuilding,
+    private ContextualRoomGuidanceResponse resolveGuidanceForQuery(
+            BuildingEntity selectedBuilding,
             String normalizedQuery,
-            Map<String, BuildingEntity> buildingsByCode
+            String rawQuery,
+            Map<String, BuildingEntity> buildingsByCode,
+            List<BuildingEntity> allBuildings
     ) {
-        if (!normalizedBuilding.isEmpty()) {
-            BuildingEntity building = buildingsByCode.get(normalizedBuilding);
-            if (building != null && !building.isPowerlinkEnabled()) {
-                String queried = normalizedQuery.isEmpty() ? normalizedBuilding : normalizedQuery;
-                return new ContextualMatch(queried, building);
-            }
-        }
-        if (!normalizedQuery.isEmpty()) {
+        BuildingEntity landmark = null;
+        String queriedCode = null;
+        if (selectedBuilding != null && !selectedBuilding.isPowerlinkEnabled()) {
+            landmark = selectedBuilding;
+            queriedCode = normalizedQuery.isEmpty() ? selectedBuilding.getCode() : normalizedQuery;
+        } else if (selectedBuilding == null && !normalizedQuery.isEmpty()) {
             String queryBuildingCode = extractBuildingPrefix(normalizedQuery);
             if (queryBuildingCode != null) {
                 BuildingEntity queryBuilding = buildingsByCode.get(queryBuildingCode);
-                boolean buildingMatchesOrUnspecified = normalizedBuilding.isEmpty()
-                        || normalizedBuilding.equals(queryBuildingCode);
-                if (buildingMatchesOrUnspecified && queryBuilding != null && !queryBuilding.isPowerlinkEnabled()) {
-                    return new ContextualMatch(normalizedQuery, queryBuilding);
+                if (queryBuilding != null && !queryBuilding.isPowerlinkEnabled()) {
+                    landmark = queryBuilding;
+                    queriedCode = normalizedQuery;
                 }
             }
         }
-        return null;
+        if (landmark == null) {
+            return null;
+        }
+        String requestedQuery = (rawQuery != null && !rawQuery.isBlank())
+                ? rawQuery.trim()
+                : queriedCode;
+        return buildGuidanceResolution(requestedQuery, queriedCode, landmark, allBuildings)
+                .map(resolution -> resolution.guidance())
+                .orElse(null);
     }
 
     private Optional<GuidanceResolution> buildGuidanceResolution(
@@ -265,9 +282,6 @@ public class RoomQueryService {
                 .replace("\\", "\\\\")
                 .replace("%", "\\%")
                 .replace("_", "\\_");
-    }
-
-    private record ContextualMatch(String queriedCode, BuildingEntity building) {
     }
 
     private record GuidanceResolution(

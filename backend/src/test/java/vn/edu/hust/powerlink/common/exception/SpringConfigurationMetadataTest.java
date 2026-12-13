@@ -227,7 +227,7 @@ class SpringConfigurationMetadataTest {
                                 ? null
                                 : textOrNull(deprecationNode.get("replacement"));
                         PropertyEntry incoming = new PropertyEntry(name, type, deprecated, replacement);
-                        properties.merge(name, incoming, PropertyEntry::merge);
+                        properties.merge(name, incoming, (existing, next) -> existing.merge(next));
                     }
                 }
             }

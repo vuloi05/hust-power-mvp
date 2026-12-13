@@ -24,3 +24,5 @@ powerlink:
     demo-seed-auth-enabled: ${HUST_POWER_DEMO_SEED_AUTH_ENABLED:false}
   mail:
     mode: ${HUST_POWER_MAIL_MODE:disabled}
+  vision:
+    enabled: ${HUST_POWER_VISION_ENABLED:false}

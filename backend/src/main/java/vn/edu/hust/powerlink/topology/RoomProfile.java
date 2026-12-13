@@ -4,5 +4,7 @@ public enum RoomProfile {
     LECTURE_TIERED,
     CLASSROOM_COMPACT,
     LIBRARY_STUDY,
-    LIBRARY_GROUP
+    LIBRARY_GROUP,
+    OFFICE_LAB,
+    AUDITORIUM
 }

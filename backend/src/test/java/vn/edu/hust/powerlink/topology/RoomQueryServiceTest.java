@@ -8,7 +8,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -49,28 +48,33 @@ class RoomQueryServiceTest {
         assertThat(RoomQueryService.extractBuildingPrefix("D3-5-201")).isEqualTo("D3-5");
         assertThat(RoomQueryService.extractBuildingPrefix("D3-5")).isEqualTo("D3-5");
         assertThat(RoomQueryService.extractBuildingPrefix("C7-E301")).isEqualTo("C7");
+        assertThat(RoomQueryService.extractBuildingPrefix("C7-614M")).isEqualTo("C7");
         assertThat(RoomQueryService.extractBuildingPrefix("B1-301a")).isEqualTo("B1");
+        assertThat(RoomQueryService.extractBuildingPrefix("B1-HOI-TRUONG")).isEqualTo("B1");
         assertThat(RoomQueryService.extractBuildingPrefix("TQB-301")).isEqualTo("TQB");
         assertThat(RoomQueryService.extractBuildingPrefix("D9-306")).isEqualTo("D9");
     }
 
     @Test
-    void returnsContextualGuidanceWithNearestActiveBuildingAndFallbackRoomsForLandmarkQueries() {
+    void returnsContextualBuildingsOwnViewOnlyRoomsWithoutSubstitutingActiveBuildings() {
         RoomSummaryCacheReader cacheReader = mock(RoomSummaryCacheReader.class);
-        RoomSummaryResponse d9Room = summary("D9-306", "D9", 3);
-        RoomSummaryResponse tqbRoom = summary("TQB-301", "TQB", 3);
-        RoomSummaryResponse d4Room = summary("D4-302", "D4", 3);
-        when(cacheReader.findRoomsCached(eq(1L), anyInt(), anyBoolean(), any(), isNull()))
-                .thenReturn(List.of(d9Room));
-        when(cacheReader.findRoomsCached(eq(2L), anyInt(), anyBoolean(), any(), isNull()))
-                .thenReturn(List.of(tqbRoom));
-        when(cacheReader.findRoomsCached(eq(3L), anyInt(), anyBoolean(), any(), isNull()))
-                .thenReturn(List.of(d4Room));
+        RoomSummaryResponse d35Room = viewOnlySummary("D3-5-201", "D3-5", 2, 192);
+        RoomSummaryResponse b1Room = viewOnlySummary("B1-301a", "B1", 3, 48);
+        RoomSummaryResponse d6Room = viewOnlySummary("D6-101", "D6", 1, 40);
+        when(cacheReader.findRoomsCached(isNull(), eq(1), eq(false), isNull(), eq("%D3-5-201%")))
+                .thenReturn(List.of(d35Room));
+        when(cacheReader.findRoomsCached(isNull(), eq(1), eq(false), isNull(), eq("%C7-E301%")))
+                .thenReturn(List.of());
+        when(cacheReader.findRoomsCached(isNull(), eq(1), eq(false), isNull(), eq("%B1-301A%")))
+                .thenReturn(List.of(b1Room));
+        when(cacheReader.findRoomsCached(eq(11L), eq(1), eq(false), isNull(), isNull()))
+                .thenReturn(List.of(d6Room));
 
         RoomQueryService service = createService(cacheReader, LocalTime.of(22, 0));
 
         RoomsResponse d35 = service.findRooms(new RoomFilterRequest(null, null, null, null, null, "D3,5-201"));
-        assertThat(d35.rooms()).containsExactly(d9Room);
+        assertThat(d35.rooms()).containsExactly(d35Room);
+        assertThat(d35.excludedViewOnlyCount()).isZero();
         assertThat(d35.resolvedShiftCode()).isEqualTo("CA_1");
         assertThat(d35.previewNextShift()).isTrue();
         assertThat(d35.contextualGuidance()).isNotNull();
@@ -97,17 +101,36 @@ class RoomQueryServiceTest {
         assertThat(c7.resolvedShiftCode()).isEqualTo("CA_2");
         assertThat(c7.previewNextShift()).isFalse();
         assertThat(c7.contextualGuidance().nearestActiveBuildingCode()).isEqualTo("D9");
-        assertThat(c7.rooms()).containsExactly(d9Room);
+        assertThat(c7.rooms()).isEmpty();
 
         RoomsResponse b1 = service.findRooms(new RoomFilterRequest(null, null, null, null, null, "B1-301a"));
         assertThat(b1.contextualGuidance().nearestActiveBuildingCode()).isEqualTo("TQB");
-        assertThat(b1.rooms()).containsExactly(tqbRoom);
+        assertThat(b1.rooms()).containsExactly(b1Room);
 
         RoomsResponse d6 = service.findRooms(new RoomFilterRequest("D6", null, null, null, null, null));
         assertThat(d6.contextualGuidance().nearestActiveBuildingCode()).isEqualTo("D4");
-        assertThat(d6.rooms()).containsExactly(d4Room);
+        assertThat(d6.rooms()).containsExactly(d6Room);
 
-        verify(cacheReader, times(2)).findRoomsCached(eq(1L), eq(1), eq(false), isNull(), isNull());
+        verify(cacheReader).findRoomsCached(eq(11L), eq(1), eq(false), isNull(), isNull());
+    }
+
+    @Test
+    void reportsExcludedViewOnlyCountWhenAvailabilityFilterIsActive() {
+        RoomSummaryCacheReader cacheReader = mock(RoomSummaryCacheReader.class);
+        when(cacheReader.findRoomsCached(eq(7L), eq(1), eq(true), isNull(), isNull()))
+                .thenReturn(List.of());
+        when(cacheReader.countExcludedViewOnlyRoomsCached(eq(7L), isNull()))
+                .thenReturn(6);
+
+        RoomQueryService service = createService(cacheReader, LocalTime.of(10, 0));
+        RoomsResponse response = service.findRooms(
+                new RoomFilterRequest("C7", "CA_2", true, null, null, null)
+        );
+
+        assertThat(response.rooms()).isEmpty();
+        assertThat(response.excludedViewOnlyCount()).isEqualTo(6);
+        assertThat(response.contextualGuidance()).isNotNull();
+        assertThat(response.contextualGuidance().nearestActiveBuildingCode()).isEqualTo("D9");
     }
 
     @Test
@@ -148,6 +171,7 @@ class RoomQueryServiceTest {
         assertThat(response.rooms()).isEmpty();
         assertThat(response.contextualGuidance()).isNull();
         assertThat(service.buildContextualGuidanceForRoomCode("C7-E301")).isNull();
+        assertThat(service.findNearestActiveBuilding("C7")).isEmpty();
     }
 
     @Test
@@ -192,6 +216,19 @@ class RoomQueryServiceTest {
                 buildingCode, floor, "LIBRARY_STUDY", 48, 4.0, 4.0, "QUIET", true,
                 20, 20, 8, 12, 8, List.of(OutletType.TWO_PIN, OutletType.THREE_PIN, OutletType.USB_C),
                 isEstimated
+        );
+    }
+
+    private static RoomSummaryResponse viewOnlySummary(
+            String code,
+            String buildingCode,
+            int floor,
+            Integer capacitySeats
+    ) {
+        return new RoomSummaryResponse(
+                code, code, code, code,
+                buildingCode, floor, "CLASSROOM_COMPACT", capacitySeats, 3.0, 5.0, "MODERATE", true,
+                0, 0, 0, 0, 0, List.of(), true, true, "S1"
         );
     }
 

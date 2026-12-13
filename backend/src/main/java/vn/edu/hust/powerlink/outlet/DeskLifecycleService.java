@@ -26,6 +26,8 @@ import vn.edu.hust.powerlink.config.TimeConfig;
 import vn.edu.hust.powerlink.security.StudentIdentityResolver;
 import vn.edu.hust.powerlink.topology.ShiftResolution;
 import vn.edu.hust.powerlink.topology.ShiftService;
+import vn.edu.hust.powerlink.vision.EffectiveDeskAvailabilityCalculator;
+import vn.edu.hust.powerlink.vision.VisionRepository;
 
 @Service
 public class DeskLifecycleService {
@@ -47,6 +49,8 @@ public class DeskLifecycleService {
     private final CacheManager cacheManager;
     private final Clock clock;
     private final PowerlinkOutletProperties outletProperties;
+    private final VisionRepository visionRepository;
+    private final EffectiveDeskAvailabilityCalculator availabilityCalculator;
 
     public DeskLifecycleService(
             DeskMutationRepository deskMutationRepository,
@@ -65,7 +69,6 @@ public class DeskLifecycleService {
         );
     }
 
-    @Autowired
     public DeskLifecycleService(
             DeskMutationRepository deskMutationRepository,
             ShiftService shiftService,
@@ -74,12 +77,39 @@ public class DeskLifecycleService {
             Clock clock,
             PowerlinkOutletProperties outletProperties
     ) {
+        this(
+                deskMutationRepository,
+                shiftService,
+                studentIdentityResolver,
+                cacheManager,
+                clock,
+                outletProperties,
+                null,
+                new EffectiveDeskAvailabilityCalculator()
+        );
+    }
+
+    @Autowired
+    public DeskLifecycleService(
+            DeskMutationRepository deskMutationRepository,
+            ShiftService shiftService,
+            StudentIdentityResolver studentIdentityResolver,
+            CacheManager cacheManager,
+            Clock clock,
+            PowerlinkOutletProperties outletProperties,
+            VisionRepository visionRepository,
+            EffectiveDeskAvailabilityCalculator availabilityCalculator
+    ) {
         this.deskMutationRepository = deskMutationRepository;
         this.shiftService = shiftService;
         this.studentIdentityResolver = studentIdentityResolver;
         this.cacheManager = cacheManager;
         this.clock = clock;
         this.outletProperties = outletProperties != null ? outletProperties : new PowerlinkOutletProperties();
+        this.visionRepository = visionRepository;
+        this.availabilityCalculator = availabilityCalculator != null
+                ? availabilityCalculator
+                : new EffectiveDeskAvailabilityCalculator();
     }
 
     @Transactional
@@ -107,6 +137,8 @@ public class DeskLifecycleService {
                     "Student already holds an active desk session."
             );
         }
+
+        assertNotBlockedByCameraOccupancy(deskId);
 
         DeskMutationRepository.DeskClaimResult claimedDesk = deskMutationRepository
                 .atomicClaimPortsOnDesk(deskId, portCount, now)
@@ -330,8 +362,25 @@ public class DeskLifecycleService {
         List<OutletPortDto> ports = deskMutationRepository.findPortsByDeskId(deskId);
         String activeHolder = deskMutationRepository.findActiveHolderByDeskId(deskId).orElse(null);
 
+        EffectiveDeskAvailabilityCalculator.CameraRuntimeState cameraState = visionRepository == null
+                ? null
+                : visionRepository.findCameraByDeskId(deskId)
+                        .map(cameraRow -> cameraRow.toRuntimeState())
+                        .orElse(null);
+        VisionRepository.VisionDeskRow visionRow = visionRepository == null || cameraState == null
+                ? null
+                : visionRepository.findDeskStateByDeskId(deskId).orElse(null);
+
         PostCommitCacheEvictor.evictAfterCommit(cacheManager, CacheNames.BUILDINGS, CacheNames.ROOMS);
-        return RoomMapService.toDeskNode(updatedDesk, ports, activeHolder);
+        return RoomMapService.toDeskNode(
+                updatedDesk,
+                ports,
+                activeHolder,
+                null,
+                cameraState,
+                visionRow,
+                availabilityCalculator
+        );
     }
 
     private void applyConsensusTransition(
@@ -379,6 +428,38 @@ public class DeskLifecycleService {
             targetDate = targetDate.plusDays(1);
         }
         return ZonedDateTime.of(targetDate, targetWindowEnd, TimeConfig.HUST_ZONE).toInstant();
+    }
+
+    private void assertNotBlockedByCameraOccupancy(long deskId) {
+        if (visionRepository == null) {
+            return;
+        }
+        DeskMutationRepository.DeskLockState lockedDesk = deskMutationRepository.lockDeskForUpdate(deskId)
+                .orElseThrow(() -> new ResourceNotFoundException(MSG_DESK_NOT_FOUND + deskId));
+        Optional<VisionRepository.RoomCameraRow> cameraOpt = visionRepository.findCameraByDeskId(deskId);
+        if (cameraOpt.isEmpty()) {
+            return;
+        }
+        Optional<VisionRepository.VisionDeskRow> visionDeskOpt = visionRepository.findDeskStateByDeskId(deskId);
+        if (visionDeskOpt.isEmpty()) {
+            return;
+        }
+        boolean hasActiveCheckIn = deskMutationRepository.findActiveHolderByDeskId(deskId).isPresent();
+        EffectiveDeskAvailabilityCalculator.EffectiveDeskState effective = availabilityCalculator.evaluate(
+                lockedDesk.status(),
+                lockedDesk.hasOutlet(),
+                lockedDesk.freePorts(),
+                hasActiveCheckIn,
+                lockedDesk.crowdOverrideStatus(),
+                cameraOpt.get().toRuntimeState(),
+                visionDeskOpt.get().toSnapshot()
+        );
+        if (effective.cameraOccupiedBlockingCheckIn()) {
+            throw new ConflictException(
+                    CODE_NO_FREE_PORTS,
+                    "Selected desk is currently occupied according to room vision sensor."
+            );
+        }
     }
 
     private RuntimeException resolveClaimFailure(long deskId) {

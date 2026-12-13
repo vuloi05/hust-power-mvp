@@ -658,6 +658,51 @@ class RateLimitFilterTest {
         assertThat(blockedRes.getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
     }
 
+    @Test
+    void exemptsRoomVisionSseAndEnforcesDedicatedVisionInternalBucket() throws ServletException, IOException {
+        MockHttpServletRequest roomSse = new MockHttpServletRequest("GET", "/api/v1/rooms/D4-201/events");
+        assertThat(rateLimitFilter.shouldNotFilter(roomSse)).isTrue();
+
+        JsonMapper jsonMapper = JsonMapper.builder().build();
+        PowerlinkRateLimitProperties visionProps = new PowerlinkRateLimitProperties(
+                true,
+                10L, 10L, 60L,
+                10L, 10L, 60L,
+                10L, 10L, 60L,
+                100L, 100L, 60L,
+                20L, 20L, 60L,
+                10L, 10L, 60L,
+                5L, 5L, 60L,
+                5L, 5L, 60L,
+                5L, 5L, 60L,
+                5L, 5L, 60L,
+                2L, 2L, 60L
+        );
+        RateLimitFilter visionFilter = new RateLimitFilter(
+                visionProps,
+                new ProblemResponseWriter(FIXED_CLOCK, jsonMapper),
+                tokenService
+        );
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/internal/v1/vision/events");
+            req.addHeader("X-Vision-Camera-Code", "CAM-D4-201");
+            req.setRemoteAddr(ipv4(10, 0, 30, 1));
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            visionFilter.doFilter(req, res, new MockFilterChain());
+            assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+            assertThat(res.getHeader(RateLimitFilter.HEADER_RATE_LIMIT_REMAINING))
+                    .isEqualTo(Integer.toString(2 - attempt));
+        }
+
+        MockHttpServletRequest blockedReq = new MockHttpServletRequest("POST", "/internal/v1/vision/events");
+        blockedReq.addHeader("X-Vision-Camera-Code", "CAM-D4-201");
+        blockedReq.setRemoteAddr(ipv4(10, 0, 30, 1));
+        MockHttpServletResponse blockedRes = new MockHttpServletResponse();
+        visionFilter.doFilter(blockedReq, blockedRes, new MockFilterChain());
+        assertThat(blockedRes.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(blockedRes.getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+    }
+
     private String issueAccountToken(String studentCode) {
         return tokenService.issueAccessToken(new AccountStub(studentCode)).token();
     }

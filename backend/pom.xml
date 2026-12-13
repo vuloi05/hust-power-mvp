@@ -256,6 +256,8 @@
                 </configuration>
                 <executions>
                     <execution>
+                        <!-- Skip SpotBugs during m2e IDE AutoBuildJob without requiring a virtual lifecycle-mapping artifact -->
+                        <?m2e ignore?>
                         <id>spotbugs-verify</id>
                         <phase>verify</phase>
                         <goals>

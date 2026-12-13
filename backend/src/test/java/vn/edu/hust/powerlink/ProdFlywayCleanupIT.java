@@ -53,12 +53,26 @@ class ProdFlywayCleanupIT {
         List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
                 "SELECT version, script, success FROM flyway_schema_history ORDER BY installed_rank"
         );
-        assertThat(historyRows).hasSize(18);
+        assertThat(historyRows).hasSize(24);
         assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
                 .containsExactly(
                         "1", "2", "3", "5", "6", "7", "8", "9", "10", "11",
-                        "13", "14", "15", "17", "18", "19", "21", "22"
+                        "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30"
                 );
+        Map<String, Object> d4201Cam = jdbcTemplate.queryForMap(
+                "SELECT loop_duration_ms, notice_text_vi, notice_text_en, notice_text_ja "
+                        + "FROM room_cameras WHERE camera_code = 'CAM-D4-201'"
+        );
+        assertThat(d4201Cam.get("loop_duration_ms")).isEqualTo(116000L);
+        assertThat(String.valueOf(d4201Cam.get("notice_text_vi")))
+                .startsWith("Video minh họa")
+                .contains("AIRC-SMARTCLASS, CC BY 4.0");
+        assertThat(String.valueOf(d4201Cam.get("notice_text_en")))
+                .contains("NOT a HUST camera")
+                .contains("AIRC-SMARTCLASS, CC BY 4.0");
+        assertThat(String.valueOf(d4201Cam.get("notice_text_ja")))
+                .contains("HUSTのカメラではありません")
+                .contains("AIRC-SMARTCLASS, CC BY 4.0");
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM app_users WHERE email_verified = FALSE",
                 Integer.class
@@ -128,13 +142,26 @@ class ProdFlywayCleanupIT {
         );
         assertThat(adminEmail).isEqualTo("admin@hustpower.id.vn");
 
-        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM rooms", Integer.class)).isEqualTo(127);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM rooms", Integer.class)).isEqualTo(310);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM rooms WHERE is_estimated = FALSE", Integer.class
         )).isEqualTo(17);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM rooms WHERE is_estimated = TRUE", Integer.class
-        )).isEqualTo(110);
+        )).isEqualTo(293);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms WHERE view_only = TRUE", Integer.class
+        )).isEqualTo(183);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM building_floors", Integer.class
+        )).isEqualTo(86);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT floor_count FROM buildings WHERE code = 'D6'", Integer.class
+        )).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM desks d JOIN rooms r ON r.id = d.room_id WHERE r.view_only = TRUE",
+                Integer.class
+        )).isZero();
 
         Integer deskPortMismatches = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*)
@@ -285,6 +312,15 @@ class ProdFlywayCleanupIT {
                 upgradeSchema
         );
         assertThat(upgradedConstraintValidated).isTrue();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM " + upgradeSchema + ".rooms", Integer.class
+        )).isEqualTo(310);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM " + upgradeSchema + ".building_floors", Integer.class
+        )).isEqualTo(86);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT floor_count FROM " + upgradeSchema + ".buildings WHERE code = 'D6'", Integer.class
+        )).isEqualTo(4);
 
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");

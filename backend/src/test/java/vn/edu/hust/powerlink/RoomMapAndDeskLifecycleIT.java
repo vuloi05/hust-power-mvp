@@ -162,6 +162,50 @@ class RoomMapAndDeskLifecycleIT {
 
         restTestClient.get().uri("/api/v1/rooms/D3,5-201/map")
                 .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.room.code").isEqualTo("D3-5-201")
+                .jsonPath("$.room.capacitySeats").isEqualTo(192)
+                .jsonPath("$.room.viewOnly").isEqualTo(true)
+                .jsonPath("$.viewOnly").isEqualTo(true)
+                .jsonPath("$.desks.length()").isEqualTo(0)
+                .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("D9")
+                .jsonPath("$.nearbyAvailableRooms").isNotEmpty()
+                .jsonPath("$.nearbyAvailableRooms[0].buildingCode").isEqualTo("D9");
+
+        restTestClient.get().uri("/api/v1/rooms/C7-614M/map")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.room.code").isEqualTo("C7-614M")
+                .jsonPath("$.room.capacitySeats").doesNotExist()
+                .jsonPath("$.viewOnly").isEqualTo(true)
+                .jsonPath("$.desks.length()").isEqualTo(0);
+
+        restTestClient.get().uri("/api/v1/rooms/c7-614m/map")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.room.code").isEqualTo("C7-614M");
+
+        restTestClient.get().uri("/api/v1/rooms/B1-301a/map")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.room.code").isEqualTo("B1-301a")
+                .jsonPath("$.room.capacitySeats").isEqualTo(48)
+                .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("TQB");
+
+        restTestClient.get().uri("/api/v1/rooms/B1-HOI-TRUONG/map")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.room.code").isEqualTo("B1-HOI-TRUONG")
+                .jsonPath("$.room.roomProfile").isEqualTo("AUDITORIUM")
+                .jsonPath("$.room.capacitySeats").isEqualTo(350);
+
+        restTestClient.get().uri("/api/v1/rooms/C7-E301/map")
+                .exchange()
                 .expectStatus().isNotFound()
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");

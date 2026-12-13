@@ -15,7 +15,7 @@ public final class RoomCodeNormalizer {
     private static final Pattern STANDARD_ROOM_PATTERN =
             Pattern.compile("^(C1|C2|C7|D3|D4|D5|D6|D7|D8|D9|B1|TC|TQB)[\\s-]*([A-Z]?)[\\s-]*(\\d{3})([A-Z])?$");
     private static final Pattern GENERIC_ROOM_PATTERN =
-            Pattern.compile("^([A-Z][A-Z0-9]{1,3})[\\s-]+([A-Z0-9]+)$");
+            Pattern.compile("^([A-Z][A-Z0-9]{1,3})[\\s-]+([A-Z0-9]+(?:[\\s-][A-Z0-9]+)*)$");
 
     private RoomCodeNormalizer() {
     }
@@ -58,7 +58,7 @@ public final class RoomCodeNormalizer {
 
         Matcher genericMatcher = GENERIC_ROOM_PATTERN.matcher(collapsed);
         if (genericMatcher.matches()) {
-            return genericMatcher.group(1) + "-" + genericMatcher.group(2);
+            return genericMatcher.group(1) + "-" + genericMatcher.group(2).replace(' ', '-');
         }
         return collapsed.replace(',', '-').replace(' ', '-');
     }

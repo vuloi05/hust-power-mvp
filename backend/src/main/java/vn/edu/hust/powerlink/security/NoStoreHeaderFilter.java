@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.filter.OncePerRequestFilter;
+import vn.edu.hust.powerlink.vision.VisionPaths;
 
 public class NoStoreHeaderFilter extends OncePerRequestFilter {
 
@@ -28,7 +29,9 @@ public class NoStoreHeaderFilter extends OncePerRequestFilter {
                 || uri.startsWith(AUTH_PREFIX)
                 || uri.startsWith(ADMIN_PREFIX)
                 || uri.startsWith(STUDENT_PREFIX)
-                || uri.startsWith(ME_PREFIX))) {
+                || uri.startsWith(ME_PREFIX)
+                || VisionPaths.isRoomVisionPublicPath(uri)
+                || VisionPaths.isInternalVisionPath(uri))) {
             response.setHeader(HttpHeaders.CACHE_CONTROL, NO_STORE_VALUE);
             response.setHeader("Pragma", "no-cache");
         }

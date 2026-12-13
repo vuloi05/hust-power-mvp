@@ -39,8 +39,8 @@ public class RoomEntity {
     @Column(name = "room_profile", nullable = false, length = 32)
     private RoomProfile roomProfile;
 
-    @Column(name = "capacity_seats", nullable = false)
-    private int capacitySeats;
+    @Column(name = "capacity_seats")
+    private Integer capacitySeats;
 
     @Column(name = "layout_width", nullable = false)
     private double layoutWidth;
@@ -57,6 +57,12 @@ public class RoomEntity {
 
     @Column(name = "is_estimated", nullable = false)
     private boolean estimated;
+
+    @Column(name = "view_only", nullable = false)
+    private boolean viewOnly;
+
+    @Column(name = "source_ref", length = 120)
+    private String sourceRef;
 
     protected RoomEntity() {
     }
@@ -93,7 +99,7 @@ public class RoomEntity {
         return roomProfile;
     }
 
-    public int getCapacitySeats() {
+    public Integer getCapacitySeats() {
         return capacitySeats;
     }
 
@@ -115,5 +121,13 @@ public class RoomEntity {
 
     public boolean isEstimated() {
         return estimated;
+    }
+
+    public boolean isViewOnly() {
+        return viewOnly;
+    }
+
+    public String getSourceRef() {
+        return sourceRef;
     }
 }
