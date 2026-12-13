@@ -32,7 +32,7 @@ case "${UNAME_S}" in
 esac
 
 cleanup() {
-  echo "==> [8/8] Cleaning up hust-power-ci containers..."
+  echo "==> [9/9] Cleaning up hust-power-ci containers..."
   docker compose -p hust-power-ci -f compose.ci.yaml down --remove-orphans >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -45,7 +45,7 @@ hash_file() {
   fi
 }
 
-echo "==> [1/8] Checking .gemini == .claude parity, forbidden files, and secret patterns..."
+echo "==> [1/9] Checking .gemini == .claude parity, forbidden files, and secret patterns..."
 mapfile -t GEMINI_FILES < <(find .gemini/rules .gemini/skills -type f | sed 's|^\.gemini/||' | LC_ALL=C sort)
 mapfile -t CLAUDE_FILES < <(find .claude/rules .claude/skills -type f | sed 's|^\.claude/||' | LC_ALL=C sort)
 
@@ -95,24 +95,27 @@ bash scripts/ci/test-secret-scan.sh
 bash scripts/ci/test-backup-restore.sh
 echo "Hygiene & secret scan OK."
 
-echo "==> [2/8] Running packages & frontend gate (ci-node)..."
+echo "==> [2/9] Running packages & frontend gate (ci-node)..."
 docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-node \
   sh -c "npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages && npm run typecheck --workspace=frontend && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend"
 
-echo "==> [3/8] Running e2e mock gate (ci-node, headless chromium, zero LLM keys)..."
+echo "==> [3/9] Running e2e mock gate (ci-node, headless chromium, zero LLM keys)..."
 docker compose -p hust-power-ci -f compose.ci.yaml run --rm -e E2E_MOCK_MODE=1 ci-node \
   sh -c "apk add --no-cache chromium && cd /workspace/e2e && npm ci && npm run typecheck && npm run lint && npm run test:mock"
 
-echo "==> [4/8] Running ai-service gate (ci-python)..."
+echo "==> [4/9] Running ai-service gate (ci-python)..."
 docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-python
 
-echo "==> [5/8] Running backend gate with Testcontainers (ci-maven)..."
+echo "==> [5/9] Running vision-service gate (ci-vision, zero model/video download)..."
+docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-vision
+
+echo "==> [6/9] Running backend gate with Testcontainers (ci-maven)..."
 docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-maven
 
-echo "==> [6/8] Running docs markdownlint & cspell gate (ci-docs)..."
+echo "==> [7/9] Running docs markdownlint & cspell gate (ci-docs)..."
 docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-docs
 
-echo "==> [7/8] Running production Docker build gate..."
+echo "==> [8/9] Running production Docker build gate..."
 if [[ ! -f .env && -z "${POSTGRES_PASSWORD:-}" ]]; then
   POSTGRES_PASSWORD="ci_build_only_placeholder" docker compose -f compose.yaml -f compose.prod.yaml build
 else

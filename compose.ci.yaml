@@ -52,6 +52,22 @@ services:
       mypy app &&
       pytest -q -o cache_dir=/tmp/.pytest_cache"
 
+  ci-vision:
+    image: python:3.12.16-slim-bookworm
+    working_dir: /workspace/vision-service
+    volumes:
+      - ./vision-service:/workspace/vision-service
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      RUFF_CACHE_DIR: /tmp/.ruff_cache
+      MYPY_CACHE_DIR: /tmp/.mypy_cache
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements-dev.txt &&
+      ruff check . &&
+      mypy app &&
+      pytest -q -o cache_dir=/tmp/.pytest_cache"
+
   ci-maven:
     image: maven:3.10.2-eclipse-temurin-25-alpine
     working_dir: /workspace/backend

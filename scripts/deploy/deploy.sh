@@ -93,7 +93,7 @@ verify_stack_health() {
       return 1
     fi
   done
-  log "All 5 production services reported healthy."
+  log "All ${#ALL_SERVICES[@]} production services reported healthy."
 }
 
 run_smoke_checks() {
@@ -425,9 +425,22 @@ main() {
     exit 1
   fi
 
+  env_compose_profiles_val="$(read_env_var "COMPOSE_PROFILES" ".env")"
+  EFFECTIVE_COMPOSE_PROFILES="${COMPOSE_PROFILES:-${env_compose_profiles_val}}"
+  VISION_PROFILE_ENABLED=false
+  if [[ ",${EFFECTIVE_COMPOSE_PROFILES}," == *",vision,"* ]]; then
+    VISION_PROFILE_ENABLED=true
+    export COMPOSE_PROFILES="${EFFECTIVE_COMPOSE_PROFILES}"
+  fi
+
   COMPOSE_CMD=(docker compose -p hust-power -f compose.yaml -f compose.prod.yaml)
-  BUILT_SERVICES=(backend frontend ai-service)
-  ALL_SERVICES=(db backend ai-service frontend tls-proxy)
+  if [[ "${VISION_PROFILE_ENABLED}" == "true" ]]; then
+    BUILT_SERVICES=(backend frontend ai-service vision-service)
+    ALL_SERVICES=(db backend ai-service vision-service frontend tls-proxy)
+  else
+    BUILT_SERVICES=(backend frontend ai-service)
+    ALL_SERVICES=(db backend ai-service frontend tls-proxy)
+  fi
 
   PREV_SHA="$(git rev-parse HEAD)"
   log "Previous SHA: ${PREV_SHA}"

@@ -36,6 +36,18 @@ x-ai-environment: &ai-environment
   ORCAROUTER_API_KEYS: ${ORCAROUTER_API_KEYS:-}
   GROQ_REASONING_EFFORT_DEFAULT: ${GROQ_REASONING_EFFORT_DEFAULT:-medium}
 
+x-vision-environment: &vision-environment
+  PORT: "8002"
+  BACKEND_BASE_URL: http://backend:8080
+  HUST_POWER_VISION_SECRET: ${HUST_POWER_VISION_SECRET:-}
+  VISION_SOURCE_KIND: ${VISION_SOURCE_KIND:-DEMO}
+  VISION_DEMO_VIDEO_PATH: ${VISION_DEMO_VIDEO_PATH:-/assets/airc_smartclass_029_03m32s_05m28s.mp4}
+  VISION_MODEL_PATH: ${VISION_MODEL_PATH:-/assets/dfine_n_coco/model.onnx}
+  VISION_CALIBRATION_PATH: ${VISION_CALIBRATION_PATH:-/app/calibration/d4_201.yaml}
+  OMP_NUM_THREADS: "2"
+  ORT_INTRA_OP_NUM_THREADS: "2"
+  ORT_INTER_OP_NUM_THREADS: "1"
+
 networks:
   hust-power-net:
     driver: bridge
@@ -140,6 +152,12 @@ services:
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
       HUST_POWER_CLOUDINARY_FOLDER: ${HUST_POWER_CLOUDINARY_FOLDER:-}
+      HUST_POWER_VISION_ENABLED: ${HUST_POWER_VISION_ENABLED:-true}
+      HUST_POWER_VISION_URL: ${HUST_POWER_VISION_URL:-http://vision-service:8002}
+      HUST_POWER_VISION_SECRET: ${HUST_POWER_VISION_SECRET:-}
+      HUST_POWER_VISION_NOTICE_VI: ${HUST_POWER_VISION_NOTICE_VI:-}
+      HUST_POWER_VISION_NOTICE_EN: ${HUST_POWER_VISION_NOTICE_EN:-}
+      HUST_POWER_VISION_NOTICE_JA: ${HUST_POWER_VISION_NOTICE_JA:-}
       HIKARI_MINIMUM_IDLE: ${HIKARI_MINIMUM_IDLE:-16}
       JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+UseG1GC}
     ports:
@@ -269,6 +287,12 @@ services:
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
       HUST_POWER_CLOUDINARY_FOLDER: ${HUST_POWER_CLOUDINARY_FOLDER:-}
+      HUST_POWER_VISION_ENABLED: ${HUST_POWER_VISION_ENABLED:-true}
+      HUST_POWER_VISION_URL: ${HUST_POWER_VISION_URL:-http://vision-service:8002}
+      HUST_POWER_VISION_SECRET: ${HUST_POWER_VISION_SECRET:-}
+      HUST_POWER_VISION_NOTICE_VI: ${HUST_POWER_VISION_NOTICE_VI:-}
+      HUST_POWER_VISION_NOTICE_EN: ${HUST_POWER_VISION_NOTICE_EN:-}
+      HUST_POWER_VISION_NOTICE_JA: ${HUST_POWER_VISION_NOTICE_JA:-}
       JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+UseG1GC}
     ports:
       - "127.0.0.1:${BACKEND_DEV_PORT:-8081}:8080"
@@ -339,6 +363,67 @@ services:
       - hust-power-net
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ai/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 25s
+
+  vision-service:
+    build:
+      context: ./vision-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,uid=10001,gid=10001,mode=0755,size=64m
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 512m
+    environment: *vision-environment
+    ports:
+      - "127.0.0.1:${VISION_SERVICE_PORT:-8002}:8002"
+    volumes:
+      - ${VISION_ASSETS_DIR:-./vision-service/.local-assets}:/assets:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/api/v1/vision/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  vision-service-dev:
+    profiles: ["dev"]
+    image: python:3.12.16-slim-bookworm
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    working_dir: /app
+    command: sh -c "pip install --no-cache-dir -r requirements.txt && uvicorn app.main:app --host 0.0.0.0 --port 8002 --reload"
+    environment: *vision-environment
+    ports:
+      - "127.0.0.1:${VISION_SERVICE_DEV_PORT:-8003}:8002"
+    volumes:
+      - ./vision-service:/app
+      - ${VISION_ASSETS_DIR:-./vision-service/.local-assets}:/assets:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - hust-power-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/api/v1/vision/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 15

@@ -38,7 +38,7 @@ function Invoke-Checked {
 }
 
 try {
-    Write-Host '==> [1/8] Checking .gemini == .claude parity, forbidden files, and secret patterns...'
+    Write-Host '==> [1/9] Checking .gemini == .claude parity, forbidden files, and secret patterns...'
     $geminiRoot = (Resolve-Path '.gemini').Path
     $claudeRoot = (Resolve-Path '.claude').Path
     $geminiFiles = Get-ChildItem -Path '.gemini/rules', '.gemini/skills' -Recurse -File |
@@ -106,32 +106,37 @@ try {
     }
     Write-Host 'Hygiene & secret scan OK.'
 
-    Write-Host '==> [2/8] Running packages & frontend gate (ci-node)...'
+    Write-Host '==> [2/9] Running packages & frontend gate (ci-node)...'
     Invoke-Checked {
         docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-node sh -c "npm ci && npm run build:packages && npm run typecheck:packages && npm run lint:packages && npm run test:packages && npm run typecheck --workspace=frontend && npm run lint --workspace=frontend && npm run svgo:check --workspace=frontend && npm test --workspace=frontend && npm run build --workspace=frontend"
     }
 
-    Write-Host '==> [3/8] Running e2e mock gate (ci-node, headless chromium, zero LLM keys)...'
+    Write-Host '==> [3/9] Running e2e mock gate (ci-node, headless chromium, zero LLM keys)...'
     Invoke-Checked {
         docker compose -p hust-power-ci -f compose.ci.yaml run --rm -e E2E_MOCK_MODE=1 ci-node sh -c "apk add --no-cache chromium && cd /workspace/e2e && npm ci && npm run typecheck && npm run lint && npm run test:mock"
     }
 
-    Write-Host '==> [4/8] Running ai-service gate (ci-python)...'
+    Write-Host '==> [4/9] Running ai-service gate (ci-python)...'
     Invoke-Checked {
         docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-python
     }
 
-    Write-Host '==> [5/8] Running backend gate with Testcontainers (ci-maven)...'
+    Write-Host '==> [5/9] Running vision-service gate (ci-vision, zero model/video download)...'
+    Invoke-Checked {
+        docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-vision
+    }
+
+    Write-Host '==> [6/9] Running backend gate with Testcontainers (ci-maven)...'
     Invoke-Checked {
         docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-maven
     }
 
-    Write-Host '==> [6/8] Running docs markdownlint & cspell gate (ci-docs)...'
+    Write-Host '==> [7/9] Running docs markdownlint & cspell gate (ci-docs)...'
     Invoke-Checked {
         docker compose -p hust-power-ci -f compose.ci.yaml run --rm ci-docs
     }
 
-    Write-Host '==> [7/8] Running production Docker build gate...'
+    Write-Host '==> [8/9] Running production Docker build gate...'
     $addedDummyPgPass = $false
     if (-not (Test-Path '.env') -and -not $env:POSTGRES_PASSWORD) {
         $env:POSTGRES_PASSWORD = 'ci_build_only_placeholder'
@@ -149,6 +154,6 @@ try {
 
     Write-Host 'ALL DOCKER CI GATES PASSED GREEN.'
 } finally {
-    Write-Host '==> [8/8] Cleaning up hust-power-ci containers...'
+    Write-Host '==> [9/9] Cleaning up hust-power-ci containers...'
     docker compose -p hust-power-ci -f compose.ci.yaml down --remove-orphans | Out-Null
 }

@@ -85,3 +85,10 @@ backups/
 # ==============================================================================
 infra/nginx/certs/
 infra/nginx/certbot/
+
+# ==============================================================================
+# Computer Vision local weights & demo video assets (never commit binaries)
+# ==============================================================================
+vision-service/.local-assets/
+*.onnx
+*.mp4
