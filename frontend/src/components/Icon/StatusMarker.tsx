@@ -5,7 +5,8 @@ export type LegendStatus =
   | 'outlet-in-use'
   | 'no-outlet'
   | 'maintenance'
-  | 'powerbank-ready';
+  | 'powerbank-ready'
+  | 'camera-detected';
 
 export interface StatusMarkerProps {
   status: LegendStatus;
@@ -112,6 +113,30 @@ export function StatusMarker({ status, className }: StatusMarkerProps) {
       >
         <path d="M10 2.75L17.75 17H2.25Z" />
         <path d="M8.75 11.5l2.5 2.5M11.25 11.5l-2.5 2.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+
+  if (status === 'camera-detected') {
+    return (
+      <svg
+        viewBox="0 0 20 20"
+        width={20}
+        height={20}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinejoin="round"
+        aria-hidden="true"
+        focusable="false"
+        className={className}
+      >
+        <path
+          d="M3 6.5V4.5a1.5 1.5 0 0 1 1.5-1.5h2M17 6.5V4.5A1.5 1.5 0 0 0 15.5 3h-2M3 13.5v2A1.5 1.5 0 0 0 4.5 17h2M17 13.5v2a1.5 1.5 0 0 1-1.5 1.5h-2"
+          strokeLinecap="round"
+        />
+        <rect x="6" y="6" width="8" height="8" rx="1.5" strokeDasharray="2.5 1.5" />
+        <circle cx="10" cy="10" r="1.75" fill="currentColor" stroke="none" />
       </svg>
     );
   }

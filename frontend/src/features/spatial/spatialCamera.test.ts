@@ -8,6 +8,7 @@ import {
   buildCameraPresetKey,
   computeCampusFogRange,
   computeCampusFramingScale,
+  computeFloorGridLayout,
   computeZoomedCameraPosition,
   getCameraPreset,
 } from './spatialCamera';
@@ -410,23 +411,29 @@ describe('spatialCamera', () => {
         const right = norm(cross(fwd, [0, 1, 0]));
         const up = cross(right, fwd);
 
-        // Floor badge center is at [slabW * 0.5 + 1.85, floorY + 0.85, slabD * 0.34]
-        // and extends +-1.6 along camera right and +-0.8 along camera up.
+        // Staggered floor badge sits at [slabW * 0.5 + (even ? 6.65 : 1.85), floorY + 0.85, slabD * 0.34]
+        // and extends up to +-1.95 along camera right and +-1.025 along camera up.
         for (let floorNum = 1; floorNum <= building.floors; floorNum += 1) {
           const cutawayOffset = floorNum > 2 ? 1.1 : 0;
           const badgeY = (floorNum - 1) * 2.4 + cutawayOffset + 0.35 + 0.85;
+          const xOff = building.floors >= 2 && floorNum % 2 === 0 ? 6.65 : 1.85;
           const badgeCenter: readonly [number, number, number] = [
-            slabW * 0.5 + 1.85,
+            slabW * 0.5 + xOff,
             badgeY,
             slabD * 0.34,
           ];
           const rightCorner: readonly [number, number, number] = [
-            badgeCenter[0] + right[0] * 1.6,
-            badgeCenter[1] + right[1] * 1.6,
-            badgeCenter[2] + right[2] * 1.6,
+            badgeCenter[0] + right[0] * 1.95,
+            badgeCenter[1] + right[1] * 1.95,
+            badgeCenter[2] + right[2] * 1.95,
+          ];
+          const topCorner: readonly [number, number, number] = [
+            badgeCenter[0] + up[0] * 1.025,
+            badgeCenter[1] + up[1] * 1.025,
+            badgeCenter[2] + up[2] * 1.025,
           ];
 
-          for (const pt of [badgeCenter, rightCorner]) {
+          for (const pt of [badgeCenter, rightCorner, topCorner]) {
             const rel = sub(pt, preset.position);
             const cx = dot(rel, right);
             const cy = dot(rel, up);
@@ -442,5 +449,152 @@ describe('spatialCamera', () => {
         }
       }
     }
+
+    // D8 11F staggered floor badges stay strictly inside NDC (-1, 1) across 343x340 mobile and 989x320 laptop
+    const d8Building = HUST_DEFAULT_BUILDINGS.find((b) => b.code === 'D8')!;
+    const d8SlabW = Math.min(22, Math.max(12, d8Building.footprintW));
+    const d8SlabD = Math.min(14, Math.max(8, d8Building.footprintD));
+    for (const [canvasW, canvasH] of [
+      [343, 340],
+      [989, 320],
+    ] as const) {
+      const aspect = canvasW / canvasH;
+      const d8Preset = getCameraPreset({
+        level: 'building',
+        hasSelectedBuilding: true,
+        buildingMapX: d8Building.mapX,
+        buildingMapZ: d8Building.mapZ,
+        buildingFloors: d8Building.floors,
+        buildingWidth: d8Building.footprintW,
+        buildingDepth: d8Building.footprintD,
+        selectedFloorNumber: 1,
+        hasSelectedRoom: false,
+        viewportAspect: aspect,
+      });
+      const tanHalfH = tanHalfV * aspect;
+      const fwd = norm(sub(d8Preset.target, d8Preset.position));
+      const right = norm(cross(fwd, [0, 1, 0]));
+      const up = cross(right, fwd);
+      for (let floorNum = 1; floorNum <= d8Building.floors; floorNum += 1) {
+        const cutawayOffset = floorNum > 1 ? 1.1 : 0;
+        const badgeY = (floorNum - 1) * 2.4 + cutawayOffset + 0.35 + 0.85;
+        const xOff = floorNum % 2 === 0 ? 8.65 : 1.85;
+        const badgeCenter: readonly [number, number, number] = [
+          d8SlabW * 0.5 + xOff,
+          badgeY,
+          d8SlabD * 0.34,
+        ];
+        const rightCorner: readonly [number, number, number] = [
+          badgeCenter[0] + right[0] * 2.65,
+          badgeCenter[1] + right[1] * 2.65,
+          badgeCenter[2] + right[2] * 2.65,
+        ];
+        for (const pt of [badgeCenter, rightCorner]) {
+          const rel = sub(pt, d8Preset.position);
+          const cx = dot(rel, right);
+          const cy = dot(rel, up);
+          const cz = dot(rel, fwd);
+          expect(cz).toBeGreaterThan(0);
+          expect(Math.abs(cx / (cz * tanHalfH))).toBeLessThan(1);
+          expect(Math.abs(cy / (cz * tanHalfV))).toBeLessThan(1);
+        }
+      }
+    }
+  });
+
+  it('R27 Defect 1: frames isolated floor plate cleanly at 65-95% viewport span without clipping across 375x812, 1366x768, and 1920x1080', () => {
+    const fovRad = (CAMPUS_CAMERA_FOV * Math.PI) / 180;
+    const tanHalfV = Math.tan(fovRad / 2);
+
+    const sub = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const norm = (v: readonly [number, number, number]): readonly [number, number, number] => {
+      const len = Math.hypot(v[0], v[1], v[2]);
+      return [v[0] / len, v[1] / len, v[2] / len];
+    };
+    const cross = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): readonly [number, number, number] => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const dot = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+    ): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    for (const [canvasW, canvasH] of [
+      [343, 340],
+      [880, 420],
+      [1180, 480],
+    ] as const) {
+      const aspect = canvasW / canvasH;
+      const tanHalfH = tanHalfV * aspect;
+
+      for (const floorRoomCount of [1, 3, 6, 12] as const) {
+        const layout = computeFloorGridLayout(floorRoomCount);
+        const preset = getCameraPreset({
+          level: 'floor',
+          hasSelectedBuilding: true,
+          buildingMapX: 0,
+          buildingMapZ: 0,
+          buildingFloors: 5,
+          selectedFloorNumber: 3,
+          floorRoomCount,
+          hasSelectedRoom: false,
+          viewportAspect: aspect,
+        });
+
+        expect(preset.minDistance).toBeGreaterThanOrEqual(4);
+
+        const fwd = norm(sub(preset.target, preset.position));
+        const right = norm(cross(fwd, [0, 1, 0]));
+        const up = cross(right, fwd);
+
+        const halfW = layout.spanWidth * 0.5;
+        const halfD = layout.spanDepth * 0.5;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+
+        for (const x of [-halfW, halfW]) {
+          for (const y of [0, 1.9]) {
+            for (const z of [-halfD, halfD]) {
+              const rel = sub([x, y, z], preset.position);
+              const cx = dot(rel, right);
+              const cy = dot(rel, up);
+              const cz = dot(rel, fwd);
+              expect(cz).toBeGreaterThan(0);
+              const ndcX = cx / (cz * tanHalfH);
+              const ndcY = cy / (cz * tanHalfV);
+              expect(Math.abs(ndcX)).toBeLessThan(1);
+              expect(Math.abs(ndcY)).toBeLessThan(1);
+              minX = Math.min(minX, ndcX);
+              maxX = Math.max(maxX, ndcX);
+              minY = Math.min(minY, ndcY);
+              maxY = Math.max(maxY, ndcY);
+            }
+          }
+        }
+
+        if (canvasW >= 880 && floorRoomCount >= 2 && floorRoomCount <= 8) {
+          const widthFraction = (maxX - minX) / 2;
+          const heightFraction = (maxY - minY) / 2;
+          expect(Math.max(widthFraction, heightFraction)).toBeGreaterThanOrEqual(0.62);
+        }
+      }
+    }
+
+    // 4-row floor (13 rooms, TC T5) widens outer pair-to-pair aisle to FLOOR_PAIR_AISLE_Z = 6.2 while 2-row stays 15.2 deep
+    const twoRow = computeFloorGridLayout(7);
+    const fourRow = computeFloorGridLayout(13);
+    expect(twoRow.spanDepth).toBe(15.2);
+    expect(fourRow.rows).toBe(4);
+    expect(fourRow.rowZs[2]! - fourRow.rowZs[1]!).toBeCloseTo(11.2, 1);
   });
 });

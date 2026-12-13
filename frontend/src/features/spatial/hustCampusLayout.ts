@@ -743,6 +743,15 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
         material: 'masonry',
       },
       {
+        id: 'd4-portico',
+        kind: 'portico',
+        polygon: rotateLocalPolygon(makeRectPolygon(-2.7, -0.4, -0.7, 0.05), -1.8 * DEG_TO_RAD),
+        yStart: 0,
+        yEnd: 0.72,
+        floors: 1,
+        material: 'stone',
+      },
+      {
         id: 'd4-canopy',
         kind: 'canopy',
         polygon: rotateLocalPolygon(makeRectPolygon(-2.8, -0.35, -0.78, 0.05), -1.8 * DEG_TO_RAD),
@@ -766,6 +775,15 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
         polygon: rotateLocalPolygon(makeRectPolygon(0.9, 3.35, -1.45, 1.25), -1.8 * DEG_TO_RAD),
         yStart: 4.08,
         yEnd: 4.42,
+        floors: 1,
+        material: 'parapet',
+      },
+      {
+        id: 'd4-hvac-w',
+        kind: 'roof-core',
+        polygon: rotateLocalPolygon(makeRectPolygon(-3.1, -1.7, 0.2, 1.2), -1.8 * DEG_TO_RAD),
+        yStart: 4.08,
+        yEnd: 4.32,
         floors: 1,
         material: 'parapet',
       },
@@ -993,6 +1011,15 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
         yEnd: 2.2,
         floors: 3,
         material: 'masonry',
+      },
+      {
+        id: 'c2-east-portico',
+        kind: 'portico',
+        polygon: makeRectPolygon(2.45, 3.45, -1.5, 1.5),
+        yStart: 0,
+        yEnd: 0.68,
+        floors: 1,
+        material: 'stone',
       },
       {
         id: 'c2-east-canopy',
@@ -1324,6 +1351,15 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
         floors: 1,
         material: 'parapet',
       },
+      {
+        id: 'd35-roof-core',
+        kind: 'roof-core',
+        polygon: makeRectPolygon(-0.85, 0.75, -1.1, 0.9),
+        yStart: 4.12,
+        yEnd: 4.38,
+        floors: 1,
+        material: 'parapet',
+      },
     ],
     architecturalCues: [
       'Connector wing linking D3 and D5',
@@ -1447,6 +1483,15 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
         yEnd: 3.2,
         floors: 4,
         material: 'masonry',
+      },
+      {
+        id: 'd6-portico',
+        kind: 'portico',
+        polygon: rotateLocalPolygon(makeRectPolygon(2.85, 4.8, 0.45, 1.38), 1.3 * DEG_TO_RAD),
+        yStart: 0,
+        yEnd: 0.68,
+        floors: 1,
+        material: 'stone',
       },
       {
         id: 'd6-canopy',
@@ -1693,6 +1738,15 @@ export const HUST_DEFAULT_BUILDINGS: readonly CampusBuildingItem[] = [
         material: 'cladding',
       },
       {
+        id: 'b1-portico',
+        kind: 'portico',
+        polygon: rotateLocalPolygon(makeRectPolygon(3.0, 4.05, -3.85, -1.35), -41.7 * DEG_TO_RAD),
+        yStart: 0,
+        yEnd: 0.8,
+        floors: 1,
+        material: 'stone',
+      },
+      {
         id: 'b1-canopy',
         kind: 'canopy',
         polygon: rotateLocalPolygon(makeRectPolygon(3.1, 4.1, -3.9, -1.3), -41.7 * DEG_TO_RAD),
@@ -1890,6 +1944,25 @@ export function normalizeRoomSearchQuery(rawQuery: string): NormalizedRoomQuery 
   }
 
   const upperCompact = trimmed.toUpperCase().replace(/\s+/g, ' ');
+  const asciiFolded = upperCompact
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/Đ/g, 'D');
+
+  // Handle B1 auditorium aliases: "B1-HOI-TRUONG", "Hội trường B1", "B1 Auditorium"
+  if (
+    /^B1[\s\-./]*HOI[\s\-./]*TRUONG$/.test(asciiFolded) ||
+    /^HOI[\s\-./]*TRUONG[\s\-./]*B1$/.test(asciiFolded) ||
+    /^B1[\s\-./]*AUDITORIUM$/.test(asciiFolded)
+  ) {
+    return {
+      raw: rawQuery,
+      canonicalRoomCode: 'B1-HOI-TRUONG',
+      buildingCode: 'B1',
+      floorNumber: 3,
+      isContextualBuilding: true,
+    };
+  }
 
   // Handle ROOM-DESK queries such as "D9-306-A01", "D9-306 A1", "TQB-301-B02", "D3,5-201-A1"
   const roomDeskMatch = upperCompact.match(/^(.+?\d{2,3}[A-Z]?)[\s-]+([A-Z]\d{1,2})$/);
@@ -2582,6 +2655,246 @@ export const HUST_CAMPUS_LAMPS: readonly CampusLampPlacement[] = [
   { x: -45.0, z: 16.0 },
   { x: -45.0, z: 47.0 },
   { x: -15.0, z: 47.0 },
+];
+
+export type CampusBoundaryZoneId =
+  | 'central-west'
+  | 'east-b1'
+  | 'southeast-tc'
+  | 'stadium-complex';
+
+export interface CampusBoundaryPolygon {
+  readonly id: CampusBoundaryZoneId;
+  readonly osmWayId: string;
+  readonly polygon: CampusPolygon;
+}
+
+export interface CampusGateOpening {
+  readonly id: string;
+  readonly gateId: string;
+  readonly zoneId: CampusBoundaryZoneId;
+  readonly road: string;
+  readonly start: readonly [number, number];
+  readonly end: readonly [number, number];
+  readonly center: readonly [number, number];
+  readonly width: number;
+}
+
+export interface CampusFenceSegment {
+  readonly id: string;
+  readonly zoneId: CampusBoundaryZoneId;
+  readonly start: readonly [number, number];
+  readonly end: readonly [number, number];
+  readonly length: number;
+}
+
+export interface CampusBollardPlacement {
+  readonly x: number;
+  readonly z: number;
+}
+
+export interface CampusWayfindingPlacement {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly rotationY: number;
+}
+
+interface BoundaryEdgeRule {
+  readonly openingId?: string;
+  readonly gateId?: string;
+  readonly road?: string;
+  readonly flushWallBuildingCode?: string;
+}
+
+interface BoundarySpec {
+  readonly id: CampusBoundaryZoneId;
+  readonly osmWayId: string;
+  readonly vertices: readonly (readonly [number, number])[];
+  readonly edgeRules: Readonly<Record<number, BoundaryEdgeRule>>;
+}
+
+const CAMPUS_BOUNDARY_SPECS: readonly BoundarySpec[] = [
+  {
+    id: 'central-west',
+    osmWayId: 'way/1189683385',
+    vertices: [
+      [-55.6, -49.8], // 0 -> 1: NW corner along Dai Co Viet
+      [-35.5, -50.8], // 1 -> 2: Main Gate 1 opening (x in [-35.5, -25.5])
+      [-25.5, -51.2], // 2 -> 3: along Dai Co Viet to TDN junction
+      [-18.6, -51.5], // 3 -> 4: along Tran Dai Nghia
+      [-0.8, -40.8],  // 4 -> 5: along Tran Dai Nghia
+      [10.4, -26.5],  // 5 -> 6: along Tran Dai Nghia east of C7
+      [10.4, -9.0],   // 6 -> 7: TDN Gate opening (z in [-9.0, -4.9])
+      [10.4, -4.9],   // 7 -> 8: along Tran Dai Nghia south of TDN Gate
+      [8.45, 2.75],   // 8 -> 9: D3-5 flush facade along Tran Dai Nghia
+      [7.9, 4.3],     // 9 -> 10: D3-5 SE corner
+      [5.5, 7.3],     // 10 -> 11: D7 NE corner
+      [2.2, 10.7],    // 11 -> 12: along Tran Dai Nghia SE of D7/D9
+      [-3.2, 17.6],   // 12 -> 13: along Tran Dai Nghia
+      [-5.7, 31.0],   // 13 -> 14: along Tran Dai Nghia
+      [-2.0, 49.3],   // 14 -> 15: along Le Thanh Nghi
+      [-25.0, 49.4],  // 15 -> 16: Le Thanh Nghi pedestrian opening
+      [-30.0, 49.4],  // 16 -> 17: along Le Thanh Nghi to SW corner
+      [-56.2, 49.4],  // 17 -> 18: along Giai Phong to Parabol setback
+      [-55.8, -4.5],  // 18 -> 19: Parabol setback south return
+      [-53.5, -4.5],  // 19 -> 20: Parabol Gate opening (z in [-10.0, -4.5])
+      [-53.5, -10.0], // 20 -> 21: Parabol setback north return
+      [-55.8, -10.0], // 21 -> 0: along Giai Phong to NW corner
+    ],
+    edgeRules: {
+      1: { openingId: 'opening-main-gate-1', gateId: 'main-gate-1', road: 'Dai Co Viet' },
+      6: { openingId: 'opening-tdn-gate', gateId: 'tdn-gate', road: 'Tran Dai Nghia' },
+      8: { flushWallBuildingCode: 'D3-5' },
+      9: { flushWallBuildingCode: 'D3-5' },
+      10: { flushWallBuildingCode: 'D7' },
+      15: { openingId: 'opening-ltn-central', gateId: 'ltn-gate', road: 'Le Thanh Nghi' },
+      19: { openingId: 'opening-parabol-gate', gateId: 'parabol-gate', road: 'Giai Phong' },
+    },
+  },
+  {
+    id: 'east-b1',
+    osmWayId: 'way/1189683387',
+    vertices: [
+      [-9.5, -53.0],
+      [40.6, -60.4],
+      [37.8, -22.0],
+      [37.7, 0.5],
+      [37.7, 5.0],
+      [36.8, 11.8],
+      [11.4, 12.2],
+      [15.2, -4.9],
+      [15.2, -9.0],
+      [15.2, -27.5],
+      [3.8, -43.2],
+    ],
+    edgeRules: {
+      3: { openingId: 'opening-b1-tqb', gateId: 'b1-tqb-access', road: 'Ta Quang Buu' },
+      7: { openingId: 'opening-b1-tdn', gateId: 'b1-tdn-access', road: 'Tran Dai Nghia' },
+    },
+  },
+  {
+    id: 'southeast-tc',
+    osmWayId: 'way/1189683393',
+    vertices: [
+      [3.4, 22.0],
+      [39.5, 22.0],
+      [46.2, 26.8],
+      [38.8, 34.4],
+      [33.5, 39.2],
+      [22.8, 49.0],
+      [3.2, 49.0],
+      [-0.8, 31.5],
+    ],
+    edgeRules: {
+      3: { openingId: 'opening-tc-ltn', gateId: 'tc-ltn-access', road: 'Le Thanh Nghi' },
+    },
+  },
+  {
+    id: 'stadium-complex',
+    osmWayId: 'way/210721031',
+    vertices: [
+      [26.2, 53.5],
+      [38.0, 43.0],
+      [42.0, 39.5],
+      [52.8, 29.8],
+      [66.2, 45.6],
+      [50.6, 63.6],
+      [32.5, 61.2],
+    ],
+    edgeRules: {
+      1: { openingId: 'opening-stadium-ltn', gateId: 'stadium-ltn-access', road: 'Le Thanh Nghi' },
+    },
+  },
+];
+
+export const HUST_CAMPUS_BOUNDARY_POLYGONS: readonly CampusBoundaryPolygon[] =
+  CAMPUS_BOUNDARY_SPECS.map((spec) => ({
+    id: spec.id,
+    osmWayId: spec.osmWayId,
+    polygon: spec.vertices,
+  }));
+
+export const HUST_GATE_OPENINGS: readonly CampusGateOpening[] = CAMPUS_BOUNDARY_SPECS.flatMap(
+  (spec) => {
+    const openings: CampusGateOpening[] = [];
+    for (let i = 0; i < spec.vertices.length; i += 1) {
+      const rule = spec.edgeRules[i];
+      if (!rule?.openingId || !rule.gateId || !rule.road) {
+        continue;
+      }
+      const start = spec.vertices[i]!;
+      const end = spec.vertices[(i + 1) % spec.vertices.length]!;
+      openings.push({
+        id: rule.openingId,
+        gateId: rule.gateId,
+        zoneId: spec.id,
+        road: rule.road,
+        start,
+        end,
+        center: [(start[0] + end[0]) * 0.5, (start[1] + end[1]) * 0.5],
+        width: Math.round(Math.hypot(end[0] - start[0], end[1] - start[1]) * 100) / 100,
+      });
+    }
+    return openings;
+  },
+);
+
+export const HUST_PERIMETER_FENCE_SEGMENTS: readonly CampusFenceSegment[] =
+  CAMPUS_BOUNDARY_SPECS.flatMap((spec) => {
+    const segments: CampusFenceSegment[] = [];
+    for (let i = 0; i < spec.vertices.length; i += 1) {
+      const rule = spec.edgeRules[i];
+      if (rule?.openingId || rule?.flushWallBuildingCode) {
+        continue;
+      }
+      const start = spec.vertices[i]!;
+      const end = spec.vertices[(i + 1) % spec.vertices.length]!;
+      const length = Math.round(Math.hypot(end[0] - start[0], end[1] - start[1]) * 100) / 100;
+      segments.push({
+        id: `${spec.id}-seg-${i}`,
+        zoneId: spec.id,
+        start,
+        end,
+        length,
+      });
+    }
+    return segments;
+  });
+
+export const HUST_SIDEWALK_BOLLARDS: readonly CampusBollardPlacement[] = [
+  // Cong Parabol forecourt & Giai Phong crossing
+  { x: -55.4, z: -10.8 },
+  { x: -55.4, z: -3.7 },
+  { x: -52.2, z: -9.6 },
+  { x: -52.2, z: -4.1 },
+  // Main Gate 1 / Dai Co Viet crossing
+  { x: -35.8, z: -50.2 },
+  { x: -34.2, z: -50.2 },
+  { x: -26.8, z: -50.2 },
+  { x: -25.2, z: -50.2 },
+  // TDN Gate crossing
+  { x: 9.8, z: -9.3 },
+  { x: 9.8, z: -4.6 },
+  // C1 Plaza & TQB forecourt pedestrian safety bollards
+  { x: -33.2, z: -39.2 },
+  { x: -27.8, z: -39.2 },
+  { x: -16.8, z: -6.2 },
+  { x: -9.6, z: -6.2 },
+  // Le Thanh Nghi south crossing
+  { x: -30.5, z: 48.6 },
+  { x: -24.5, z: 48.6 },
+];
+
+export const HUST_WAYFINDING_POLES: readonly CampusWayfindingPlacement[] = [
+  { id: 'wf-parabol-fork', x: -49.2, z: -6.8, rotationY: Math.PI / 2 },
+  { id: 'wf-c1-plaza-north', x: -34.8, z: -41.0, rotationY: 0 },
+  { id: 'wf-tqb-cross', x: -19.2, z: -4.2, rotationY: 0.45 },
+  { id: 'wf-ho-tien-ne', x: -22.2, z: 1.8, rotationY: -Math.PI / 4 },
+  { id: 'wf-tdn-gate-in', x: 8.6, z: -7.0, rotationY: -Math.PI / 2 },
+  { id: 'wf-d9-south', x: -16.8, z: 20.5, rotationY: 0 },
+  { id: 'wf-b1-entry', x: 35.8, z: -3.0, rotationY: -Math.PI / 2 },
+  { id: 'wf-tc-court', x: 20.5, z: 32.8, rotationY: -Math.PI / 4 },
 ];
 
 export function isPointInPolygon(

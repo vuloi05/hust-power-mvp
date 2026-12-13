@@ -431,6 +431,38 @@ export function createSpatialTextureBundle(isDark: boolean): SpatialTextureBundl
   };
 }
 
+export function truncateCanvasTextWithEllipsis(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidthPx: number,
+): string {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || typeof ctx.measureText !== 'function') {
+    return trimmed;
+  }
+  if (maxWidthPx <= 0) {
+    return '…';
+  }
+  if (ctx.measureText(trimmed).width <= maxWidthPx) {
+    return trimmed;
+  }
+  // Iterate over Unicode code points so Vietnamese diacritics and CJK glyphs never split surrogate pairs.
+  const chars = Array.from(trimmed);
+  const ellipsis = '…';
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = `${chars.slice(0, mid).join('').trimEnd()}${ellipsis}`;
+    if (ctx.measureText(candidate).width <= maxWidthPx) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo > 0 ? `${chars.slice(0, lo).join('').trimEnd()}${ellipsis}` : ellipsis;
+}
+
 export function createCampusSignTexture(
   title: string,
   subtitle: string | null,
@@ -509,8 +541,9 @@ export function createFloorSignTexture(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = fgStyle;
+  // 196px on 512x256 (76.56% height) keeps T1..T11 legible >= 12 CSS px across all 14 buildings including TQB 10F on 1280x720.
   ctx.font =
-    '800 132px "JetBrains Mono", "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
+    '800 196px "JetBrains Mono", "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
   ctx.fillText(label, canvas.width / 2, canvas.height / 2, 440);
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -563,8 +596,59 @@ export function createStreetBannerTexture(
   return texture;
 }
 
+export function createGateTotemTexture(
+  gateLabel: string,
+  roadLabel: string,
+  bgStyle: string,
+  fgStyle: string,
+  accentStyle: string,
+  borderStyle: string,
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = SIGN_WIDTH;
+  canvas.height = SIGN_HEIGHT;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = bgStyle;
+  ctx.strokeStyle = borderStyle;
+  ctx.lineWidth = 8;
+  drawRoundedRectOrFallback(ctx, 10, 10, canvas.width - 20, canvas.height - 20, 32);
+
+  // Crimson/accent top header bar on gate directional totem
+  ctx.fillStyle = accentStyle;
+  ctx.fillRect(14, 14, canvas.width - 28, 34);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = fgStyle;
+  ctx.font =
+    '800 58px "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
+  ctx.fillText(gateLabel, canvas.width / 2, 92, canvas.width - 56);
+
+  ctx.fillStyle = accentStyle;
+  ctx.font =
+    '700 40px "JetBrains Mono", "Inter", "Be Vietnam Pro", "Noto Sans JP Variable", "Noto Sans JP", sans-serif';
+  ctx.fillText(roadLabel, canvas.width / 2, 148, canvas.width - 56);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = DEFAULT_ANISOTROPY;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export function mountCanvasTextureWithFontRefresh(
-  material: THREE.MeshBasicMaterial,
+  material: THREE.MeshBasicMaterial | THREE.SpriteMaterial,
   createTexture: () => THREE.CanvasTexture | null,
   onInvalidate?: () => void,
 ): (() => void) | undefined {

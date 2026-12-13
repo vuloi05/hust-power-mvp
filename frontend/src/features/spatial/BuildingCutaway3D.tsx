@@ -3,12 +3,12 @@ import {
   createContext,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
 } from 'react';
 import * as THREE from 'three';
-import { useI18n } from '../../i18n';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { pickLocalizedName, useI18n, type LanguageCode } from '../../i18n';
 import {
   getBuildingArchitecturalPalette,
   rgbColor,
@@ -19,6 +19,12 @@ import type {
   CounterFloorItem,
   RoomFloorItem,
 } from './contracts';
+import {
+  CAMPUS_CAMERA_FOV,
+  computeBoundingBoxCameraFit,
+  computeClampedPlaqueScale,
+  getCameraPreset,
+} from './spatialCamera';
 import {
   createCampusSignTexture,
   createFloorSignTexture,
@@ -32,7 +38,7 @@ export interface BuildingCutaway3DProps {
   readonly onSelectFloor: (floorNumber: number) => void;
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
-  readonly onSelectRoom: (roomCode: string) => void;
+  readonly onSelectRoom?: (roomCode: string) => void;
   readonly onSelectCounter?: (counterId: number) => void;
   readonly floorLabel?: (floorNumber: number) => string;
   readonly palette: SpatialThemePalette;
@@ -50,14 +56,236 @@ const FLOOR_SPACING_Y = 2.4;
 const FLOOR_CUTAWAY_GAP = 1.1;
 const DOCK_SLOT_COUNT = 5;
 const FLOOR_BADGE_INITIAL_ROTATION = [-0.22, 0.60, 0.12] as const;
-const MINI_DESK_OFFSETS: readonly (readonly [number, number])[] = [
-  [-0.24, -0.22],
-  [0.24, -0.22],
-  [-0.24, 0.22],
-  [0.24, 0.22],
-];
+const TALL_CUTAWAY_MIN_FLOORS = 7;
+const STAGGERED_CUTAWAY_MIN_FLOORS = 2;
+const PLACEHOLDER_CUTAWAY_GEO = new THREE.BufferGeometry();
+const PLACEHOLDER_CUTAWAY_MAT = new THREE.MeshBasicMaterial();
 
 const BuildingInvalidateContext = createContext<(() => void) | undefined>(undefined);
+
+function makeCutawayBoxGeo(
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+): THREE.BufferGeometry {
+  const raw = new THREE.BoxGeometry(Math.max(0.01, w), Math.max(0.01, h), Math.max(0.01, d));
+  const geom = raw.index ? raw.toNonIndexed() : raw;
+  if (geom !== raw) {
+    raw.dispose();
+  }
+  geom.translate(x, y, z);
+  return geom;
+}
+
+function mergeCutawayGeos(list: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
+  if (list.length === 0) {
+    return null;
+  }
+  for (const g of list) {
+    if (!g.getAttribute('normal')) {
+      g.computeVertexNormals();
+    }
+    if (!g.getAttribute('uv')) {
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2));
+    }
+  }
+  const merged = mergeGeometries(list, false);
+  for (const g of list) {
+    g.dispose();
+  }
+  return merged;
+}
+
+function assignCutawayMergedMesh(
+  mesh: THREE.Mesh | null,
+  geometry: THREE.BufferGeometry | null,
+  material: THREE.Material,
+): void {
+  if (!mesh) {
+    return;
+  }
+  if (!geometry) {
+    mesh.visible = false;
+    mesh.geometry = PLACEHOLDER_CUTAWAY_GEO;
+    mesh.material = PLACEHOLDER_CUTAWAY_MAT;
+    return;
+  }
+  mesh.geometry = geometry;
+  mesh.material = material;
+  mesh.visible = true;
+}
+
+function resetCutawayMergedMesh(mesh: THREE.Mesh | null): void {
+  if (!mesh) {
+    return;
+  }
+  mesh.visible = false;
+  mesh.geometry = PLACEHOLDER_CUTAWAY_GEO;
+  mesh.material = PLACEHOLDER_CUTAWAY_MAT;
+}
+
+export function computeCutawayFloorBadgeLocalPosition(
+  dims: CutawayFloorDimensions,
+  floorNum: number,
+  floorCount: number,
+  maxSlabWidth: number = dims.width,
+  maxSlabDepth: number = dims.depth,
+): readonly [number, number, number] {
+  // Anchor all floors (>= 2F) to building maxSlabWidth/maxSlabDepth so podium-to-tower transitions (TQB T5->T6, D8 T3->T4) and mid-rise stacks never overlap horizontally or vertically.
+  const isEvenStagger = floorCount >= STAGGERED_CUTAWAY_MIN_FLOORS && floorNum % 2 === 0;
+  const xOffset = isEvenStagger
+    ? floorCount >= TALL_CUTAWAY_MIN_FLOORS
+      ? 8.65
+      : 6.65
+    : 1.85;
+  return [maxSlabWidth * 0.5 + xOffset, 0.85, maxSlabDepth * 0.34 - dims.offsetZ];
+}
+
+export interface ProjectedCutawayBadge2D {
+  readonly floor: number;
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly fontCssPx: number;
+  readonly ndcX: number;
+  readonly ndcY: number;
+}
+
+export function projectCutawayFloorBadges2D(params: {
+  readonly buildingCode: string;
+  readonly floors: number;
+  readonly slabW: number;
+  readonly slabD: number;
+  readonly selectedFloorNumber: number | null;
+  readonly canvasWidthPx: number;
+  readonly canvasHeightPx: number;
+  readonly fovDeg?: number;
+}): {
+  readonly badges: readonly ProjectedCutawayBadge2D[];
+  readonly pairwiseOverlaps: readonly (readonly [number, number])[];
+  readonly outOfBoundsBadges: readonly number[];
+  readonly minFontCssPx: number;
+} {
+  const {
+    buildingCode,
+    floors,
+    slabW,
+    slabD,
+    selectedFloorNumber,
+    canvasWidthPx,
+    canvasHeightPx,
+    fovDeg = CAMPUS_CAMERA_FOV,
+  } = params;
+  const clampedSlabW = Math.min(22, Math.max(12, slabW));
+  const clampedSlabD = Math.min(14, Math.max(8, slabD));
+  const clampedFloors = Math.max(1, Math.min(12, floors));
+  const aspect = canvasWidthPx / Math.max(1, canvasHeightPx);
+  const preset = getCameraPreset({
+    level: 'building',
+    hasSelectedBuilding: true,
+    buildingMapX: 0,
+    buildingMapZ: 0,
+    buildingFloors: clampedFloors,
+    buildingWidth: clampedSlabW,
+    buildingDepth: clampedSlabD,
+    selectedFloorNumber,
+    hasSelectedRoom: false,
+    viewportAspect: aspect,
+  });
+
+  const camPos = new THREE.Vector3(...preset.position);
+  const camTarget = new THREE.Vector3(...preset.target);
+  const fwd = camTarget.clone().sub(camPos).normalize();
+  const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+  const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+  const tanHalfV = Math.tan((fovDeg * Math.PI) / 360);
+  const tanHalfH = tanHalfV * aspect;
+  const isTall = clampedFloors >= TALL_CUTAWAY_MIN_FLOORS;
+  // Ensure helper import is referenced cleanly for camera bounds parity.
+  void computeBoundingBoxCameraFit;
+
+  const badges: ProjectedCutawayBadge2D[] = [];
+  for (let floorNum = 1; floorNum <= clampedFloors; floorNum += 1) {
+    const dims = computeCutawayFloorDimensions(buildingCode, floorNum, clampedSlabW, clampedSlabD);
+    const cutawayOffset =
+      selectedFloorNumber !== null && floorNum > selectedFloorNumber ? FLOOR_CUTAWAY_GAP : 0;
+    const floorY = (floorNum - 1) * FLOOR_SPACING_Y + cutawayOffset + 0.35;
+    const [lx, ly, lz] = computeCutawayFloorBadgeLocalPosition(
+      dims,
+      floorNum,
+      clampedFloors,
+      clampedSlabW,
+      clampedSlabD,
+    );
+    const worldPt = new THREE.Vector3(lx, floorY + ly, dims.offsetZ + lz);
+    const rel = worldPt.clone().sub(camPos);
+    const cx = rel.dot(right);
+    const cy = rel.dot(up);
+    const cz = rel.dot(fwd);
+    const ndcX = cx / (cz * tanHalfH);
+    const ndcY = cy / (cz * tanHalfV);
+    const sx = (ndcX * 0.5 + 0.5) * canvasWidthPx;
+    const sy = (0.5 - ndcY * 0.5) * canvasHeightPx;
+
+    const [worldW, worldH] = computeClampedPlaqueScale({
+      distance: camPos.distanceTo(worldPt),
+      fovDeg,
+      canvasHeightPx,
+      textureAspect: 2.0,
+      targetScreenHeightPx: isTall ? 42 : 28,
+      minWorldHeight: 1.6,
+      maxWorldHeight: isTall ? 2.65 : FLOOR_SPACING_Y - 0.35,
+      maxWorldWidth: isTall ? 5.3 : 3.9,
+    });
+    const pxPerUnit = canvasHeightPx / (2 * cz * tanHalfV);
+    const cssW = worldW * pxPerUnit;
+    const cssH = worldH * pxPerUnit;
+    badges.push({
+      floor: floorNum,
+      x0: sx - cssW * 0.5,
+      y0: sy - cssH * 0.5,
+      x1: sx + cssW * 0.5,
+      y1: sy + cssH * 0.5,
+      fontCssPx: cssH * (196 / 256),
+      ndcX,
+      ndcY,
+    });
+  }
+
+  const pairwiseOverlaps: Array<readonly [number, number]> = [];
+  for (let i = 0; i < badges.length; i += 1) {
+    const a = badges[i]!;
+    for (let j = i + 1; j < badges.length; j += 1) {
+      const b = badges[j]!;
+      if (a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0) {
+        pairwiseOverlaps.push([a.floor, b.floor]);
+      }
+    }
+  }
+
+  const outOfBoundsBadges: number[] = [];
+  for (const b of badges) {
+    if (
+      b.x0 < 2 ||
+      b.y0 < 2 ||
+      b.x1 > canvasWidthPx - 2 ||
+      b.y1 > canvasHeightPx - 8
+    ) {
+      outOfBoundsBadges.push(b.floor);
+    }
+  }
+
+  const minFontCssPx = badges.reduce(
+    (min, b) => Math.min(min, b.fontCssPx),
+    Number.POSITIVE_INFINITY,
+  );
+  return { badges, pairwiseOverlaps, outOfBoundsBadges, minFontCssPx };
+}
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -149,79 +377,21 @@ export function computeCutawayFloorRoomPlacements(
   });
 }
 
-function CutawayFloorMiniDesks({
-  placements,
-  baseGeo,
-  baseMat,
-  topGeo,
-  topMat,
-}: {
-  readonly placements: readonly CutawayRoomLayoutItem[];
-  readonly baseGeo: THREE.BufferGeometry;
-  readonly baseMat: THREE.Material;
-  readonly topGeo: THREE.BufferGeometry;
-  readonly topMat: THREE.Material;
-}) {
-  const baseInstRef = useRef<THREE.InstancedMesh>(null);
-  const topInstRef = useRef<THREE.InstancedMesh>(null);
-  const totalInstances = placements.length * MINI_DESK_OFFSETS.length;
-
-  useLayoutEffect(() => {
-    const baseMesh = baseInstRef.current;
-    const topMesh = topInstRef.current;
-    if (!baseMesh || !topMesh || totalInstances === 0) {
-      return;
-    }
-    const matrix = new THREE.Matrix4();
-    const scaleX = placements[0] ? Math.min(1, placements[0].width / 2.2) : 1;
-    const scaleZ = placements[0] ? Math.min(1, placements[0].depth / 2.2) : 1;
-    let instanceIdx = 0;
-    for (const item of placements) {
-      for (const [dxFactor, dzFactor] of MINI_DESK_OFFSETS) {
-        const wx = item.x + item.width * dxFactor;
-        const wz = item.z + item.depth * dzFactor;
-        matrix.makeScale(scaleX, 1, scaleZ);
-        matrix.setPosition(wx, 0.34, wz);
-        if (typeof baseMesh.setMatrixAt === 'function') {
-          baseMesh.setMatrixAt(instanceIdx, matrix);
-        }
-        matrix.setPosition(wx, 0.47, wz);
-        if (typeof topMesh.setMatrixAt === 'function') {
-          topMesh.setMatrixAt(instanceIdx, matrix);
-        }
-        instanceIdx += 1;
-      }
-    }
-    if (baseMesh.instanceMatrix) {
-      baseMesh.instanceMatrix.needsUpdate = true;
-    }
-    if (topMesh.instanceMatrix) {
-      topMesh.instanceMatrix.needsUpdate = true;
-    }
-    if (typeof baseMesh.computeBoundingSphere === 'function') {
-      baseMesh.computeBoundingSphere();
-    }
-    if (typeof topMesh.computeBoundingSphere === 'function') {
-      topMesh.computeBoundingSphere();
-    }
-  }, [placements, totalInstances]);
-
-  if (totalInstances === 0) {
+function resolveFloorFunctionSubtitle(
+  building: CampusBuildingItem | null,
+  floorNumber: number,
+  language: LanguageCode,
+): string | null {
+  const fn = building?.floorFunctions?.find((item) => item.floorNumber === floorNumber);
+  if (!fn) {
     return null;
   }
-
-  return (
-    <group name="cutaway-mini-desks-instanced">
-      <instancedMesh
-        ref={baseInstRef}
-        args={[baseGeo, baseMat, totalInstances]}
-      />
-      <instancedMesh
-        ref={topInstRef}
-        args={[topGeo, topMat, totalInstances]}
-      />
-    </group>
-  );
+  const localized = pickLocalizedName(language, {
+    nameVi: fn.labelVi,
+    nameEn: fn.labelEn,
+    nameJa: fn.labelJa,
+  }).trim();
+  return localized.length > 0 ? localized : null;
 }
 
 function getPodiumTransitionFloor(buildingCode: string): number | null {
@@ -246,7 +416,9 @@ function CutawaySignPlate({
   borderColor,
   geometry,
   isFloorBadge = false,
+  isTallBuilding = false,
   faceCamera = false,
+  onClick,
 }: {
   readonly title: string;
   readonly subtitle: string | null;
@@ -258,10 +430,13 @@ function CutawaySignPlate({
   readonly borderColor: THREE.Color;
   readonly geometry: THREE.PlaneGeometry;
   readonly isFloorBadge?: boolean;
+  readonly isTallBuilding?: boolean;
   readonly faceCamera?: boolean;
+  readonly onClick?: (event: ThreeEvent<MouseEvent>) => void;
 }) {
   const meshRef = useRef<THREE.Mesh>(null);
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const worldPos = useMemo(() => new THREE.Vector3(), []);
   const invalidate = useContext(BuildingInvalidateContext);
   const bgStyle = bgColor.getStyle();
   const fgStyle = fgColor.getStyle();
@@ -282,9 +457,45 @@ function CutawaySignPlate({
     );
   }, [bgStyle, borderStyle, fgStyle, invalidate, isFloorBadge, subtitle, title]);
 
-  useFrame(({ camera }) => {
-    if (faceCamera && meshRef.current?.quaternion && camera?.quaternion) {
-      meshRef.current.quaternion.copy(camera.quaternion);
+  useFrame((state) => {
+    const mesh = meshRef.current;
+    const cam = state?.camera;
+    if (faceCamera && mesh?.quaternion && cam?.quaternion) {
+      mesh.quaternion.copy(cam.quaternion);
+    }
+    if (isFloorBadge && mesh && cam?.position && state?.size?.height) {
+      if (typeof mesh.getWorldPosition === 'function') {
+        mesh.getWorldPosition(worldPos);
+      } else if (mesh.position) {
+        worldPos.copy(mesh.position);
+      } else {
+        return;
+      }
+      const dist =
+        typeof cam.position.distanceTo === 'function'
+          ? cam.position.distanceTo(worldPos)
+          : Math.hypot(
+              cam.position.x - worldPos.x,
+              cam.position.y - worldPos.y,
+              cam.position.z - worldPos.z,
+            );
+      const fovDeg =
+        'fov' in cam && typeof (cam as { fov?: unknown }).fov === 'number'
+          ? (cam as THREE.PerspectiveCamera).fov
+          : CAMPUS_CAMERA_FOV;
+      const [w, h] = computeClampedPlaqueScale({
+        distance: dist,
+        fovDeg,
+        canvasHeightPx: state.size.height,
+        textureAspect: 2.0,
+        targetScreenHeightPx: isTallBuilding ? 42 : 28,
+        minWorldHeight: 1.6,
+        maxWorldHeight: isTallBuilding ? 2.65 : FLOOR_SPACING_Y - 0.35,
+        maxWorldWidth: isTallBuilding ? 5.3 : 3.9,
+      });
+      if (mesh.scale && typeof mesh.scale.set === 'function') {
+        mesh.scale.set(w, h, 1);
+      }
     }
   });
 
@@ -295,6 +506,7 @@ function CutawaySignPlate({
       rotation={rotation}
       scale={scale}
       geometry={geometry}
+      onClick={onClick}
     >
       <meshBasicMaterial
         ref={matRef}
@@ -313,15 +525,15 @@ export function BuildingCutaway3D({
   onSelectFloor,
   buildingRooms,
   buildingCounters,
-  onSelectRoom,
   onSelectCounter,
   floorLabel,
   palette,
   onInvalidate,
 }: BuildingCutaway3DProps) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const resolveFloorLabel = floorLabel ?? t.spatial.controls.floorChipLabel;
   const buildingCode = building?.code ?? 'D9';
+  const isViewOnlyBuilding = building?.viewOnly ?? !(building?.powerLinkEnabled ?? true);
   const textures = useMemo(
     () => createSpatialTextureBundle(palette.isDark),
     [palette.isDark],
@@ -358,7 +570,7 @@ export function BuildingCutaway3D({
 
   const resources = useMemo(() => {
     const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const floorLabelGeo = new THREE.PlaneGeometry(3.2, 1.6);
+    const floorLabelGeo = new THREE.PlaneGeometry(1, 1);
     const counterLabelGeo = new THREE.PlaneGeometry(2.15, 0.7);
     const roomLabelGeo = new THREE.PlaneGeometry(2.05, 0.64);
     const counterBaseGeo = new THREE.BoxGeometry(2.85, 0.84, 1.28);
@@ -369,9 +581,6 @@ export function BuildingCutaway3D({
     const dockSlotGeo = new THREE.BoxGeometry(0.18, 0.28, 0.12);
     const batteryUnitGeo = new THREE.BoxGeometry(0.14, 0.24, 0.16);
     const dockHeaderLedGeo = new THREE.BoxGeometry(1.16, 0.06, 0.08);
-    const mullionPostGeo = new THREE.BoxGeometry(0.08, 0.68, 0.08);
-    const miniDeskTopGeo = new THREE.BoxGeometry(0.38, 0.06, 0.28);
-    const miniDeskBaseGeo = new THREE.BoxGeometry(0.32, 0.2, 0.22);
 
     const courtyardMat = new THREE.MeshStandardMaterial({
       color: archPalette.stone,
@@ -494,9 +703,6 @@ export function BuildingCutaway3D({
       dockSlotGeo,
       batteryUnitGeo,
       dockHeaderLedGeo,
-      mullionPostGeo,
-      miniDeskTopGeo,
-      miniDeskBaseGeo,
     ];
 
     const materials: THREE.Material[] = [
@@ -537,9 +743,6 @@ export function BuildingCutaway3D({
       dockSlotGeo,
       batteryUnitGeo,
       dockHeaderLedGeo,
-      mullionPostGeo,
-      miniDeskTopGeo,
-      miniDeskBaseGeo,
       courtyardMat,
       plinthMat,
       trimMat,
@@ -586,21 +789,236 @@ export function BuildingCutaway3D({
   }, [textures]);
 
   const floorNumbers = Array.from({ length: floorCount }, (_, index) => index + 1);
-  const podiumColumnOffsets: readonly (readonly [number, number])[] = [
-    [-slabW * 0.46, -slabD * 0.44],
-    [slabW * 0.46, -slabD * 0.44],
-    [-slabW * 0.46, slabD * 0.44],
-    [slabW * 0.46, slabD * 0.44],
-    [0, -slabD * 0.44],
-  ];
-  const towerColumnOffsets: readonly (readonly [number, number])[] = hasSteppedTower
-    ? [
-        [-towerDims.width * 0.45, towerDims.offsetZ - towerDims.depth * 0.43],
-        [towerDims.width * 0.45, towerDims.offsetZ - towerDims.depth * 0.43],
-        [-towerDims.width * 0.45, towerDims.offsetZ + towerDims.depth * 0.43],
-        [towerDims.width * 0.45, towerDims.offsetZ + towerDims.depth * 0.43],
-      ]
-    : [];
+  const isTallBuilding = floorCount >= TALL_CUTAWAY_MIN_FLOORS;
+  const podiumColumnOffsets: readonly (readonly [number, number])[] = useMemo(
+    () => [
+      [-slabW * 0.46, -slabD * 0.44],
+      [slabW * 0.46, -slabD * 0.44],
+      [-slabW * 0.46, slabD * 0.44],
+      [slabW * 0.46, slabD * 0.44],
+      [0, -slabD * 0.44],
+    ],
+    [slabD, slabW],
+  );
+  const towerColumnOffsets: readonly (readonly [number, number])[] = useMemo(
+    () =>
+      hasSteppedTower
+        ? [
+            [-towerDims.width * 0.45, towerDims.offsetZ - towerDims.depth * 0.43],
+            [towerDims.width * 0.45, towerDims.offsetZ - towerDims.depth * 0.43],
+            [-towerDims.width * 0.45, towerDims.offsetZ + towerDims.depth * 0.43],
+            [towerDims.width * 0.45, towerDims.offsetZ + towerDims.depth * 0.43],
+          ]
+        : [],
+    [hasSteppedTower, towerDims.depth, towerDims.offsetZ, towerDims.width],
+  );
+
+  const mergedWallsRef = useRef<THREE.Mesh>(null);
+  const mergedParapetRef = useRef<THREE.Mesh>(null);
+  const mergedTrimRef = useRef<THREE.Mesh>(null);
+  const mergedBalustradeRef = useRef<THREE.Mesh>(null);
+  const mergedRoomFreeGlassRef = useRef<THREE.Mesh>(null);
+  const mergedRoomBusyGlassRef = useRef<THREE.Mesh>(null);
+  const mergedStatusFreeRef = useRef<THREE.Mesh>(null);
+  const mergedStatusBusyRef = useRef<THREE.Mesh>(null);
+
+  // Batch repeated static cutaway columns, edge beams, balustrades, mullions, and room enclosures so D8 11F stays <= 95 draw calls.
+  useEffect(() => {
+    const wallParts: THREE.BufferGeometry[] = [];
+    const parapetParts: THREE.BufferGeometry[] = [];
+    const trimParts: THREE.BufferGeometry[] = [];
+    const balustradeParts: THREE.BufferGeometry[] = [];
+    const roomFreeGlassParts: THREE.BufferGeometry[] = [];
+    const roomBusyGlassParts: THREE.BufferGeometry[] = [];
+    const statusFreeParts: THREE.BufferGeometry[] = [];
+    const statusBusyParts: THREE.BufferGeometry[] = [];
+
+    trimParts.push(makeCutawayBoxGeo(slabW + 1.65, 0.05, slabD + 1.65, 0, 0.15, 0));
+
+    for (const [cx, cz] of podiumColumnOffsets) {
+      parapetParts.push(makeCutawayBoxGeo(0.42, podiumHeight, 0.42, cx, podiumHeight * 0.5, cz));
+    }
+    for (const [cx, cz] of towerColumnOffsets) {
+      wallParts.push(
+        makeCutawayBoxGeo(0.38, totalStructureHeight, 0.38, cx, totalStructureHeight * 0.5, cz),
+      );
+    }
+
+    for (let floorNum = 1; floorNum <= floorCount; floorNum += 1) {
+      const dims = computeCutawayFloorDimensions(buildingCode, floorNum, slabW, slabD);
+      const isPodiumTransition = floorNum === podiumTransitionFloor && hasSteppedTower;
+      const cutawayOffset =
+        selectedFloorNumber !== null && floorNum > selectedFloorNumber ? FLOOR_CUTAWAY_GAP : 0;
+      const floorY = (floorNum - 1) * FLOOR_SPACING_Y + cutawayOffset + 0.35;
+      const floorZ = dims.offsetZ;
+
+      wallParts.push(
+        makeCutawayBoxGeo(dims.width + 0.24, 0.24, dims.depth + 0.24, 0, floorY - 0.02, floorZ),
+      );
+      balustradeParts.push(
+        makeCutawayBoxGeo(
+          dims.width - 0.16,
+          0.66,
+          0.06,
+          0,
+          floorY + 0.52,
+          floorZ + dims.depth * 0.5 - 0.04,
+        ),
+      );
+      parapetParts.push(
+        makeCutawayBoxGeo(
+          dims.width + 0.04,
+          0.06,
+          0.1,
+          0,
+          floorY + 0.86,
+          floorZ + dims.depth * 0.5 - 0.04,
+        ),
+      );
+      balustradeParts.push(
+        makeCutawayBoxGeo(
+          0.06,
+          0.66,
+          dims.depth - 0.16,
+          -dims.width * 0.5 + 0.04,
+          floorY + 0.52,
+          floorZ,
+        ),
+      );
+      balustradeParts.push(
+        makeCutawayBoxGeo(
+          0.06,
+          0.66,
+          dims.depth - 0.16,
+          dims.width * 0.5 - 0.04,
+          floorY + 0.52,
+          floorZ,
+        ),
+      );
+
+      const mullionCount = Math.max(3, Math.round(dims.width / 3.2));
+      for (let i = 0; i < mullionCount; i += 1) {
+        const mx =
+          mullionCount === 1
+            ? 0
+            : -dims.width * 0.44 + (i / (mullionCount - 1)) * (dims.width * 0.88);
+        parapetParts.push(
+          makeCutawayBoxGeo(
+            0.08,
+            0.68,
+            0.08,
+            mx,
+            floorY + 0.52,
+            floorZ + dims.depth * 0.5 - 0.04,
+          ),
+        );
+      }
+
+      if (isPodiumTransition) {
+        trimParts.push(
+          makeCutawayBoxGeo(dims.width + 0.42, 0.14, dims.depth + 0.42, 0, floorY + 0.24, floorZ),
+        );
+      }
+
+      const roomsOnFloor = buildingRooms.filter((room) => room.floorNumber === floorNum);
+      const roomPlacements = computeCutawayFloorRoomPlacements(roomsOnFloor, dims.width, dims.depth);
+      for (const { room, x: roomX, z: roomZ, width: roomW, depth: roomD } of roomPlacements) {
+        const roomIsViewOnly = Boolean(room.viewOnly) || isViewOnlyBuilding;
+        const hasFreePorts = !roomIsViewOnly && (room.freePorts ?? 0) > 0;
+        const rx = roomX;
+        const ry = floorY + 0.2;
+        const rz = floorZ + roomZ;
+
+        if (hasFreePorts) {
+          roomFreeGlassParts.push(makeCutawayBoxGeo(roomW, 1.15, roomD, rx, ry + 0.62, rz));
+        } else {
+          roomBusyGlassParts.push(makeCutawayBoxGeo(roomW, 1.15, roomD, rx, ry + 0.62, rz));
+        }
+        wallParts.push(makeCutawayBoxGeo(0.08, 0.78, roomD, rx - roomW * 0.48, ry + 0.42, rz));
+        wallParts.push(makeCutawayBoxGeo(0.08, 0.78, roomD, rx + roomW * 0.48, ry + 0.42, rz));
+
+        const lintelGeo = makeCutawayBoxGeo(
+          roomW * 0.92,
+          0.14,
+          roomD * 0.92,
+          rx,
+          ry + 1.24,
+          rz,
+        );
+        if (roomIsViewOnly) {
+          parapetParts.push(lintelGeo);
+        } else if (hasFreePorts) {
+          statusFreeParts.push(lintelGeo);
+        } else {
+          statusBusyParts.push(lintelGeo);
+        }
+      }
+    }
+
+    const wallGeo = mergeCutawayGeos(wallParts);
+    const parapetGeo = mergeCutawayGeos(parapetParts);
+    const trimGeo = mergeCutawayGeos(trimParts);
+    const balustradeGeo = mergeCutawayGeos(balustradeParts);
+    const roomFreeGlassGeo = mergeCutawayGeos(roomFreeGlassParts);
+    const roomBusyGlassGeo = mergeCutawayGeos(roomBusyGlassParts);
+    const statusFreeGeo = mergeCutawayGeos(statusFreeParts);
+    const statusBusyGeo = mergeCutawayGeos(statusBusyParts);
+
+    const wallMesh = mergedWallsRef.current;
+    const parapetMesh = mergedParapetRef.current;
+    const trimMesh = mergedTrimRef.current;
+    const balustradeMesh = mergedBalustradeRef.current;
+    const roomFreeGlassMesh = mergedRoomFreeGlassRef.current;
+    const roomBusyGlassMesh = mergedRoomBusyGlassRef.current;
+    const statusFreeMesh = mergedStatusFreeRef.current;
+    const statusBusyMesh = mergedStatusBusyRef.current;
+
+    assignCutawayMergedMesh(wallMesh, wallGeo, resources.wallMat);
+    assignCutawayMergedMesh(parapetMesh, parapetGeo, resources.parapetMat);
+    assignCutawayMergedMesh(trimMesh, trimGeo, resources.trimMat);
+    assignCutawayMergedMesh(balustradeMesh, balustradeGeo, resources.balustradeGlassMat);
+    assignCutawayMergedMesh(roomFreeGlassMesh, roomFreeGlassGeo, resources.roomFreeGlassMat);
+    assignCutawayMergedMesh(roomBusyGlassMesh, roomBusyGlassGeo, resources.roomBusyGlassMat);
+    assignCutawayMergedMesh(statusFreeMesh, statusFreeGeo, resources.statusFreeMat);
+    assignCutawayMergedMesh(statusBusyMesh, statusBusyGeo, resources.statusBusyMat);
+
+    onInvalidate?.();
+
+    return () => {
+      resetCutawayMergedMesh(wallMesh);
+      resetCutawayMergedMesh(parapetMesh);
+      resetCutawayMergedMesh(trimMesh);
+      resetCutawayMergedMesh(balustradeMesh);
+      resetCutawayMergedMesh(roomFreeGlassMesh);
+      resetCutawayMergedMesh(roomBusyGlassMesh);
+      resetCutawayMergedMesh(statusFreeMesh);
+      resetCutawayMergedMesh(statusBusyMesh);
+      wallGeo?.dispose();
+      parapetGeo?.dispose();
+      trimGeo?.dispose();
+      balustradeGeo?.dispose();
+      roomFreeGlassGeo?.dispose();
+      roomBusyGlassGeo?.dispose();
+      statusFreeGeo?.dispose();
+      statusBusyGeo?.dispose();
+    };
+  }, [
+    buildingCode,
+    buildingRooms,
+    floorCount,
+    hasSteppedTower,
+    isViewOnlyBuilding,
+    onInvalidate,
+    podiumColumnOffsets,
+    podiumHeight,
+    podiumTransitionFloor,
+    resources,
+    selectedFloorNumber,
+    slabD,
+    slabW,
+    totalStructureHeight,
+    towerColumnOffsets,
+  ]);
 
   const topCrownY =
     (floorCount - 1) * FLOOR_SPACING_Y +
@@ -628,36 +1046,14 @@ export function BuildingCutaway3D({
           material={resources.plinthMat}
           receiveShadow
         />
-        <mesh
-          position={[0, 0.15, 0]}
-          scale={[slabW + 1.65, 0.05, slabD + 1.65]}
-          geometry={resources.unitBoxGeo}
-          material={resources.trimMat}
-        />
-
-        {/* Podium Structural Columns */}
-        {podiumColumnOffsets.map(([cx, cz], idx) => (
-          <mesh
-            key={`podium-col-${idx}`}
-            position={[cx, podiumHeight * 0.5, cz]}
-            scale={[0.42, podiumHeight, 0.42]}
-            geometry={resources.unitBoxGeo}
-            material={resources.parapetMat}
-            castShadow
-          />
-        ))}
-
-        {/* Tower Structural Columns when Building Steps Inward (TQB / D8) */}
-        {towerColumnOffsets.map(([cx, cz], idx) => (
-          <mesh
-            key={`tower-col-${idx}`}
-            position={[cx, totalStructureHeight * 0.5, cz]}
-            scale={[0.38, totalStructureHeight, 0.38]}
-            geometry={resources.unitBoxGeo}
-            material={resources.wallMat}
-            castShadow
-          />
-        ))}
+        <mesh ref={mergedWallsRef} name="cutaway-merged-walls" />
+        <mesh ref={mergedParapetRef} name="cutaway-merged-parapet" castShadow />
+        <mesh ref={mergedTrimRef} name="cutaway-merged-trim" />
+        <mesh ref={mergedBalustradeRef} name="cutaway-merged-balustrades" />
+        <mesh ref={mergedRoomFreeGlassRef} name="cutaway-merged-room-free-glass" />
+        <mesh ref={mergedRoomBusyGlassRef} name="cutaway-merged-room-busy-glass" />
+        <mesh ref={mergedStatusFreeRef} name="cutaway-merged-status-free" />
+        <mesh ref={mergedStatusBusyRef} name="cutaway-merged-status-busy" />
 
         {/* Vertical Stair & Elevator Core */}
         <mesh
@@ -757,7 +1153,6 @@ export function BuildingCutaway3D({
             slabW,
             slabD,
           );
-          const isPodiumTransition = floorNum === podiumTransitionFloor && hasSteppedTower;
           const roomsOnFloor = buildingRooms.filter(
             (room) => room.floorNumber === floorNum,
           );
@@ -775,14 +1170,6 @@ export function BuildingCutaway3D({
             event.stopPropagation();
             onSelectFloor(floorNum);
           };
-
-          const mullionCount = Math.max(3, Math.round(dims.width / 3.2));
-          const mullionXs = Array.from({ length: mullionCount }, (_, i) => {
-            if (mullionCount === 1) {
-              return 0;
-            }
-            return -dims.width * 0.44 + (i / (mullionCount - 1)) * (dims.width * 0.88);
-          });
 
           return (
             <group
@@ -804,14 +1191,6 @@ export function BuildingCutaway3D({
                 material={isSelectedFloor ? resources.selectedSlabMat : resources.slabMat}
                 castShadow
                 receiveShadow
-              />
-
-              {/* Architectural Floor Edge Beam & Spandrel (below terrazzo top face so slab stays crisp) */}
-              <mesh
-                position={[0, -0.02, 0]}
-                scale={[dims.width + 0.24, 0.24, dims.depth + 0.24]}
-                geometry={resources.unitBoxGeo}
-                material={resources.wallMat}
               />
 
               {/* Crisp Crimson Perimeter Rim around Selected Floor Slab */}
@@ -844,62 +1223,27 @@ export function BuildingCutaway3D({
                 </group>
               )}
 
-              {/* Glazed Balustrade Front & Side Rims with Mullion Posts */}
-              <mesh
-                position={[0, 0.52, dims.depth * 0.5 - 0.04]}
-                scale={[dims.width - 0.16, 0.66, 0.06]}
-                geometry={resources.unitBoxGeo}
-                material={resources.balustradeGlassMat}
-              />
-              <mesh
-                position={[0, 0.86, dims.depth * 0.5 - 0.04]}
-                scale={[dims.width + 0.04, 0.06, 0.1]}
-                geometry={resources.unitBoxGeo}
-                material={resources.parapetMat}
-              />
-              <mesh
-                position={[-dims.width * 0.5 + 0.04, 0.52, 0]}
-                scale={[0.06, 0.66, dims.depth - 0.16]}
-                geometry={resources.unitBoxGeo}
-                material={resources.balustradeGlassMat}
-              />
-              <mesh
-                position={[dims.width * 0.5 - 0.04, 0.52, 0]}
-                scale={[0.06, 0.66, dims.depth - 0.16]}
-                geometry={resources.unitBoxGeo}
-                material={resources.balustradeGlassMat}
-              />
-              {mullionXs.map((mx, idx) => (
-                <mesh
-                  key={`mullion-${floorNum}-${idx}`}
-                  position={[mx, 0.52, dims.depth * 0.5 - 0.04]}
-                  geometry={resources.mullionPostGeo}
-                  material={resources.parapetMat}
-                />
-              ))}
-
-              {/* Stepped Podium Terrace Parapet Rim */}
-              {isPodiumTransition && (
-                <mesh
-                  position={[0, 0.24, 0]}
-                  scale={[dims.width + 0.42, 0.14, dims.depth + 0.42]}
-                  geometry={resources.unitBoxGeo}
-                  material={resources.trimMat}
-                />
-              )}
-
               {/* Floor Label Tag */}
               <CutawaySignPlate
                 title={resolveFloorLabel(floorNum)}
-                subtitle={null}
-                position={[dims.width * 0.5 + 1.85, 0.85, dims.depth * 0.34]}
+                subtitle={resolveFloorFunctionSubtitle(building, floorNum, language)}
+                position={computeCutawayFloorBadgeLocalPosition(
+                  dims,
+                  floorNum,
+                  floorCount,
+                  slabW,
+                  slabD,
+                )}
                 rotation={FLOOR_BADGE_INITIAL_ROTATION}
+                scale={[3.2, 1.6, 1]}
                 bgColor={isSelectedFloor ? palette.brandPrimary : palette.bgSurface}
                 fgColor={isSelectedFloor ? palette.textInverse : palette.textPrimary}
                 borderColor={isSelectedFloor ? palette.textInverse : palette.borderStrong}
                 geometry={resources.floorLabelGeo}
                 isFloorBadge
+                isTallBuilding={isTallBuilding}
                 faceCamera
+                onClick={handleFloorClick}
               />
 
               {/* 100W Power Bank Lending Counters with Glowing Charging Dock Slots */}
@@ -1020,7 +1364,7 @@ export function BuildingCutaway3D({
                 );
               })}
 
-              {/* Surveyed Classrooms & Study Halls with 2-Row Clustering & Instanced Mini-Desks */}
+              {/* Surveyed Classrooms & Study Halls Silhouettes (Floor-First: clicks enter Floor Focus, zero desks) */}
               {(() => {
                 const floorRoomPlacements = computeCutawayFloorRoomPlacements(
                   roomsOnFloor,
@@ -1030,15 +1374,18 @@ export function BuildingCutaway3D({
                 return (
                   <>
                     {floorRoomPlacements.map(({ room, x: roomX, z: roomZ, width: roomW, depth: roomD }) => {
-                      const hasFreePorts = (room.freePorts ?? 0) > 0;
-                      const statusColor = hasFreePorts
-                        ? palette.outletAvailable
-                        : palette.outletInUse;
+                      const roomIsViewOnly = Boolean(room.viewOnly) || isViewOnlyBuilding;
+                      const hasFreePorts = !roomIsViewOnly && (room.freePorts ?? 0) > 0;
+                      const statusColor = roomIsViewOnly
+                        ? palette.borderStrong
+                        : hasFreePorts
+                          ? palette.outletAvailable
+                          : palette.outletInUse;
                       const plaqueScale = Math.min(1, Math.max(0.58, roomW / 2.05));
 
-                      const handleRoomClick = (event: ThreeEvent<MouseEvent>): void => {
+                      const handleRoomVolumeClick = (event: ThreeEvent<MouseEvent>): void => {
                         event.stopPropagation();
-                        onSelectRoom(room.code);
+                        onSelectFloor(floorNum);
                       };
 
                       return (
@@ -1046,62 +1393,26 @@ export function BuildingCutaway3D({
                           key={room.code}
                           name={`cutaway-room-${room.code}`}
                           position={[roomX, 0.2, roomZ]}
-                          onClick={handleRoomClick}
+                          onClick={handleRoomVolumeClick}
                         >
-                          {/* Translucent classroom bay enclosure */}
-                          <mesh
-                            position={[0, 0.62, 0]}
-                            scale={[roomW, 1.15, roomD]}
-                            geometry={resources.unitBoxGeo}
-                            material={
-                              hasFreePorts
-                                ? resources.roomFreeGlassMat
-                                : resources.roomBusyGlassMat
-                            }
-                            castShadow
-                          />
-                          {/* Interior architectural partition side strips */}
-                          <mesh
-                            position={[-roomW * 0.48, 0.42, 0]}
-                            scale={[0.08, 0.78, roomD]}
-                            geometry={resources.unitBoxGeo}
-                            material={resources.wallMat}
-                          />
-                          <mesh
-                            position={[roomW * 0.48, 0.42, 0]}
-                            scale={[0.08, 0.78, roomD]}
-                            geometry={resources.unitBoxGeo}
-                            material={resources.wallMat}
-                          />
-                          {/* Status door lintel */}
-                          <mesh
-                            position={[0, 1.24, 0]}
-                            scale={[roomW * 0.92, 0.14, roomD * 0.92]}
-                            geometry={resources.unitBoxGeo}
-                            material={
-                              hasFreePorts ? resources.statusFreeMat : resources.statusBusyMat
-                            }
-                          />
                           <CutawaySignPlate
                             title={room.code}
-                            subtitle={`${room.freePorts ?? 0}/${room.totalPorts ?? 0}`}
+                            subtitle={
+                              roomIsViewOnly
+                                ? t.spatial.contextualCard.viewOnlyBadge
+                                : `${room.freePorts ?? 0}/${room.totalPorts ?? 0}`
+                            }
                             position={[0, 1.66, roomD * 0.54]}
                             scale={[plaqueScale, plaqueScale, 1]}
                             bgColor={palette.bgSurface}
                             fgColor={palette.textPrimary}
                             borderColor={statusColor}
                             geometry={resources.roomLabelGeo}
+                            onClick={handleRoomVolumeClick}
                           />
                         </group>
                       );
                     })}
-                    <CutawayFloorMiniDesks
-                      placements={floorRoomPlacements}
-                      baseGeo={resources.miniDeskBaseGeo}
-                      baseMat={resources.parapetMat}
-                      topGeo={resources.miniDeskTopGeo}
-                      topMat={resources.woodMat}
-                    />
                   </>
                 );
               })()}

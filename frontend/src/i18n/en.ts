@@ -103,6 +103,9 @@ export const en: TranslationDictionary = {
     'pl-trash': 'Remove profile avatar',
     'pl-wifi-off': 'Offline connection status',
     'pl-floorplan': 'Rooms and floor plan',
+    'pl-room-camera': 'Room occupancy camera',
+    'pl-play': 'Play camera stream',
+    'pl-pause': 'Pause camera stream',
   },
   legendSectionTitle: '4-Channel Status Legend (Color-Blind Safe)',
   legendSectionNote:
@@ -137,6 +140,13 @@ export const en: TranslationDictionary = {
       swatchClass: 'pl-legend-swatch--powerbank',
       label: '100W Ready',
       description: 'Battery capsule with 3-bar meter — Counter has 100W PD units ready.',
+    },
+    {
+      status: 'camera-detected',
+      swatchClass: 'pl-legend-swatch--camera',
+      label: 'Camera-Detected',
+      description:
+        'Dashed viewfinder with center aperture — Desk state inferred by room vision camera.',
     },
   ],
   footerScope: 'Hust Power Campus Utility — HUST Real-Time Outlet Map & 100W Lending.',
@@ -313,6 +323,14 @@ export const en: TranslationDictionary = {
       label: 'Group Study Room',
       hint: '4–6 seat team clusters with multi-port strips for group laptops.',
     },
+    OFFICE_LAB: {
+      label: 'Faculty Lab / Office',
+      hint: 'Departmental lab or office space referenced from official HUST records.',
+    },
+    AUDITORIUM: {
+      label: 'Main Auditorium',
+      hint: 'Large-capacity campus auditorium hall.',
+    },
   },
   shifts: {
     sectionLabel: 'HUST Academic Shifts (12 periods)',
@@ -350,6 +368,7 @@ export const en: TranslationDictionary = {
       zoomOut: 'Zoom out',
       backToCampus: 'Back to campus',
       backToBuilding: 'Back to building',
+      backToFloor: 'Back to floor plan',
       floorSelectLabel: 'Floor',
       floorOption: (floor) => `Floor ${floor}`,
       floorChipLabel: (floor) => `F${floor}`,
@@ -370,6 +389,10 @@ export const en: TranslationDictionary = {
     },
     contextualCard: {
       expansionNotice: 'Hust Power sensors not yet installed (Expansion phase)',
+      viewOnlyBannerTitle: 'This building does not have PowerLink outlets yet',
+      viewOnlyBannerBody:
+        'Showing view-only campus layout and verified HUST room context. Jump to the nearest PowerLink building below for live desk outlets.',
+      viewOnlyBadge: 'View-only',
       jumpNearestButton: (buildingCode, distanceMeters) =>
         distanceMeters !== undefined
           ? `Jump to nearest active ${buildingCode} (~${distanceMeters}m)`
@@ -409,9 +432,52 @@ export const en: TranslationDictionary = {
       floorPlanLoading: 'Loading 3D floor plan...',
       floorPlanError: 'Unable to load floor plan right now.',
       floorPlanRoomsListAria: 'Rooms on this floor',
+      floorPlanRoomListHeading: (floorNumber, roomCount) => `Rooms on Floor ${floorNumber} (${roomCount})`,
       floorPlanOpenRoomHint: 'Select any room to zoom into its desk blueprint',
+      floorPlanViewOnlyHint: 'Select a room to inspect official info and nearest PowerLink buildings',
+      floorPlanUnverifiedTitle: 'No verified room data yet',
+      floorPlanUnverifiedBody: (buildingCode, floorNumber) =>
+        `Floor ${floorNumber} in ${buildingCode} currently carries building-level HUST floor context without verified room records or PowerLink outlet sensors.`,
+      floorPlanUnverifiedSideNotice: 'No verified room data yet for this floor.',
+      floorPlanRoomViewOnlyTag: 'View-only',
+      floorPlanInspectRoomAction: 'Inspect room',
+      viewOnlyRoomHeaderTag: 'Room Info (View-Only)',
+      viewOnlyRoomSourceLabel: 'HUST Reference Source',
+      viewOnlyRoomCapacityUnknown: 'Capacity not published',
+      viewOnlyRoomBody:
+        'This room is in a view-only building without PowerLink desk outlets, so desk check-in is unavailable. Choose a nearby PowerLink room below.',
+      stageNotFoundBuildingTitle: (buildingCode) => `Building "${buildingCode}" was not found`,
+      stageNotFoundBuildingBody:
+        'This building code does not match any of the 14 configured HUST campus buildings.',
+      stageNotFoundFloorTitle: (buildingCode, floorInput) =>
+        `Floor "${floorInput}" is unavailable in ${buildingCode}`,
+      stageNotFoundFloorBody: (maxFloors) =>
+        `Valid floors for this building are 1 through ${maxFloors}. Pick a valid floor below.`,
+      stageNotFoundRoomTitle: (roomCode) => `Room "${roomCode}" was not found`,
+      stageNotFoundRoomBody: (buildingCode) =>
+        `This room code does not exist or is not indexed under ${buildingCode}. Return to the building cutaway or campus overview.`,
+      stageLiveCampus: 'Level 1 active: HUST Campus Overview.',
+      stageLiveBuilding: (buildingCode, buildingName, viewOnly) =>
+        `Level 2 active: Building ${buildingCode} — ${buildingName}${viewOnly ? ' (View-only, no PowerLink outlets yet)' : ''}.`,
+      stageLiveFloor: (buildingCode, floorNumber, functionLabel, roomCount) =>
+        `Level 3 active: ${buildingCode} Floor ${floorNumber}, ${functionLabel}, ${roomCount} rooms.`,
+      stageLiveFloorRoom: (buildingCode, floorNumber, roomCode, statusText) =>
+        `Focused room ${roomCode} (${buildingCode} Floor ${floorNumber}): ${statusText}.`,
+      stageLiveRoom: (roomCode, buildingCode, viewOnly) =>
+        `Level 4 active: Room ${roomCode} in ${buildingCode}${viewOnly ? ' (View-only information)' : ''}.`,
       floorRoomAria: (code, profile, free, total, noise) =>
         `${code} — ${profile}, ${free}/${total} free ports, ${noise}`,
+    },
+    dataSource: {
+      summaryWithCapacityEstimate: (yearRange) =>
+        `Source: HUST public documents (${yearRange}), capacity estimated`,
+      summaryGeneral: (yearRange) => `Source: HUST public documents (${yearRange})`,
+      summaryFallbackNoYear: 'Source: HUST public documents',
+      detailsToggleLabel: 'Source details',
+      detailsCloseLabel: 'Hide source details',
+      detailsHeading: 'Verified reference source groups',
+      emptyBuildingFallbackNotice:
+        'Showing verified building-level public sources because this floor has no published room list yet.',
     },
   },
   onboarding: {
@@ -464,7 +530,13 @@ export const en: TranslationDictionary = {
     roomSearchPlaceholder: 'e.g. D9-306',
     roomsHeading: (count) => `Matching Rooms (${count})`,
     roomCapacityMeta: (seats, freePorts, totalPorts) =>
-      `${seats} seats · ${freePorts}/${totalPorts} free ports`,
+      seats !== null
+        ? `${seats} seats · ${freePorts}/${totalPorts} free ports`
+        : `${freePorts}/${totalPorts} free ports`,
+    roomViewOnlyMeta: (seats) =>
+      seats !== null ? `${seats} seats · View-only (no PowerLink outlets)` : 'View-only (no PowerLink outlets)',
+    viewOnlyExcludedNotice: (count) =>
+      `Excluded ${count} view-only rooms without PowerLink outlets because an outlet availability filter is active.`,
     nearWindowBadge: 'Near window',
     noiseLevels: {
       QUIET: 'Quiet',
@@ -537,6 +609,66 @@ export const en: TranslationDictionary = {
     estimatedBadge: 'Estimated',
     estimatedNote:
       'Outlet layout is estimated from the standard HUST room template pending on-site verification.',
+    provenances: {
+      CHECK_IN: 'Student check-in',
+      CAMERA: 'Camera-detected',
+      REPORT: 'Crowd report',
+      DEFAULT: 'Default schedule',
+    },
+    cameraDetectedBadge: 'Camera-detected',
+    advisoryCheckedInEmptyLong:
+      'Desk is checked in, but the room camera observes it empty (> 120s).',
+    visionObservedLabel: 'Camera observed at',
+  },
+  vision: {
+    openCameraButton: 'Room Camera',
+    closeCameraButton: 'Hide Camera',
+    cameraButtonAria: (roomCode) => `Toggle camera view for room ${roomCode}`,
+    panelTitle: (roomCode) => `Room Desk Camera · ${roomCode}`,
+    demoBadge: 'Demo Video',
+    healthBadges: {
+      ONLINE: 'Online',
+      DEGRADED: 'Degraded',
+      OFFLINE: 'Offline',
+      DISABLED: 'Disabled',
+    },
+    liveBadge: 'LIVE',
+    playVideo: 'Play',
+    pauseVideo: 'Pause',
+    showOverlay: 'Show polygons',
+    hideOverlay: 'Hide polygons',
+    resyncClock: 'Resync clock',
+    pipExpand: 'Expand panel',
+    pipCollapse: 'PiP compact',
+    sseConnected: 'Live SSE connected',
+    sseReconnecting: 'Reconnecting SSE...',
+    sseFallbackPolling: '10s polling fallback active',
+    loginRequiredTitle: 'Sign in required (401)',
+    loginRequiredBody:
+      'Viewing the room camera stream and calibrated desk overlays requires an authenticated HUST account.',
+    loginRequiredCta: 'Sign in to view',
+    unavailableTitle: 'Camera stream unavailable (503)',
+    unavailableBody:
+      'Vision service or stream proxy is currently unavailable. Desk states safely fall back to check-in records.',
+    disabledTitle: 'Room camera is disabled',
+    disabledBody:
+      'An administrator has disabled this camera. Desk availability uses student check-ins and reports.',
+    offlineTitle: 'Room camera is offline',
+    offlineBody:
+      'No heartbeat received from the vision service within 15 seconds. Desk states safely fall back to defaults.',
+    nonDemoRefusedTitle: 'Non-demo stream withheld',
+    nonDemoRefusedBody:
+      'Live camera pixels are refused until server-side privacy blurring is verified.',
+    streamLoadError: 'Unable to load camera video stream (503).',
+    overlayLegendTitle: 'Calibrated desk overlays',
+    clockSyncMeta: (secondsText) => `Loop sync: ${secondsText}s`,
+    noOverlayNotice: 'No calibrated desk polygons configured.',
+    statusLabels: {
+      OCCUPIED: 'Occupied',
+      FREE: 'Free',
+      UNKNOWN: 'Unknown',
+      UNMONITORED: 'Unmonitored',
+    },
   },
   lending: {
     title: '100W Power Bank & Extension Cord Lending',
@@ -635,6 +767,17 @@ export const en: TranslationDictionary = {
     qrExportError:
       'Unable to export the QR PNG image. Please try again or show the on-screen QR code at the counter.',
     qrCloseDialogAria: 'Close QR code dialog',
+    qrProgressAria: (mmss) => `Hold time remaining ${mmss}`,
+    qrTerminalConvertedTitle: '100W Power Bank Checked Out',
+    qrTerminalConvertedBody: (counterCode) =>
+      `Your hold at counter ${counterCode} has been scanned and converted into an active battery loan.`,
+    qrTerminalExpiredTitle: 'Hold QR Expired',
+    qrTerminalExpiredBody: (counterCode) =>
+      `This 5-minute hold at counter ${counterCode} has expired and stock was returned. Create a new hold if you still need a power bank.`,
+    qrTerminalCancelledTitle: 'Hold Cancelled',
+    qrTerminalCancelledBody: (counterCode) =>
+      `Your hold at counter ${counterCode} was cancelled. Create a new hold whenever you are ready to pick up a unit.`,
+    qrTerminalOpenLendingCta: 'Open 100W Lending',
     sseToastCheckedOut: (batterySerial, counterCode) =>
       `Checked out 100W unit (${batterySerial}) at counter ${counterCode}.`,
     sseToastHoldExpired: (counterCode) =>
@@ -943,6 +1086,30 @@ export const en: TranslationDictionary = {
       emptyMessage: 'No buildings found.',
       updateSuccess: (code) => `Updated building ${code} configuration.`,
     },
+    cameras: {
+      heading: 'Room Vision Camera Controls',
+      subtitle:
+        'Enable or disable automated desk occupancy cameras per room with audit logging.',
+      emptyMessage: 'No rooms currently have cameras configured.',
+      roomCodeCol: 'Room',
+      cameraCodeCol: 'Camera Code',
+      sourceCol: 'Source',
+      statusCol: 'Status',
+      actionsCol: 'Actions',
+      reasonLabel: 'Audit reason (optional)',
+      reasonPlaceholder: 'e.g. Lens maintenance or exam privacy window...',
+      enableButton: 'Enable Camera',
+      disableButton: 'Disable Camera',
+      confirmAction: 'Confirm Toggle',
+      demoTag: 'Demo Video',
+      authorizedTag: 'Authorized Camera',
+      blurOnTag: 'Blur enforced',
+      blurOffTag: 'Blur inactive',
+      toggleSuccess: (roomCode, enabled) =>
+        enabled
+          ? `Enabled vision camera for room ${roomCode}.`
+          : `Disabled vision camera for room ${roomCode}.`,
+    },
     users: {
       heading: 'User Accounts & RBAC Roles',
       openCreateButton: 'New User',
@@ -1129,7 +1296,8 @@ export const en: TranslationDictionary = {
     emptyTitle: 'Ask HustPower AI anything on campus',
     emptyBody: 'Ask in natural language to find nearby outlets, check 100W stock, or trigger guided actions.',
     welcomeGreeting: (displayName, role) => {
-      const name = displayName.trim();
+      const trimmed = displayName.trim();
+      const name = /^G_[0-9a-f]+$/i.test(trimmed) ? '' : trimmed;
       const address = name ? ` ${name}` : '';
       switch (role) {
         case 'ROLE_STUDENT':
@@ -1171,8 +1339,63 @@ export const en: TranslationDictionary = {
     sendingButton: 'Thinking...',
     stopButton: 'Stop',
     streamingLabel: 'Streaming response...',
-    toolStatusPrefix: 'Running tool',
-    toolsUsedLabel: 'Tools used',
+    toolStatusPrefix: 'Running step',
+    toolsUsedLabel: 'Checked data sources',
+    checkedSourcesSingle: (label) => `Checked: ${label}`,
+    checkedSourcesMultiple: (count, summary) => `Checked (${count}): ${summary}`,
+    checkedSourcesHeading: 'Checked data sources',
+    toolLabels: {
+      get_current_shift: 'Current class shift',
+      list_buildings: 'All 14 HUST buildings',
+      search_rooms: 'Available outlet rooms',
+      search_available_rooms: 'Available outlet rooms',
+      lookup_rooms: 'Room directory',
+      get_floor_map: 'Building floor layout',
+      get_room_map: 'Room desk & outlet map',
+      list_counters: '100W counter inventory',
+      get_my_active_desk: 'Your active desk session',
+      get_my_lending_status: 'Your hold & battery loan status',
+      create_hold_5m: '5-minute 100W hold',
+      prepare_quick_hold: 'Prepare 5-minute 100W hold',
+      create_quick_hold: '5-minute 100W hold',
+      cancel_hold: 'Hold cancellation',
+      check_in_desk: 'Desk check-in',
+      leave_desk: 'Leave desk session',
+      extend_loan: 'Battery loan extension',
+      report_desk_issue: 'Desk issue report',
+      list_counter_loans: 'Counter active loans',
+      list_counter_holds: 'Counter pending holds',
+      lookup_student_lending: 'Student hold & loan records',
+      staff_checkout: 'Counter battery checkout',
+      staff_return: 'Counter battery return',
+      staff_swap: 'Counter battery swap',
+      staff_restock: 'Counter stock restock',
+      restock_counter: 'Counter stock restock',
+      get_admin_overview: 'Campus-wide admin overview',
+      list_admin_buildings: 'Admin building directory',
+      list_admin_reports: 'Desk issue reports',
+      get_ai_router_status: '9Router & RTK health',
+      get_ai_usage_summary: 'AI token analytics',
+      triage_admin_report: 'Desk report triage',
+      toggle_admin_building: 'Building PowerLink toggle',
+    },
+    toolLabelFallback: 'Hust Power live data',
+    actionTitles: {
+      create_hold_5m: 'Hold a 100W Power Bank (5 min)',
+      create_quick_hold: 'Hold a 100W Power Bank (5 min)',
+      cancel_hold: 'Cancel 5-Minute Hold',
+      check_in_desk: 'Check In to Outlet Desk',
+      leave_desk: 'Leave Current Desk',
+      extend_loan: 'Extend 100W Battery Loan',
+      report_desk_issue: 'Submit Desk Issue Report',
+      staff_checkout: 'Confirm Counter Battery Checkout',
+      staff_return: 'Confirm Counter Battery Return',
+      staff_swap: 'Confirm Counter Battery Swap',
+      staff_restock: 'Confirm Counter Inventory Restock',
+      restock_counter: 'Confirm Counter Inventory Restock',
+      triage_admin_report: 'Confirm Desk Report Triage',
+      toggle_admin_building: 'Confirm Building PowerLink Toggle',
+    },
     actionCardTitle: 'Confirm System Action',
     actionConfirmButton: 'Confirm & Execute',
     actionConfirmingButton: 'Executing...',
@@ -1186,6 +1409,52 @@ export const en: TranslationDictionary = {
       EXPIRED: 'Expired',
     },
     actionExpiresAt: (timeText) => `Expires at ${timeText}`,
+    holdStatuses: {
+      HELD: 'Active Hold',
+      CONVERTED: 'Checked Out',
+      CANCELLED: 'Cancelled',
+      EXPIRED: 'Expired',
+    },
+    holdCardTitle: '100W Battery Hold',
+    holdCardOpenQrButton: 'Open QR',
+    holdCardViewStatusButton: 'View status',
+    holdCardRemaining: (mmss) => `${mmss} left`,
+    holdCardExpiredShort: 'Expired',
+    loanCardTitle: '100W Battery Loan',
+    loanCardRemaining: (hhmmss) => `${hhmmss} left`,
+    loanCardExpiringReminder: (minutesLeft) =>
+      `Due soon (~${minutesLeft} min left). Please return the unit or extend once eligible.`,
+    loanCardExtendConfirmPrompt: (minutes, counterCode) =>
+      `Confirm extending your loan at counter ${counterCode} by +${minutes} min?`,
+    loanCardExtendConfirmButton: 'Confirm extension',
+    loanCardExtendCancelButton: 'Keep current due time',
+    loanCardExtendSuccess: (minutes, counterCode) =>
+      `Extended your 100W loan at counter ${counterCode} by +${minutes} minutes.`,
+    loanCardExtendWindowHint: (windowMinutes) =>
+      `Extension unlocks within ${windowMinutes} min of due time.`,
+    followUpSuggestionsTitle: 'Quick follow-ups',
+    followUpSuggestions: {
+      ANONYMOUS: [
+        'Check 100W stock across all 5 counters',
+        'Find rooms with free outlets in D4',
+      ],
+      ROLE_STUDENT: [
+        'Hold a battery at the nearest counter',
+        'Find a nearby classroom with free outlets',
+      ],
+      ROLE_STAFF: [
+        'List pending holds waiting for QR scan',
+        'Check live stock across all 5 counters',
+      ],
+      ROLE_ADMIN: [
+        'Review open desk outlet reports',
+        'Check overdue 100W battery loans',
+      ],
+    },
+    holdFollowUpSuggestions: [
+      'Find a nearby classroom with free outlets',
+      'Check my active desk session',
+    ],
     signInCta: 'Sign in now',
     guestPromptHint: 'Sign in with a student account to save chat history and use autonomous hold/check-in actions.',
     authSecretMismatchDiagnostic:

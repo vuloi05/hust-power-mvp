@@ -278,13 +278,18 @@ export function useWorkspaceController() {
     }
   }, [theme]);
 
+  const refreshStudentStateRef = useRef<() => void>(() => {});
+  const handleTickVisibilityResync = useCallback(() => {
+    refreshStudentStateRef.current();
+  }, []);
+
   const hasLiveCountdown =
     (activeDesk !== null && activeDesk.status === 'ACTIVE') ||
     lendingStatus.activeHold !== null ||
     lendingStatus.activeLoan !== null ||
     rateLimitUntilMs !== null;
 
-  const tickNowMs = useTickNow(hasLiveCountdown);
+  const tickNowMs = useTickNow(hasLiveCountdown, handleTickVisibilityResync);
 
   const rateLimitRemainingSeconds =
     rateLimitUntilMs !== null ? Math.max(0, Math.ceil((rateLimitUntilMs - tickNowMs) / 1000)) : 0;
@@ -593,6 +598,14 @@ export function useWorkspaceController() {
     },
     [apiClient, auth.isProvided, auth.status],
   );
+
+  useEffect(() => {
+    refreshStudentStateRef.current = () => {
+      if (lendingStatus.activeHold !== null || lendingStatus.activeLoan !== null) {
+        void refreshStudentState(activeStudentCodeRef.current || undefined);
+      }
+    };
+  }, [lendingStatus.activeHold, lendingStatus.activeLoan, refreshStudentState]);
 
   const showSseToast = useCallback((kind: ActionBanner['kind'], message: string) => {
     const nextBanner: ActionBanner = { kind, message };

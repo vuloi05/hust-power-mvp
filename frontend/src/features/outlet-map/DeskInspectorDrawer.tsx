@@ -8,13 +8,14 @@ import type {
   OutletPort,
   OutletType,
   ReportableDeskStatus,
+  RoomDetail,
 } from '../../api/types';
 import { hasActiveBrandSplash } from '../../components/BrandSplash';
 import { Icon, StatusMarker, type IconName, type LegendStatus } from '../../components/Icon';
 import { Select, type SelectOption } from '../../components/Select';
-import { formatLocaleTimestamp, useI18n } from '../../i18n';
+import { formatLocaleTimestamp, pickLocalizedName, useI18n } from '../../i18n';
 import { Link, useLocation } from '../../router';
-import type { DeskItem } from '../spatial';
+import { DataSourceNote, type DeskItem } from '../spatial';
 
 export interface DeskInspectorDrawerProps {
   readonly desk: DeskItem | null;
@@ -40,6 +41,10 @@ export interface DeskInspectorDrawerProps {
   readonly isReporting: boolean;
   readonly reportSuccess: boolean;
   readonly rateLimitRemainingSeconds: number;
+  readonly viewOnlyRoom?: RoomDetail | null;
+  readonly nearestActiveBuildingCode?: string;
+  readonly nearestActiveDistanceMeters?: number;
+  readonly onJumpToNearestPowerLink?: (targetBuildingCode: string) => void;
 }
 
 function mapDeskStatusToLegend(status: DeskStatus): LegendStatus {
@@ -123,6 +128,10 @@ interface DeskInspectorBodyProps {
   readonly isReporting: boolean;
   readonly reportSuccess: boolean;
   readonly rateLimitRemainingSeconds: number;
+  readonly viewOnlyRoom?: RoomDetail | null;
+  readonly nearestActiveBuildingCode?: string;
+  readonly nearestActiveDistanceMeters?: number;
+  readonly onJumpToNearestPowerLink?: (targetBuildingCode: string) => void;
 }
 
 function DeskInspectorBody({
@@ -292,7 +301,27 @@ function DeskInspectorBody({
             <span className="pl-chip pl-tabular">
               {t.outletMap.deskPortsFree(desk.freePorts, desk.totalPorts)}
             </span>
+            {desk.provenance && (
+              <span
+                className={`pl-chip ${desk.provenance === 'CAMERA' ? 'pl-desk-camera-badge' : ''}`.trim()}
+                data-testid="inspector-desk-provenance"
+              >
+                {desk.provenance === 'CAMERA' && <StatusMarker status="camera-detected" />}
+                <span>{t.outletMap.provenances[desk.provenance]}</span>
+              </span>
+            )}
           </div>
+
+          {desk.advisoryFlag === 'CHECKED_IN_EMPTY_LONG' && (
+            <div
+              className="pl-desk-advisory-badge"
+              data-testid="inspector-advisory-empty-long"
+              role="status"
+            >
+              <Icon name="pl-alert" size={16} />
+              <span>{t.outletMap.advisoryCheckedInEmptyLong}</span>
+            </div>
+          )}
 
           {desk.extensionCordRecommended && (
             <div className="pl-ws-extension-hint">
@@ -321,6 +350,13 @@ function DeskInspectorBody({
           {desk.lastVerifiedAt && (
             <p className="pl-ws-meta-line pl-tabular">
               {t.common.lastUpdated(formatLocaleTimestamp(desk.lastVerifiedAt, language))}
+            </p>
+          )}
+
+          {desk.visionObservedAt && (
+            <p className="pl-ws-meta-line pl-tabular" data-testid="inspector-vision-observed">
+              {t.outletMap.visionObservedLabel}:{' '}
+              {formatLocaleTimestamp(desk.visionObservedAt, language)}
             </p>
           )}
 
@@ -588,8 +624,12 @@ export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
   isReporting,
   reportSuccess,
   rateLimitRemainingSeconds,
+  viewOnlyRoom = null,
+  nearestActiveBuildingCode,
+  nearestActiveDistanceMeters,
+  onJumpToNearestPowerLink,
 }: DeskInspectorDrawerProps) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
 
   return (
     <>
@@ -601,8 +641,8 @@ export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
           onClick={onClose}
         />
       )}
-      <AnimatePresence mode="wait">
-        {desk ? (
+      {desk ? (
+        <AnimatePresence mode="wait">
           <DeskInspectorBody
             key={desk.id}
             desk={desk}
@@ -625,20 +665,65 @@ export const DeskInspectorDrawer = memo(function DeskInspectorDrawer({
             reportSuccess={reportSuccess}
             rateLimitRemainingSeconds={rateLimitRemainingSeconds}
           />
-        ) : (
-          <section
-            key="desk-empty"
-            className="pl-panel pl-ws-inspector-empty"
-            aria-label={t.outletMap.deskInspectorTitle}
-          >
-            <h2 className="pl-panel-title">
-              <Icon name="pl-desk" size={20} />
-              <span>{t.outletMap.deskInspectorTitle}</span>
-            </h2>
-            <p className="pl-note">{t.outletMap.selectDeskPrompt}</p>
-          </section>
-        )}
-      </AnimatePresence>
+        </AnimatePresence>
+      ) : viewOnlyRoom ? (
+        <section
+          key={`viewonly-${viewOnlyRoom.code}`}
+          className="pl-panel pl-ws-inspector-empty"
+          data-testid="viewonly-room-inspector"
+          aria-label={t.spatial.blueprint.viewOnlyRoomHeaderTag}
+        >
+          <div className="pl-spatial-viewonly-room-tag">
+            {t.spatial.blueprint.viewOnlyRoomHeaderTag}
+          </div>
+          <h2 className="pl-panel-title">
+            <Icon name="pl-building" size={20} />
+            <span>
+              {viewOnlyRoom.code} — {pickLocalizedName(language, viewOnlyRoom)}
+            </span>
+          </h2>
+          <p className="pl-note">
+            {(t.roomProfiles[viewOnlyRoom.roomProfile] ?? t.roomProfiles.CLASSROOM_COMPACT).label}
+            {viewOnlyRoom.capacitySeats !== null
+              ? ` · ${viewOnlyRoom.capacitySeats} ${t.common.seatsUnit}`
+              : ''}
+          </p>
+          <DataSourceNote
+            sourceRef={viewOnlyRoom.sourceRef}
+            fallbackBuildingCode={viewOnlyRoom.buildingCode}
+            hasEstimatedCapacity={viewOnlyRoom.capacitySeats !== null}
+            testIdPrefix="viewonly-room-source"
+          />
+          <p className="pl-note">{t.spatial.blueprint.viewOnlyRoomBody}</p>
+          {nearestActiveBuildingCode && onJumpToNearestPowerLink && (
+            <button
+              type="button"
+              className="pl-btn pl-btn-primary pl-ws-full-btn"
+              onClick={() => onJumpToNearestPowerLink(nearestActiveBuildingCode)}
+            >
+              <Icon name="pl-building" size={16} />
+              <span>
+                {t.spatial.contextualCard.jumpNearestButton(
+                  nearestActiveBuildingCode,
+                  nearestActiveDistanceMeters,
+                )}
+              </span>
+            </button>
+          )}
+        </section>
+      ) : (
+        <section
+          key="desk-empty"
+          className="pl-panel pl-ws-inspector-empty"
+          aria-label={t.outletMap.deskInspectorTitle}
+        >
+          <h2 className="pl-panel-title">
+            <Icon name="pl-desk" size={20} />
+            <span>{t.outletMap.deskInspectorTitle}</span>
+          </h2>
+          <p className="pl-note">{t.outletMap.selectDeskPrompt}</p>
+        </section>
+      )}
     </>
   );
 });

@@ -1,9 +1,12 @@
+import { loadAppConfig } from '../config/env';
 import { apiClient, type ApiClient } from './client';
 import { ApiError } from './problemDetail';
 import type {
   AdminBuildingPatchRequest,
   AdminBuildingsResponse,
   AdminBuildingView,
+  AdminCameraToggleRequest,
+  AdminCameraToggleResponse,
   AdminLendingSettingsView,
   AdminOverviewResponse,
   AdminReportPatchRequest,
@@ -45,6 +48,7 @@ import type {
   ResetPasswordRequest,
   ResetPasswordResponse,
   ReturnedUnitStatus,
+  RoomCameraMetadata,
   RoomMapDetail,
   RoomsEnvelopeResponse,
   RoomsQueryParams,
@@ -172,6 +176,7 @@ export function normalizeBuilding(raw: RawBuildingSummary): BuildingSummary {
     nameJa: raw.nameJa,
     zone: raw.zone,
     powerLinkEnabled: raw.powerLinkEnabled,
+    viewOnly: raw.viewOnly ?? !raw.powerLinkEnabled,
     floors: raw.floors ?? raw.floorCount ?? 1,
     mapX: raw.mapX,
     mapZ: raw.mapZ,
@@ -184,6 +189,7 @@ export function normalizeBuilding(raw: RawBuildingSummary): BuildingSummary {
     totalDesks: raw.totalDesks,
     availablePortsCount: raw.availablePortsCount,
     nearbyCountersCount: raw.nearbyCountersCount,
+    floorFunctions: Array.isArray(raw.floorFunctions) ? raw.floorFunctions : [],
   };
 }
 
@@ -460,6 +466,7 @@ export async function getRooms(
       rooms: payload,
       previewNextShift: false,
       contextualGuidance: null,
+      excludedViewOnlyCount: 0,
     };
   }
 
@@ -481,6 +488,11 @@ export async function getRooms(
     resolvedShiftCode: envelope.resolvedShiftCode,
     previewNextShift: Boolean(envelope.previewNextShift),
     contextualGuidance: envelope.contextualGuidance ?? null,
+    excludedViewOnlyCount:
+      typeof envelope.excludedViewOnlyCount === 'number' &&
+      Number.isFinite(envelope.excludedViewOnlyCount)
+        ? envelope.excludedViewOnlyCount
+        : 0,
   };
 }
 
@@ -1049,4 +1061,55 @@ export function triageAdminReport(
     body: payload,
     signal,
   });
+}
+
+function normalizeVisionBasePath(basePath?: string): string {
+  const raw = basePath ?? loadAppConfig().apiBasePath;
+  return raw.endsWith('/') ? raw.slice(0, -1) : raw;
+}
+
+export function getRoomCamera(
+  roomCode: string,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+  options?: { readonly skipAuthRefresh?: boolean },
+): Promise<RoomCameraMetadata> {
+  return client.request<RoomCameraMetadata>(
+    `/v1/rooms/${encodeURIComponent(roomCode)}/camera`,
+    {
+      cache: 'no-store',
+      signal,
+      skipAuthRefresh: options?.skipAuthRefresh,
+    },
+  );
+}
+
+// Cookie-only auth (HUST_POWER_SESSION): never append stream tokens to URLs.
+export function getRoomCameraStreamUrl(roomCode: string, basePath?: string): string {
+  return `${normalizeVisionBasePath(basePath)}/v1/rooms/${encodeURIComponent(roomCode)}/camera/stream`;
+}
+
+// Dedicated room-scoped SSE URL (RoomVisionEventBroker), authenticated via credentials: include.
+export function getRoomVisionEventsUrl(roomCode: string, basePath?: string): string {
+  return `${normalizeVisionBasePath(basePath)}/v1/rooms/${encodeURIComponent(roomCode)}/events`;
+}
+
+export function toggleAdminRoomCamera(
+  roomCode: string,
+  payload: AdminCameraToggleRequest,
+  client: ApiClient = apiClient,
+  signal?: AbortSignal,
+): Promise<AdminCameraToggleResponse> {
+  const trimmedReason = payload.reason?.trim();
+  return client.request<AdminCameraToggleResponse>(
+    `/v1/admin/cameras/${encodeURIComponent(roomCode)}/toggle`,
+    {
+      method: 'POST',
+      body: {
+        enabled: payload.enabled,
+        ...(trimmedReason ? { reason: trimmedReason } : {}),
+      },
+      signal,
+    },
+  );
 }

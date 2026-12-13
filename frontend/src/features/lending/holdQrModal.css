@@ -174,3 +174,91 @@
     min-height: var(--pl-control-h);
   }
 }
+
+.pl-hold-qr-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--pl-radius-pill);
+  background-color: var(--pl-bg-subtle);
+  border: 1px solid var(--pl-border-subtle);
+  overflow: hidden;
+}
+
+.pl-hold-qr-progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--pl-radius-pill);
+  background-color: var(--pl-status-powerbank-ready-solid);
+  transform-origin: left center;
+  will-change: transform;
+  transition:
+    transform var(--pl-duration-base) var(--pl-ease-standard),
+    opacity var(--pl-duration-fast) var(--pl-ease-standard);
+}
+
+.pl-hold-qr-progress-fill.is-urgent {
+  background-color: var(--pl-status-maintenance-solid);
+}
+
+.pl-hold-qr-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-6) var(--pl-space-3);
+  border-radius: var(--pl-radius-md);
+  border: 1px solid var(--pl-border-subtle);
+  background-color: var(--pl-bg-subtle);
+  color: var(--pl-text-secondary);
+  font-size: var(--pl-text-sm);
+  font-weight: 600;
+}
+
+.pl-hold-qr-terminal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-4);
+  border-radius: var(--pl-radius-card);
+  border: 1px solid var(--pl-border-subtle);
+  background-color: var(--pl-bg-subtle);
+}
+
+.pl-hold-qr-terminal.is-converted {
+  border-color: var(--pl-status-outlet-available-border);
+  background-color: var(--pl-status-outlet-available-bg);
+  color: var(--pl-status-outlet-available-fg);
+}
+
+.pl-hold-qr-terminal.is-expired {
+  border-color: var(--pl-status-maintenance-border);
+  background-color: var(--pl-status-maintenance-bg);
+  color: var(--pl-status-maintenance-fg);
+}
+
+.pl-hold-qr-terminal.is-cancelled {
+  border-color: var(--pl-status-no-outlet-border);
+  background-color: var(--pl-status-no-outlet-bg);
+  color: var(--pl-status-no-outlet-fg);
+}
+
+.pl-hold-qr-terminal-head {
+  display: flex;
+  align-items: center;
+  gap: var(--pl-space-2);
+  font-family: var(--pl-font-display);
+  font-size: var(--pl-text-base);
+}
+
+.pl-hold-qr-terminal-body {
+  margin: 0;
+  font-size: var(--pl-text-sm);
+  line-height: 1.5;
+  color: var(--pl-text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-hold-qr-progress-fill {
+    transition-duration: 0ms;
+  }
+}

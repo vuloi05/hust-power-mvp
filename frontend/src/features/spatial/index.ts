@@ -32,6 +32,23 @@ export {
   type StreetSide,
 } from './hustCampusLayout';
 export {
+  DataSourceNote,
+  type DataSourceNoteProps,
+} from './DataSourceNote';
+export {
+  BUILDING_VERIFIED_SOURCES,
+  VERIFIED_SOURCE_CATALOG,
+  VERIFIED_SOURCE_IDS,
+  collectFloorSourceCodes,
+  formatSourceYearRange,
+  getBuildingFallbackSources,
+  getVerifiedSourceLabel,
+  isVerifiedSourceId,
+  parseSourceRefCodes,
+  type VerifiedSourceEntry,
+  type VerifiedSourceId,
+} from './verifiedSources';
+export {
   FloorBlueprint2D,
   type FloorBlueprint2DProps,
 } from './FloorBlueprint2D';

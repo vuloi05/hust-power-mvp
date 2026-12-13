@@ -10,6 +10,8 @@ import {
   getAiUsageAnalytics,
   isAiAuthSecret503,
   resolveAiRequestError,
+  sanitizeAiRichCards,
+  sendAiChat,
   streamAiChat,
   updateAiAdminConfig,
 } from './index';
@@ -522,5 +524,170 @@ describe('AI Service API client', () => {
     expect(resFallback401.kind).toBe('unauthorized');
     expect(resFallback401.message).not.toContain('HUST_POWER_AUTH_SECRET');
     expect(onUnauthorized).toHaveBeenCalledTimes(2);
+  });
+
+  it('T6 security: sanitizeAiRichCards strips injected QR secrets/tokens across sendAiChat, SSE done, getAiHistory, and confirmAiAction', async () => {
+    const poisonedCards = [
+      {
+        type: 'HOLD_QR',
+        holdId: 77,
+        pickupCode: 'PL-0077',
+        counterCode: 'd9-t1',
+        counterName: 'D9 Floor 1 Counter',
+        status: 'held',
+        needExtensionCord: true,
+        requestedLoanMinutes: 120,
+        heldAt: '2026-12-10T08:00:00Z',
+        expiresAt: '2026-12-10T08:05:00Z',
+        qrPayload: 'powerlink://hold/PL-0077/SECRET_SHOULD_STRIP',
+        qr_payload: 'powerlink://hold/PL-0077/SECRET_SHOULD_STRIP',
+        hmac: 'deadbeef',
+        token: 'jwt-secret',
+        secret: 's3cr3t',
+        rawToken: 'raw-secret',
+      },
+      {
+        type: 'LOAN_TIMER',
+        loanId: 88,
+        counterCode: 'tqb-t3',
+        counterName: 'TQB Floor 3 Counter',
+        batterySerial: 'PB-100W-08',
+        batteryChargePercent: 95,
+        hasExtensionCord: false,
+        status: 'active',
+        checkedOutAt: '2026-12-10T08:00:00Z',
+        dueAt: '2026-12-10T10:00:00Z',
+        extensionCount: 0,
+        maxExtensions: 2,
+        accessToken: 'should-strip',
+      },
+      { type: 'HOLD_QR', holdId: 0, pickupCode: 'INVALID' },
+      { type: 'UNKNOWN_CARD', holdId: 12 },
+    ];
+
+    const directCards = sanitizeAiRichCards(poisonedCards);
+    expect(directCards).toHaveLength(2);
+    expect(directCards[0]).toEqual({
+      type: 'HOLD_QR',
+      holdId: 77,
+      pickupCode: 'PL-0077',
+      counterCode: 'D9-T1',
+      counterName: 'D9 Floor 1 Counter',
+      status: 'HELD',
+      needExtensionCord: true,
+      requestedLoanMinutes: 120,
+      heldAt: '2026-12-10T08:00:00Z',
+      expiresAt: '2026-12-10T08:05:00Z',
+    });
+    expect(JSON.stringify(directCards)).not.toMatch(
+      /qrPayload|qr_payload|SECRET_SHOULD_STRIP|deadbeef|jwt-secret|s3cr3t|raw-secret|should-strip/,
+    );
+
+    const client = createApiClient({
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/v1/ai/chat')) {
+          return new Response(
+            JSON.stringify({
+              conversationId: 'c1',
+              role: 'ROLE_STUDENT',
+              reply: 'Hold ready.',
+              toolsUsed: ['create_hold_5m'],
+              pendingAction: null,
+              stateChanged: [],
+              links: [
+                { label: 'Lending', to: '/lending' },
+                { label: 'Bad', to: '//evil.com' },
+              ],
+              cards: poisonedCards,
+              usage: {
+                provider: 'mock',
+                model: 'mock',
+                promptTokens: 1,
+                completionTokens: 1,
+                totalTokens: 2,
+                latencyMs: 1,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/v1/ai/history')) {
+          return new Response(
+            JSON.stringify({
+              conversationId: 'c1',
+              conversations: [],
+              messages: [
+                {
+                  id: 1,
+                  role: 'assistant',
+                  content: 'History hold.',
+                  links: [{ label: 'Bad', to: 'https://evil.com' }],
+                  cards: poisonedCards,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            executed: true,
+            tool: 'create_hold_5m',
+            result: { holdId: 77 },
+            message: 'Confirmed.',
+            stateChanged: ['lending'],
+            links: [{ label: 'Open Lending', to: '/lending' }],
+            cards: [poisonedCards[0]],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    const chatRes = await sendAiChat({ message: 'hold' }, client);
+    expect(chatRes.cards).toHaveLength(2);
+    expect(chatRes.links).toEqual([{ label: 'Lending', to: '/lending' }]);
+    expect('qrPayload' in (chatRes.cards?.[0] ?? {})).toBe(false);
+
+    const histRes = await getAiHistory('c1', client);
+    expect(histRes.messages[0]?.cards).toHaveLength(2);
+    expect(histRes.messages[0]?.links).toEqual([]);
+    expect('qrPayload' in (histRes.messages[0]?.cards?.[0] ?? {})).toBe(false);
+
+    const confirmRes = await confirmAiAction({ actionId: 'a1' }, client);
+    expect(confirmRes.cards).toHaveLength(1);
+    expect('qrPayload' in (confirmRes.cards?.[0] ?? {})).toBe(false);
+
+    const sseRes = await streamAiChat({
+      request: { message: 'stream' },
+      fetchImpl: async () =>
+        new Response(
+          sseStreamFromChunks([
+            `event: done\ndata: ${JSON.stringify({
+              conversationId: 'c2',
+              role: 'ROLE_STUDENT',
+              reply: 'Done.',
+              toolsUsed: [],
+              pendingAction: null,
+              stateChanged: [],
+              links: [{ label: 'Evil', to: '//evil.com' }],
+              cards: poisonedCards,
+              usage: {
+                provider: 'mock',
+                model: 'mock',
+                promptTokens: 1,
+                completionTokens: 1,
+                totalTokens: 2,
+                latencyMs: 1,
+              },
+            })}\n\n`,
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+    });
+    expect(sseRes?.cards).toHaveLength(2);
+    expect(sseRes?.links).toEqual([]);
+    expect('qrPayload' in (sseRes?.cards?.[0] ?? {})).toBe(false);
   });
 });

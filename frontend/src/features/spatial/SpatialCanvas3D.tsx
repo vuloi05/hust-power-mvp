@@ -55,6 +55,10 @@ export interface SpatialCanvas3DProps {
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
   readonly floorMapRooms?: readonly RoomMapDetail[];
+  readonly highlightedRoomCode?: string | null;
+  readonly onRoomHover?: (roomCode: string | null) => void;
+  readonly floorFunctionLabel?: string | null;
+  readonly floorViewOnly?: boolean;
   readonly selectedRoom: RoomDetailItem | null;
   readonly desks: readonly DeskItem[];
   readonly selectedDeskId: number | null;
@@ -94,6 +98,7 @@ function SceneInvalidator({
   selectedBuildingCode,
   selectedFloorNumber,
   selectedRoomCode,
+  highlightedRoomCode,
   cameraPresetKey,
   buildings,
   buildingRooms,
@@ -109,6 +114,7 @@ function SceneInvalidator({
   readonly selectedBuildingCode: string | null;
   readonly selectedFloorNumber: number | null;
   readonly selectedRoomCode: string | null;
+  readonly highlightedRoomCode: string | null;
   readonly cameraPresetKey: string;
   readonly buildings: readonly CampusBuildingItem[];
   readonly buildingRooms: readonly RoomFloorItem[];
@@ -132,6 +138,7 @@ function SceneInvalidator({
     cameraPresetKey,
     desks,
     floorMapRooms,
+    highlightedRoomCode,
     invalidate,
     isDark,
     language,
@@ -612,7 +619,7 @@ function CameraRig({
         controls.target.copy(desiredTargetRef.current);
         isTransitioningRef.current = false;
       } else {
-        const alpha = 1 - Math.exp(-8 * Math.min(delta, 0.1));
+        const alpha = 1 - Math.exp(-11 * Math.min(delta, 0.1));
         state.camera.position.lerp(desiredPosRef.current, alpha);
         controls.target.lerp(desiredTargetRef.current, alpha);
 
@@ -709,6 +716,10 @@ function SceneLevelContent({
   buildingRooms,
   buildingCounters,
   floorMapRooms,
+  highlightedRoomCode,
+  onRoomHover,
+  floorFunctionLabel,
+  floorViewOnly,
   selectedRoom,
   desks,
   selectedDeskId,
@@ -732,6 +743,10 @@ function SceneLevelContent({
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
   readonly floorMapRooms: readonly RoomMapDetail[];
+  readonly highlightedRoomCode?: string | null;
+  readonly onRoomHover?: (roomCode: string | null) => void;
+  readonly floorFunctionLabel?: string | null;
+  readonly floorViewOnly?: boolean;
   readonly selectedRoom: RoomDetailItem | null;
   readonly desks: readonly DeskItem[];
   readonly selectedDeskId: number | null;
@@ -781,9 +796,14 @@ function SceneLevelContent({
       {level === 'floor' && (
         <FloorPlanWorld3D
           buildingCode={selectedBuildingCode ?? 'D9'}
+          floorNumber={selectedFloorNumber ?? 1}
           rooms={floorMapRooms}
           activeUserDeskId={activeUserDeskId}
           onSelectRoom={onSelectRoom}
+          highlightedRoomCode={highlightedRoomCode}
+          onRoomHover={onRoomHover}
+          floorFunctionLabel={floorFunctionLabel}
+          viewOnly={floorViewOnly}
           palette={palette}
           reducedMotion={reducedMotion}
           includeLighting={false}
@@ -819,6 +839,10 @@ export default function SpatialCanvas3D({
   buildingRooms,
   buildingCounters,
   floorMapRooms = [],
+  highlightedRoomCode = null,
+  onRoomHover,
+  floorFunctionLabel = null,
+  floorViewOnly = false,
   selectedRoom,
   desks,
   selectedDeskId,
@@ -1097,6 +1121,7 @@ export default function SpatialCanvas3D({
           selectedBuildingCode={selectedBuildingCode}
           selectedFloorNumber={selectedFloorNumber}
           selectedRoomCode={selectedRoom?.code ?? null}
+          highlightedRoomCode={highlightedRoomCode}
           cameraPresetKey={cameraPresetKey}
           buildings={buildings}
           buildingRooms={buildingRooms}
@@ -1157,6 +1182,10 @@ export default function SpatialCanvas3D({
           buildingRooms={buildingRooms}
           buildingCounters={buildingCounters}
           floorMapRooms={floorMapRooms}
+          highlightedRoomCode={highlightedRoomCode}
+          onRoomHover={onRoomHover}
+          floorFunctionLabel={floorFunctionLabel}
+          floorViewOnly={floorViewOnly}
           selectedRoom={selectedRoom}
           desks={desks}
           selectedDeskId={selectedDeskId}

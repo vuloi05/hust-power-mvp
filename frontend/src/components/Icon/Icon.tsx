@@ -50,6 +50,9 @@ export const ICON_NAMES = [
   'pl-trash',
   'pl-wifi-off',
   'pl-floorplan',
+  'pl-room-camera',
+  'pl-play',
+  'pl-pause',
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -324,6 +327,20 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
     <>
       <rect x="3" y="4" width="18" height="16" rx="1.5" />
       <path d="M3 11h7v9M10 11h5M15 4v10h6" />
+    </>
+  ),
+  'pl-room-camera': (
+    <>
+      <rect x="2.75" y="6.5" width="13.5" height="11" rx="2" />
+      <path d="M16.25 10.25l4.75-2.5v8.5l-4.75-2.5" />
+      <circle cx="7" cy="10.25" r="0.85" fill="currentColor" stroke="none" />
+    </>
+  ),
+  'pl-play': <path d="M7 5.5l11 6.5-11 6.5z" />,
+  'pl-pause': (
+    <>
+      <rect x="6.5" y="5.5" width="3.5" height="13" rx="1" />
+      <rect x="14" y="5.5" width="3.5" height="13" rx="1" />
     </>
   ),
 };

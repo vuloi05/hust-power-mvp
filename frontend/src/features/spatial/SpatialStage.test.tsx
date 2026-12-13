@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MotionShell } from '../../components/Layout/MotionShell';
@@ -268,7 +268,7 @@ describe('SpatialStage', () => {
     const onJumpToNearestActive = vi.fn();
     renderStage({ contextualLandmark, onJumpToNearestActive }, 'vi');
 
-    expect(screen.getByText(/Chưa lắp cảm biến Hust Power/)).toBeTruthy();
+    expect(screen.getByText(/Tòa nhà này chưa có ổ cắm PowerLink/)).toBeTruthy();
     expect(screen.getByText(/Tòa nhà 9 tầng nổi kèm tầng hầm/)).toBeTruthy();
     const banner = screen.getByText(/Mã phòng đã nhận diện: C7-E301/);
     expect(banner.textContent).toBe('Mã phòng đã nhận diện: C7-E301');
@@ -279,6 +279,169 @@ describe('SpatialStage', () => {
       }),
     );
     expect(onJumpToNearestActive).toHaveBeenCalledWith(nearest.building.code);
+  });
+
+  it('R27 T1: renders synchronized side room list at floor level with bidirectional hover/focus sync and aria-live announcements', () => {
+    const d9FloorRooms = [
+      {
+        room: {
+          code: 'D9-306',
+          nameVi: 'Giảng đường D9-306',
+          nameEn: 'Lecture Hall D9-306',
+          nameJa: 'D9-306講義室',
+          buildingCode: 'D9',
+          floorNumber: 3,
+          roomProfile: 'LECTURE_TIERED' as const,
+          capacitySeats: null,
+          layoutWidth: 4,
+          layoutHeight: 6,
+          noiseLevel: 'MODERATE' as const,
+          hasNearWindow: true,
+        },
+        desks: [],
+        nearbyAvailableRooms: [],
+      },
+      {
+        room: {
+          code: 'D9-307',
+          nameVi: 'Phòng học D9-307',
+          nameEn: 'Classroom D9-307',
+          nameJa: 'D9-307教室',
+          buildingCode: 'D9',
+          floorNumber: 3,
+          roomProfile: 'CLASSROOM_COMPACT' as const,
+          capacitySeats: 60,
+          layoutWidth: 4,
+          layoutHeight: 5,
+          noiseLevel: 'QUIET' as const,
+          hasNearWindow: false,
+        },
+        desks: [],
+        nearbyAvailableRooms: [],
+      },
+    ];
+    const onSelectRoom = vi.fn();
+    renderStage(
+      {
+        level: 'floor',
+        selectedBuildingCode: 'D9',
+        selectedFloorNumber: 3,
+        floorMapRooms: d9FloorRooms,
+        onSelectRoom,
+      },
+      'vi',
+    );
+
+    const sideList = screen.getByTestId('floor-side-room-list');
+    expect(sideList).toBeTruthy();
+    const listRow = screen.getByTestId('floor-list-room-D9-306');
+    const bayBtn = screen.getByTestId('floor-room-D9-306');
+
+    fireEvent.mouseEnter(listRow);
+    expect(listRow.getAttribute('data-highlighted')).toBe('true');
+    expect(bayBtn.getAttribute('data-highlighted')).toBe('true');
+
+    fireEvent.mouseLeave(listRow);
+    fireEvent.focus(bayBtn);
+    expect(listRow.getAttribute('data-highlighted')).toBe('true');
+
+    fireEvent.click(listRow);
+    expect(onSelectRoom).toHaveBeenCalledWith('D9-306');
+
+    const liveRegion = screen.getByTestId('spatial-live-region');
+    expect(liveRegion.getAttribute('aria-live')).toBe('polite');
+    expect(liveRegion.textContent).toContain('D9');
+    expect(liveRegion.textContent).toContain('3');
+  });
+
+  it('R27 T1: renders localized in-stage recovery states for invalid building, out-of-range floor, and invalid room', () => {
+    const onBackToCampus = vi.fn();
+    const onBackToBuilding = vi.fn();
+    const onSelectFloor = vi.fn();
+
+    const badBldg = renderStage(
+      {
+        level: 'building',
+        stageError: { kind: 'building-not-found', buildingCode: 'Z99' },
+        onBackToCampus,
+      },
+      'en',
+    );
+    expect(screen.getByTestId('stage-error-building-not-found')).toBeTruthy();
+    const backCampusButtons = screen.getAllByRole('button', { name: 'Back to campus' });
+    fireEvent.click(backCampusButtons[backCampusButtons.length - 1]!);
+    expect(onBackToCampus).toHaveBeenCalledTimes(1);
+    badBldg.unmount();
+
+    const badFloor = renderStage(
+      {
+        level: 'floor',
+        selectedBuildingCode: 'D6',
+        stageError: {
+          kind: 'floor-out-of-range',
+          buildingCode: 'D6',
+          floorNumber: 9,
+          rawFloorInput: '9',
+          maxFloors: 4,
+        },
+        onSelectFloor,
+        onBackToBuilding,
+      },
+      'en',
+    );
+    expect(screen.getByTestId('stage-error-floor-out-of-range')).toBeTruthy();
+    expect(screen.getByText(/Valid floors for this building are 1 through 4/)).toBeTruthy();
+    fireEvent.click(
+      within(screen.getByTestId('stage-error-floor-out-of-range')).getByRole('button', {
+        name: 'Floor 4',
+      }),
+    );
+    expect(onSelectFloor).toHaveBeenCalledWith(4);
+    badFloor.unmount();
+
+    renderStage(
+      {
+        level: 'room',
+        selectedBuildingCode: 'D9',
+        stageError: { kind: 'room-not-found', buildingCode: 'D9', roomCode: 'D9-999' },
+        onBackToBuilding,
+      },
+      'ja',
+    );
+    expect(screen.getByTestId('stage-error-room-not-found')).toBeTruthy();
+    fireEvent.click(
+      within(screen.getByTestId('stage-error-room-not-found')).getByRole('button', {
+        name: '建物ビューへ戻る',
+      }),
+    );
+    expect(onBackToBuilding).toHaveBeenCalledTimes(1);
+  });
+
+  it('R27 T1: disables floor entrance transition immediately under prefers-reduced-motion', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    const { container } = renderStage(
+      {
+        level: 'floor',
+        selectedBuildingCode: 'D9',
+        selectedFloorNumber: 3,
+      },
+      'vi',
+    );
+    const stageEl = container.querySelector('.pl-spatial-stage');
+    expect(stageEl?.getAttribute('data-reduced-motion')).toBe('true');
+    expect(stageEl?.getAttribute('data-floor-transition')).toBe('idle');
   });
 
   it('resets ErrorBoundary via retrySeq when retrying 3D even if parent keeps viewMode="3d"', async () => {
@@ -1043,5 +1206,304 @@ describe('SpatialStage', () => {
     expect(Math.hypot(...narrowFloorCam.position)).toBeGreaterThan(
       Math.hypot(...wideFloorCam.position),
     );
+  });
+
+  it('Gate 2 [MAJOR-2]: renders room-viewonly-3d-summary in 3D mode for contextual view-only rooms', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: true,
+      contextVersion: 2,
+      reason: 'webgl-ready',
+    });
+
+    render(
+      <StrictMode>
+        <MotionShell>
+          <I18nProvider initialLanguage="vi">
+            <SpatialStage
+              level="room"
+              viewMode="3d"
+              onViewModeChange={vi.fn()}
+              buildings={HUST_DEFAULT_BUILDINGS}
+              selectedBuildingCode="B1"
+              onSelectBuilding={vi.fn()}
+              selectedFloorNumber={1}
+              onSelectFloor={vi.fn()}
+              buildingRooms={[]}
+              buildingCounters={[]}
+              selectedRoom={{
+                code: 'B1-HOI-TRUONG',
+                nameVi: 'Hội trường B1',
+                nameEn: 'B1 Auditorium',
+                nameJa: 'B1講堂',
+                buildingCode: 'B1',
+                floorNumber: 1,
+                roomProfile: 'LECTURE_TIERED',
+                capacitySeats: 1126,
+                layoutWidth: 8,
+                layoutHeight: 10,
+                noiseLevel: 'MODERATE',
+                hasNearWindow: false,
+                viewOnly: true,
+                sourceRef: 'S1',
+              }}
+              desks={[]}
+              selectedDeskId={null}
+              activeUserDeskId={null}
+              onSelectRoom={vi.fn()}
+              onSelectDesk={vi.fn()}
+              onSelectCounter={vi.fn()}
+              onBackToCampus={vi.fn()}
+              onBackToBuilding={vi.fn()}
+              onBackToFloor={vi.fn()}
+              onJumpToNearestActive={vi.fn()}
+              hasActiveDeskFilter={false}
+              isInspectorOpen
+              isLoading={false}
+            />
+          </I18nProvider>
+        </MotionShell>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByTestId('mock-canvas-3d')).toBeTruthy();
+    const summaryStrip = screen.getByTestId('room-viewonly-3d-summary');
+    expect(summaryStrip.textContent).toContain('B1-HOI-TRUONG');
+    expect(summaryStrip.textContent).toContain('1126');
+    expect(within(summaryStrip).getByTestId('room-viewonly-3d-source-summary').textContent).toBe(
+      'Nguồn: Tài liệu công khai HUST (2019), sức chứa ước tính',
+    );
+    fireEvent.click(within(summaryStrip).getByTestId('room-viewonly-3d-source-toggle'));
+    const sourceDetails = within(summaryStrip).getByTestId('room-viewonly-3d-source-details');
+    expect(sourceDetails.textContent).toContain('Bảng kiểm kê phòng học & giảng đường HUST');
+    expect(summaryStrip.querySelectorAll('a')).toHaveLength(0);
+    expect(summaryStrip.textContent).not.toMatch(/https?:\/\//i);
+  });
+
+  it('R27 Defects 2-4: announces floor room hover in aria-live, places view-only banner above stage with TQB nearest parity for C7, and shows honest empty-floor notice', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: true,
+      contextVersion: 2,
+      reason: 'webgl-ready',
+    });
+
+    const c7Rooms = [
+      {
+        room: {
+          code: 'C7-E605',
+          nameVi: 'Phòng C7-E605',
+          nameEn: 'Room C7-E605',
+          nameJa: 'C7-E605',
+          buildingCode: 'C7',
+          floorNumber: 6,
+          roomProfile: 'CLASSROOM_COMPACT' as const,
+          capacitySeats: 50,
+          layoutWidth: 4,
+          layoutHeight: 5,
+          noiseLevel: 'MODERATE' as const,
+          hasNearWindow: true,
+          viewOnly: true,
+          sourceRef: 'S6,S9',
+        },
+        desks: [],
+        nearbyAvailableRooms: [],
+        viewOnly: true,
+      },
+    ];
+
+    const onJumpToNearestActive = vi.fn();
+    const stageView = renderStage(
+      {
+        level: 'floor',
+        viewMode: '3d',
+        selectedBuildingCode: 'C7',
+        selectedFloorNumber: 6,
+        floorMapRooms: c7Rooms,
+        floorMapViewOnly: true,
+        floorMapContextualGuidance: {
+          queriedCode: 'C7',
+          buildingCode: 'C7',
+          nearestActiveBuildingCode: 'D9',
+          distanceMeters: 200,
+        },
+        onJumpToNearestActive,
+      },
+      'vi',
+    );
+
+    await screen.findByTestId('mock-canvas-3d');
+
+    const banner = screen.getByTestId('spatial-viewonly-banner');
+    const stageBody = stageView.container.querySelector('.pl-spatial-floor-layout')!;
+    // Banner appears BEFORE floor layout viewport in DOM order (above the fold)
+    expect(
+      banner.compareDocumentPosition(stageBody) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // OSM canonical nearest PowerLink building for C7 is TQB (~158.3m), overriding stale D9
+    fireEvent.click(
+      within(banner).getByRole('button', {
+        name: /Đi tới tòa TQB gần nhất \(~158\.3m\)/,
+      }),
+    );
+    expect(onJumpToNearestActive).toHaveBeenCalledWith('TQB');
+
+    const floorSidePanel = screen.getByTestId('floor-side-room-list');
+    expect(within(floorSidePanel).getByTestId('floor-side-source-summary').textContent).toBe(
+      'Nguồn: Tài liệu công khai HUST (2024–2026), sức chứa ước tính',
+    );
+
+    const sideRow = screen.getByTestId('floor-list-room-C7-E605');
+    fireEvent.mouseEnter(sideRow);
+    const liveRegion = screen.getByTestId('spatial-live-region');
+    expect(liveRegion.textContent).toContain('C7-E605');
+    expect(mockCanvasState.lastProps?.highlightedRoomCode).toBe('C7-E605');
+
+    fireEvent.mouseLeave(sideRow);
+    expect(mockCanvasState.lastProps?.highlightedRoomCode).toBeNull();
+    stageView.unmount();
+
+    // Empty view-only floor still renders side room list with honest localized notice & fallback DataSourceNote
+    renderStage(
+      {
+        level: 'floor',
+        viewMode: '2d',
+        selectedBuildingCode: 'B1',
+        selectedFloorNumber: 1,
+        floorMapRooms: [],
+        floorMapViewOnly: true,
+        floorMapMeta: {
+          floorNumber: 1,
+          functionCode: 'LABS',
+          labelVi: 'Sảnh chính & khu kỹ thuật',
+          labelEn: 'Main Lobby & Technical Zone',
+          labelJa: 'メインロビー',
+          hasVerifiedRooms: false,
+        },
+      },
+      'en',
+    );
+    const emptyPanel = screen.getByTestId('floor-side-room-list');
+    expect(within(emptyPanel).getByTestId('floor-empty-unverified-notice').textContent).toContain(
+      'No verified room data yet for this floor.',
+    );
+    expect(within(emptyPanel).getByTestId('floor-side-source-summary').textContent).toBe(
+      'Source: HUST public documents (2019–2026)',
+    );
+    fireEvent.click(within(emptyPanel).getByTestId('floor-side-source-toggle'));
+    expect(within(emptyPanel).getByTestId('floor-side-source-fallback-notice')).toBeTruthy();
+    expect(emptyPanel.querySelectorAll('a')).toHaveLength(0);
+  });
+
+  it('R27b T3: renders trilingual DataSourceNote in floor side panel across vi, en, and ja', () => {
+    const officeFloorRooms = [
+      {
+        room: {
+          code: 'C7-E605',
+          nameVi: 'Phòng C7-E605 (Văn phòng Trường SEEE)',
+          nameEn: 'Room C7-E605 (SEEE School Office)',
+          nameJa: 'C7-E605電気電子学部(SEEE)事務室',
+          buildingCode: 'C7',
+          floorNumber: 6,
+          roomProfile: 'OFFICE_LAB' as const,
+          capacitySeats: null,
+          layoutWidth: 2,
+          layoutHeight: 3,
+          noiseLevel: 'QUIET' as const,
+          hasNearWindow: true,
+          viewOnly: true,
+          sourceRef: 'S6,S9',
+        },
+        desks: [],
+        nearbyAvailableRooms: [],
+        viewOnly: true,
+      },
+    ];
+
+    const expectedSummary: Record<LanguageCode, string> = {
+      vi: 'Nguồn: Tài liệu công khai HUST (2024–2026)',
+      en: 'Source: HUST public documents (2024–2026)',
+      ja: '出典: HUST公開資料 (2024–2026)',
+    };
+
+    for (const lang of ['vi', 'en', 'ja'] as const) {
+      const view = renderStage(
+        {
+          level: 'floor',
+          viewMode: '2d',
+          selectedBuildingCode: 'C7',
+          selectedFloorNumber: 6,
+          floorMapRooms: officeFloorRooms,
+          floorMapViewOnly: true,
+        },
+        lang,
+      );
+
+      const panel = screen.getByTestId('floor-side-room-list');
+      expect(within(panel).getByTestId('floor-side-source-summary').textContent).toBe(
+        expectedSummary[lang],
+      );
+      expect(panel.querySelectorAll('a')).toHaveLength(0);
+      expect(panel.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
+      view.unmount();
+    }
+  });
+
+  it('R27b Polish Item 3: first Escape collapses expanded floor-side-source without navigating up, second Escape drills up to building', () => {
+    const onBackToBuilding = vi.fn();
+    const c7Rooms = [
+      {
+        room: {
+          code: 'C7-614M',
+          nameVi: 'Phòng C7-614M',
+          nameEn: 'Room C7-614M',
+          nameJa: 'C7-614M',
+          buildingCode: 'C7',
+          floorNumber: 6,
+          roomProfile: 'OFFICE_LAB' as const,
+          capacitySeats: null,
+          layoutWidth: 2,
+          layoutHeight: 3,
+          noiseLevel: 'QUIET' as const,
+          hasNearWindow: true,
+          viewOnly: true,
+          sourceRef: 'S6,S9',
+        },
+        desks: [],
+        nearbyAvailableRooms: [],
+        viewOnly: true,
+      },
+    ];
+
+    const { container } = renderStage(
+      {
+        level: 'floor',
+        viewMode: '2d',
+        selectedBuildingCode: 'C7',
+        selectedFloorNumber: 6,
+        floorMapRooms: c7Rooms,
+        floorMapViewOnly: true,
+        onBackToBuilding,
+      },
+      'en',
+    );
+
+    const sourceRoot = screen.getByTestId('floor-side-source');
+    const sourceToggle = screen.getByTestId('floor-side-source-toggle');
+    fireEvent.click(sourceToggle);
+    expect(sourceRoot.getAttribute('data-pl-disclosure-open')).toBe('true');
+    expect(screen.getByTestId('floor-side-source-details')).toBeTruthy();
+
+    // Simulate clicking non-focusable disclosure text, which delegates focus to <section class="pl-spatial-stage" tabIndex={-1}>.
+    const stageSection = container.querySelector('.pl-spatial-stage') as HTMLElement;
+    stageSection.focus();
+    expect(document.activeElement).toBe(stageSection);
+
+    fireEvent.keyDown(stageSection, { key: 'Escape' });
+    expect(sourceRoot.getAttribute('data-pl-disclosure-open')).toBe('false');
+    expect(screen.queryByTestId('floor-side-source-details')).toBeNull();
+    expect(document.activeElement).toBe(sourceToggle);
+    expect(onBackToBuilding).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(sourceToggle, { key: 'Escape' });
+    expect(onBackToBuilding).toHaveBeenCalledTimes(1);
   });
 });

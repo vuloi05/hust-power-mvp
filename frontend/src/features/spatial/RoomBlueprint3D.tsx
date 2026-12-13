@@ -157,6 +157,8 @@ interface SharedRoomResources {
   readonly filterRingGeo: THREE.RingGeometry;
   readonly selectedRingGeo: THREE.RingGeometry;
   readonly activeRingGeo: THREE.RingGeometry;
+  readonly cameraBeaconGeo: THREE.TorusGeometry;
+  readonly advisoryRingGeo: THREE.RingGeometry;
   readonly availCylGeo: THREE.CylinderGeometry;
   readonly availPinGeo: THREE.CylinderGeometry;
   readonly inUseBoxGeo: THREE.BoxGeometry;
@@ -202,6 +204,8 @@ interface SharedRoomResources {
   readonly selectedRingMat: THREE.MeshBasicMaterial;
   readonly activeUserRingMat: THREE.MeshBasicMaterial;
   readonly activeUserRingDimmedMat: THREE.MeshBasicMaterial;
+  readonly cameraBeaconMat: THREE.MeshBasicMaterial;
+  readonly advisoryRingMat: THREE.MeshBasicMaterial;
   readonly aisleMat: THREE.MeshBasicMaterial;
   readonly doorLeafMat: THREE.MeshStandardMaterial;
   readonly doorSwingMat: THREE.MeshBasicMaterial;
@@ -481,6 +485,30 @@ function DeskNode3D({
         resources={resources}
       />
 
+      {/* Camera-Detected 4-Channel Beacon Ring */}
+      {desk.provenance === 'CAMERA' && (
+        <mesh
+          position={[0, 0.78, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          geometry={resources.cameraBeaconGeo}
+          material={resources.cameraBeaconMat}
+          name={`desk-camera-beacon-${desk.deskCode}`}
+          userData={{ provenance: 'CAMERA', deskCode: desk.deskCode }}
+        />
+      )}
+
+      {/* Checked-In Empty Long Advisory Ring */}
+      {desk.advisoryFlag === 'CHECKED_IN_EMPTY_LONG' && (
+        <mesh
+          position={[0, 0.036, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          geometry={resources.advisoryRingGeo}
+          material={resources.advisoryRingMat}
+          name={`desk-advisory-ring-${desk.deskCode}`}
+          userData={{ advisoryFlag: 'CHECKED_IN_EMPTY_LONG', deskCode: desk.deskCode }}
+        />
+      )}
+
       {/* Filter Match Highlight Ring */}
       {hasActiveFilter && !isFilteredOut && (
         <mesh
@@ -601,6 +629,12 @@ export function RoomBlueprint3D({
       deskWidth * 0.68,
       deskWidth * 0.76,
       28,
+    );
+    const cameraBeaconGeo = new THREE.TorusGeometry(0.16, 0.03, 8, 16);
+    const advisoryRingGeo = new THREE.RingGeometry(
+      deskWidth * 0.6,
+      deskWidth * 0.67,
+      6,
     );
     const availCylGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.14, 18);
     const availPinGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.12, 8);
@@ -811,6 +845,12 @@ export function RoomBlueprint3D({
       transparent: true,
       opacity: 0.7,
     });
+    const cameraBeaconMat = new THREE.MeshBasicMaterial({
+      color: palette.powerbankReady,
+    });
+    const advisoryRingMat = new THREE.MeshBasicMaterial({
+      color: palette.outletInUse,
+    });
     const aisleMat = new THREE.MeshBasicMaterial({
       color: palette.bgGrid,
     });
@@ -853,6 +893,8 @@ export function RoomBlueprint3D({
       filterRingGeo,
       selectedRingGeo,
       activeRingGeo,
+      cameraBeaconGeo,
+      advisoryRingGeo,
       availCylGeo,
       availPinGeo,
       inUseBoxGeo,
@@ -901,6 +943,8 @@ export function RoomBlueprint3D({
       selectedRingMat,
       activeUserRingMat,
       activeUserRingDimmedMat,
+      cameraBeaconMat,
+      advisoryRingMat,
       aisleMat,
       doorLeafMat,
       doorSwingMat,
@@ -926,6 +970,8 @@ export function RoomBlueprint3D({
       filterRingGeo,
       selectedRingGeo,
       activeRingGeo,
+      cameraBeaconGeo,
+      advisoryRingGeo,
       availCylGeo,
       availPinGeo,
       inUseBoxGeo,
@@ -971,6 +1017,8 @@ export function RoomBlueprint3D({
       selectedRingMat,
       activeUserRingMat,
       activeUserRingDimmedMat,
+      cameraBeaconMat,
+      advisoryRingMat,
       aisleMat,
       doorLeafMat,
       doorSwingMat,

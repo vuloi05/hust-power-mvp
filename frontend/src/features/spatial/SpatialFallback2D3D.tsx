@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { RoomMapDetail } from '../../api/types';
+import type { BuildingFloorSummaryDto, ContextualRoomGuidance, RoomMapDetail } from '../../api/types';
 import { pickLocalizedName, useI18n } from '../../i18n';
 import { BuildingBlueprint2D } from './BuildingBlueprint2D';
 import { CampusBlueprint2D } from './CampusBlueprint2D';
@@ -32,6 +32,12 @@ export interface SpatialFallback2D3DProps {
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
   readonly floorMapRooms?: readonly RoomMapDetail[];
+  readonly floorMapMeta?: BuildingFloorSummaryDto | null;
+  readonly floorMapViewOnly?: boolean;
+  readonly floorMapContextualGuidance?: ContextualRoomGuidance | null;
+  readonly highlightedRoomCode?: string | null;
+  readonly onRoomHover?: (roomCode: string | null) => void;
+  readonly onJumpToNearestActive?: (targetBuildingCode: string) => void;
   readonly isFloorMapLoading?: boolean;
   readonly floorMapError?: string | null;
   readonly onRetryFloorMap?: () => void;
@@ -42,6 +48,8 @@ export interface SpatialFallback2D3DProps {
   readonly onSelectRoom: (roomCode: string) => void;
   readonly onSelectDesk: (deskId: number) => void;
   readonly onSelectCounter?: (counterId: number) => void;
+  readonly isCameraOpen?: boolean;
+  readonly onToggleCamera?: () => void;
   readonly ariaLabel: string;
 }
 
@@ -78,6 +86,12 @@ export function SpatialFallback2D3D({
   buildingRooms,
   buildingCounters,
   floorMapRooms = [],
+  floorMapMeta = null,
+  floorMapViewOnly = false,
+  floorMapContextualGuidance = null,
+  highlightedRoomCode = null,
+  onRoomHover,
+  onJumpToNearestActive,
   isFloorMapLoading = false,
   floorMapError = null,
   onRetryFloorMap,
@@ -88,6 +102,8 @@ export function SpatialFallback2D3D({
   onSelectRoom,
   onSelectDesk,
   onSelectCounter,
+  isCameraOpen,
+  onToggleCamera,
   ariaLabel,
 }: SpatialFallback2D3DProps) {
   const { language, t } = useI18n();
@@ -118,13 +134,20 @@ export function SpatialFallback2D3D({
       <FloorBlueprint2D
         mode={mode}
         zoomScale={zoomScale}
+        buildings={buildings}
         buildingCode={selectedBuildingCode ?? 'D9'}
         floorNumber={floorNum}
         rooms={floorMapRooms}
         counters={floorCounters}
         activeUserDeskId={activeUserDeskId}
+        floorMeta={floorMapMeta}
+        viewOnly={floorMapViewOnly}
+        contextualGuidance={floorMapContextualGuidance}
+        highlightedRoomCode={highlightedRoomCode}
+        onRoomHover={onRoomHover}
         onSelectRoom={onSelectRoom}
         onSelectCounter={onSelectCounter}
+        onJumpToNearestActive={onJumpToNearestActive}
         isLoading={isFloorMapLoading}
         errorMessage={floorMapError}
         onRetry={onRetryFloorMap}
@@ -142,6 +165,8 @@ export function SpatialFallback2D3D({
         selectedDeskId={selectedDeskId}
         activeUserDeskId={activeUserDeskId}
         onSelectDesk={onSelectDesk}
+        isCameraOpen={isCameraOpen}
+        onToggleCamera={onToggleCamera}
         ariaLabel={ariaLabel}
       />
     );
