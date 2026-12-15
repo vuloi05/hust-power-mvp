@@ -17,6 +17,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 import vn.edu.hust.powerlink.common.exception.ProblemResponseWriter;
+import vn.edu.hust.powerlink.vision.VisionPaths;
 
 public class BearerAuthFilter extends OncePerRequestFilter {
 
@@ -54,6 +55,11 @@ public class BearerAuthFilter extends OncePerRequestFilter {
         this.appUserRepository = appUserRepository;
         this.staffUserRepository = staffUserRepository;
         this.problemResponseWriter = problemResponseWriter;
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return VisionPaths.isInternalVisionPath(request.getRequestURI());
     }
 
     @Override
@@ -258,6 +264,7 @@ public class BearerAuthFilter extends OncePerRequestFilter {
                 || requestUri.startsWith(DESKS_PREFIX)
                 || requestUri.startsWith(HOLDS_PREFIX)
                 || requestUri.startsWith(LOANS_PREFIX)
-                || requestUri.startsWith(STUDENTS_PREFIX));
+                || requestUri.startsWith(STUDENTS_PREFIX)
+                || VisionPaths.isRoomVisionPublicPath(requestUri));
     }
 }

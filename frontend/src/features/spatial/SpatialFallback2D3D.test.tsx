@@ -270,10 +270,10 @@ describe('SpatialFallback2D3D', () => {
     expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 
-  it('renders Level 2 building floor cutaway with counters and rooms', () => {
+  it('renders Level 2 building floor cutaway with floor-first controls, zero desks, and room preview pills', () => {
     const onSelectFloor = vi.fn();
     const onSelectRoom = vi.fn();
-    renderFallback({
+    const { container } = renderFallback({
       level: 'building',
       selectedBuildingCode: 'D9',
       selectedFloorNumber: 3,
@@ -283,12 +283,85 @@ describe('SpatialFallback2D3D', () => {
 
     expect(screen.getByText(/D9-T1/)).toBeTruthy();
     expect(screen.getByText(/8\/10/)).toBeTruthy();
+    expect(container.querySelectorAll('.pl-bp-floor-desk-strip')).toHaveLength(0);
 
     fireEvent.click(screen.getByRole('button', { name: /Tầng 1/ }));
     expect(onSelectFloor).toHaveBeenCalledWith(1);
 
-    fireEvent.click(screen.getByRole('button', { name: /D9-306/ }));
-    expect(onSelectRoom).toHaveBeenCalledWith('D9-306');
+    fireEvent.click(screen.getByRole('button', { name: /Tầng 3/ }));
+    expect(onSelectFloor).toHaveBeenCalledWith(3);
+
+    expect(container.querySelector('[data-room-code="D9-306"]')).not.toBeNull();
+    expect(onSelectRoom).not.toHaveBeenCalled();
+  });
+
+  it('R27 T1+T2: renders isolated FloorBlueprint2D with zero desk strips, unverified contextual floor notice, and nullable capacitySeats view-only room', () => {
+    const onJumpToNearestActive = vi.fn();
+    const floorView = renderFallback({
+      level: 'floor',
+      selectedBuildingCode: 'D9',
+      selectedFloorNumber: 3,
+      floorMapRooms: [
+        {
+          room: makeRoomDetail({ code: 'D9-306', capacitySeats: null }),
+          desks: SAMPLE_DESKS,
+          nearbyAvailableRooms: [],
+        },
+      ],
+    });
+    expect(floorView.container.querySelectorAll('.pl-bp-floor-desk-strip')).toHaveLength(0);
+    expect(screen.getByTestId('floor-room-D9-306')).toBeTruthy();
+    floorView.unmount();
+
+    const unverifiedView = renderFallback({
+      level: 'floor',
+      selectedBuildingCode: 'C7',
+      selectedFloorNumber: 2,
+      floorMapRooms: [],
+      floorMapViewOnly: true,
+      floorMapMeta: {
+        floorNumber: 2,
+        functionCode: 'LABS',
+        labelVi: 'Phòng thí nghiệm tự động hóa',
+        labelEn: 'Automation Labs',
+        labelJa: '自動化実験室',
+        hasVerifiedRooms: false,
+      },
+      floorMapContextualGuidance: {
+        queriedCode: 'C7',
+        buildingCode: 'C7',
+        nearestActiveBuildingCode: 'D9',
+        distanceMeters: 200,
+      },
+      onJumpToNearestActive,
+    });
+    expect(unverifiedView.container.querySelector('[data-testid="floor-unverified-state"]')).not.toBeNull();
+    expect(screen.getByText('Chưa có dữ liệu phòng đã xác minh')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Đi tới tòa TQB gần nhất \(~158\.3m\)/ }));
+    expect(onJumpToNearestActive).toHaveBeenCalledWith('TQB');
+    unverifiedView.unmount();
+
+    const viewOnlyRoomView = renderFallback({
+      level: 'room',
+      selectedBuildingCode: 'B1',
+      selectedRoom: makeRoomDetail({
+        code: 'B1-HOI-TRUONG',
+        buildingCode: 'B1',
+        roomProfile: 'AUDITORIUM',
+        capacitySeats: null,
+        viewOnly: true,
+        sourceRef: 'S1',
+      }),
+      desks: [],
+    });
+    expect(screen.getByTestId('room-viewonly-blueprint')).toBeTruthy();
+    expect(screen.getByTestId('room-capacity-unknown')).toBeTruthy();
+    expect(screen.getByTestId('room-blueprint-source-summary').textContent).toBe(
+      'Nguồn: Tài liệu công khai HUST (2019)',
+    );
+    expect(viewOnlyRoomView.container.querySelectorAll('a')).toHaveLength(0);
+    expect(viewOnlyRoomView.container.textContent).not.toMatch(/https?:\/\//i);
+    expect(viewOnlyRoomView.container.querySelectorAll('.pl-desk-tile')).toHaveLength(0);
   });
 
   it('renders Level 3 room blueprints across all 4 profiles and 4-channel desk cues', () => {

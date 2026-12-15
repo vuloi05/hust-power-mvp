@@ -34,6 +34,7 @@ function chooseSelectOption(triggerLabel: string | RegExp, optionName: string | 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   Reflect.deleteProperty(document, 'visibilityState');
   window.localStorage.clear();
@@ -147,6 +148,28 @@ function mockWorkspaceFetch() {
       const parsed = new URL(url, 'http://localhost');
       const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
       const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      const floorRoom =
+        buildingCode === 'TC'
+          ? {
+              ...MOCK_D9_ROOMS[0],
+              code: 'TC-204',
+              nameVi: 'Phòng tự học TC-204',
+              nameEn: 'Study Room TC-204',
+              nameJa: '自習室 TC-204',
+              buildingCode: 'TC',
+              floorNumber,
+            }
+          : buildingCode === 'TQB'
+            ? {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber,
+              }
+            : { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber };
       return new Response(
         JSON.stringify({
           buildingCode,
@@ -155,7 +178,7 @@ function mockWorkspaceFetch() {
           previewNextShift: false,
           rooms: [
             {
-              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              room: floorRoom,
               desks: [
                 {
                   id: 501,
@@ -182,10 +205,21 @@ function mockWorkspaceFetch() {
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
-    if (url.includes('/api/v1/rooms/D9-306/map')) {
+    if (url.includes('/api/v1/rooms/D9-306/map') || url.includes('/api/v1/rooms/TQB-301/map')) {
+      const isTqb = url.includes('TQB-301');
       return new Response(
         JSON.stringify({
-          room: MOCK_D9_ROOMS[0],
+          room: isTqb
+            ? {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber: 3,
+              }
+            : MOCK_D9_ROOMS[0],
           desks: [
             {
               id: 501,
@@ -253,6 +287,24 @@ function mockWorkspaceFetch() {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (buildingCode === 'TQB' && !query) {
+        return new Response(
+          JSON.stringify({
+            rooms: [
+              {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber: 3,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -288,7 +340,7 @@ function renderOutletMap(options?: { readonly strictMode?: boolean }) {
 }
 
 describe('OutletMapWorkspace M3 behaviors', () => {
-  it('Bug #3: clears searchInput and searchQuery atomically when jumping C7 -> D9 and syncs URL to /map/D9 and /map/D9/D9-306', async () => {
+  it('Bug #3: clears searchInput and searchQuery atomically when jumping C7 -> TQB and syncs URL to /map/TQB and /map/TQB/TQB-301', async () => {
     vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
       supported: false,
       contextVersion: null,
@@ -303,25 +355,29 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     fireEvent.change(searchInput, { target: { value: 'C7-E301' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
 
-    const jumpBtn = await screen.findByRole('button', { name: /Đi tới tòa D9 gần nhất/ });
+    const jumpBtn = await screen.findByRole('button', { name: /Đi tới tòa TQB gần nhất/ });
     fireEvent.click(jumpBtn);
 
     await waitFor(() => {
       expect(searchInput.value).toBe('');
-      expect(window.location.pathname).toBe('/map/D9');
-      expect(screen.getAllByRole('button', { name: /D9-306/ }).length).toBeGreaterThan(0);
+      expect(window.location.pathname).toBe('/map/TQB');
+      expect(document.querySelector('[data-room-code="TQB-301"]')).not.toBeNull();
     });
 
-    const d9FetchesWithoutQuery = fetchSpy.mock.calls.filter(([input]) => {
+    const tqbFetchesWithoutQuery = fetchSpy.mock.calls.filter(([input]) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      return url.includes('/api/v1/rooms?') && url.includes('buildingCode=D9') && !url.includes('query=');
+      return url.includes('/api/v1/rooms?') && url.includes('buildingCode=TQB') && !url.includes('query=');
     });
-    expect(d9FetchesWithoutQuery.length).toBeGreaterThanOrEqual(1);
+    expect(tqbFetchesWithoutQuery.length).toBeGreaterThanOrEqual(1);
 
-    // Drill down to room and verify /map/D9/D9-306 URL sync
-    fireEvent.click(screen.getAllByRole('button', { name: /D9-306/ })[0]!);
+    // Floor-first drill-down: click Floor 3 -> Floor Focus -> click room TQB-301 -> /map/TQB/TQB-301
+    fireEvent.click(screen.getAllByRole('button', { name: /Tầng 3/ })[0]!);
     await waitFor(() => {
-      expect(window.location.pathname).toBe('/map/D9/D9-306');
+      expect(window.location.pathname).toBe('/map/TQB/floor/3');
+    });
+    fireEvent.click((await screen.findAllByRole('button', { name: /TQB-301/ }))[0]!);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/TQB/TQB-301');
     });
   });
 
@@ -368,7 +424,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     fireEvent.change(searchInput, { target: { value: 'C7-E301' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
 
-    await screen.findByRole('button', { name: /Đi tới tòa D9 gần nhất/ });
+    await screen.findByRole('button', { name: /Đi tới tòa TQB gần nhất/ });
 
     // Simulate browser Back/Forward navigation to /map/D9
     window.history.pushState(null, '', '/map/D9');
@@ -376,7 +432,8 @@ describe('OutletMapWorkspace M3 behaviors', () => {
 
     await waitFor(() => {
       expect(searchInput.value).toBe('');
-      expect(screen.getAllByRole('button', { name: /D9-306/ }).length).toBeGreaterThan(0);
+      expect(document.querySelector('[data-spatial-level="building"]')).not.toBeNull();
+      expect(document.querySelector('[data-room-code="D9-306"]')).not.toBeNull();
     });
 
     const d9FetchesWithoutQuery = fetchSpy.mock.calls.filter(([input]) => {
@@ -401,14 +458,17 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     fireEvent.change(searchInput, { target: { value: 'C7-E301' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
 
-    await screen.findByRole('button', { name: /Đi tới tòa D9 gần nhất/ });
+    await screen.findByRole('button', { name: /Đi tới tòa TQB gần nhất/ });
 
+    // Return to campus and click contextual building C7 from campus schematic to clear searchQuery
+    fireEvent.click(screen.getByRole('button', { name: 'Về toàn khuôn viên' }));
     const c7Btn = container.querySelector('.pl-bp-building-btn[data-building-code="C7"]') as HTMLButtonElement;
     expect(c7Btn).not.toBeNull();
     fireEvent.click(c7Btn);
 
     await waitFor(() => {
       expect(searchInput.value).toBe('');
+      expect(window.location.pathname).toBe('/map/C7');
     });
 
     const callCountBeforeFilter = fetchSpy.mock.calls.length;
@@ -445,13 +505,13 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     fireEvent.change(searchInput, { target: { value: 'C7-E301' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
 
-    const jumpBtn = await screen.findByRole('button', { name: /Đi tới tòa D9 gần nhất/ });
+    const jumpBtn = await screen.findByRole('button', { name: /Đi tới tòa TQB gần nhất/ });
     fireEvent.click(jumpBtn);
 
     await waitFor(() => {
-      expect(window.location.pathname).toBe('/map/D9');
+      expect(window.location.pathname).toBe('/map/TQB');
       expect(searchInput.value).toBe('');
-      expect(screen.getAllByRole('button', { name: /D9-306/ }).length).toBeGreaterThan(0);
+      expect(document.querySelector('[data-room-code="TQB-301"]')).not.toBeNull();
     });
 
     const callCountBeforePop = fetchSpy.mock.calls.length;
@@ -467,7 +527,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
         .filter((url) => url.includes('/api/v1/rooms'));
       expect(
         postPopRoomCalls.some(
-          (url) => !url.includes('buildingCode=D9') && !url.includes('query='),
+          (url) => !url.includes('buildingCode=TQB') && !url.includes('query='),
         ),
       ).toBe(true);
     });
@@ -485,7 +545,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
       expect(postFilterCalls.length).toBeGreaterThanOrEqual(1);
       for (const url of postFilterCalls) {
         expect(url).toContain('onlyAvailable=true');
-        expect(url).not.toContain('buildingCode=D9');
+        expect(url).not.toContain('buildingCode=TQB');
         expect(url).not.toContain('query=');
       }
     });
@@ -503,14 +563,14 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     renderOutletMap();
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /D9-306/ })).toBeTruthy();
+      expect(document.querySelector('[data-room-code="D9-306"]')).not.toBeNull();
     });
 
     const searchInput = (await screen.findByLabelText('Tìm nhanh mã phòng')) as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: 'C7-E301' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
 
-    await screen.findByRole('button', { name: /Đi tới tòa D9 gần nhất/ });
+    await screen.findByRole('button', { name: /Đi tới tòa TQB gần nhất/ });
     expect(searchInput.value).toBe('C7-E301');
 
     const callCountBeforePop = fetchSpy.mock.calls.length;
@@ -519,7 +579,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
 
     await waitFor(() => {
       expect(searchInput.value).toBe('');
-      expect(screen.queryByRole('button', { name: /Đi tới tòa D9 gần nhất/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Đi tới tòa TQB gần nhất/ })).toBeNull();
       expect(document.querySelector('[data-spatial-level="campus"]')).not.toBeNull();
       const postPopRoomCalls = fetchSpy.mock.calls
         .slice(callCountBeforePop)
@@ -566,7 +626,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
     await waitFor(() => {
       const stageRegion = container.querySelector('[data-spatial-level]');
       expect(stageRegion?.getAttribute('data-spatial-level')).toBe('building');
-      expect(screen.getAllByRole('button', { name: /D9-306/ }).length).toBeGreaterThan(0);
+      expect(document.querySelector('[data-room-code="D9-306"]')).not.toBeNull();
     });
 
     const d9Fetches = fetchSpy.mock.calls.filter(([input]) => {
@@ -908,6 +968,28 @@ describe('OutletMapWorkspace M3 behaviors', () => {
       const parsed = new URL(url, 'http://localhost');
       const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
       const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      const floorRoom =
+        buildingCode === 'TC'
+          ? {
+              ...MOCK_D9_ROOMS[0],
+              code: 'TC-204',
+              nameVi: 'Phòng tự học TC-204',
+              nameEn: 'Study Room TC-204',
+              nameJa: '自習室 TC-204',
+              buildingCode: 'TC',
+              floorNumber,
+            }
+          : buildingCode === 'TQB'
+            ? {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber,
+              }
+            : { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber };
       return new Response(
         JSON.stringify({
           buildingCode,
@@ -916,7 +998,7 @@ describe('OutletMapWorkspace M3 behaviors', () => {
           previewNextShift: false,
           rooms: [
             {
-              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              room: floorRoom,
               desks: [
                 {
                   id: 501,
@@ -1277,6 +1359,28 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
       const parsed = new URL(url, 'http://localhost');
       const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
       const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      const floorRoom =
+        buildingCode === 'TC'
+          ? {
+              ...MOCK_D9_ROOMS[0],
+              code: 'TC-204',
+              nameVi: 'Phòng tự học TC-204',
+              nameEn: 'Study Room TC-204',
+              nameJa: '自習室 TC-204',
+              buildingCode: 'TC',
+              floorNumber,
+            }
+          : buildingCode === 'TQB'
+            ? {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber,
+              }
+            : { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber };
       return new Response(
         JSON.stringify({
           buildingCode,
@@ -1285,7 +1389,7 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           previewNextShift: false,
           rooms: [
             {
-              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              room: floorRoom,
               desks: [
                 {
                   id: 501,
@@ -1451,6 +1555,28 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
       const parsed = new URL(url, 'http://localhost');
       const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
       const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      const floorRoom =
+        buildingCode === 'TC'
+          ? {
+              ...MOCK_D9_ROOMS[0],
+              code: 'TC-204',
+              nameVi: 'Phòng tự học TC-204',
+              nameEn: 'Study Room TC-204',
+              nameJa: '自習室 TC-204',
+              buildingCode: 'TC',
+              floorNumber,
+            }
+          : buildingCode === 'TQB'
+            ? {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber,
+              }
+            : { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber };
       return new Response(
         JSON.stringify({
           buildingCode,
@@ -1459,7 +1585,7 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           previewNextShift: false,
           rooms: [
             {
-              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              room: floorRoom,
               desks: [
                 {
                   id: 501,
@@ -1786,6 +1912,28 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
       const parsed = new URL(url, 'http://localhost');
       const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
       const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      const floorRoom =
+        buildingCode === 'TC'
+          ? {
+              ...MOCK_D9_ROOMS[0],
+              code: 'TC-204',
+              nameVi: 'Phòng tự học TC-204',
+              nameEn: 'Study Room TC-204',
+              nameJa: '自習室 TC-204',
+              buildingCode: 'TC',
+              floorNumber,
+            }
+          : buildingCode === 'TQB'
+            ? {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber,
+              }
+            : { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber };
       return new Response(
         JSON.stringify({
           buildingCode,
@@ -1794,7 +1942,7 @@ describe('OutletMapWorkspace Item 5: shift boundary timer & visibility refresh',
           previewNextShift: false,
           rooms: [
             {
-              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              room: floorRoom,
               desks: [
                 {
                   id: 501,
@@ -2252,6 +2400,28 @@ describe('F1 OutletMapWorkspace cache revalidation', () => {
       const parsed = new URL(url, 'http://localhost');
       const buildingCode = parsed.searchParams.get('buildingCode') ?? 'D9';
       const floorNumber = Number(parsed.searchParams.get('floorNumber') ?? '3');
+      const floorRoom =
+        buildingCode === 'TC'
+          ? {
+              ...MOCK_D9_ROOMS[0],
+              code: 'TC-204',
+              nameVi: 'Phòng tự học TC-204',
+              nameEn: 'Study Room TC-204',
+              nameJa: '自習室 TC-204',
+              buildingCode: 'TC',
+              floorNumber,
+            }
+          : buildingCode === 'TQB'
+            ? {
+                ...MOCK_D9_ROOMS[0],
+                code: 'TQB-301',
+                nameVi: 'Phòng đọc TQB-301',
+                nameEn: 'Reading Room TQB-301',
+                nameJa: '閲覧室 TQB-301',
+                buildingCode: 'TQB',
+                floorNumber,
+              }
+            : { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber };
       return new Response(
         JSON.stringify({
           buildingCode,
@@ -2260,7 +2430,7 @@ describe('F1 OutletMapWorkspace cache revalidation', () => {
           previewNextShift: false,
           rooms: [
             {
-              room: { ...MOCK_D9_ROOMS[0], buildingCode, floorNumber },
+              room: floorRoom,
               desks: [
                 {
                   id: 501,
@@ -2516,7 +2686,7 @@ describe('R5 OutletMapWorkspace Level 2 floor & building filter sync', () => {
     await waitFor(() => {
       const stageRegion = container.querySelector('[data-spatial-level]');
       expect(stageRegion?.getAttribute('data-spatial-level')).toBe('building');
-      expect(screen.getAllByRole('button', { name: /TC-204/ }).length).toBeGreaterThan(0);
+      expect(document.querySelector('[data-room-code="TC-204"]')).not.toBeNull();
     });
 
     expect(screen.queryByText('Đang chọn')).toBeNull();
@@ -2574,7 +2744,7 @@ describe('R5 OutletMapWorkspace Level 2 floor & building filter sync', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/map/TC');
       expect(container.querySelector('[data-spatial-level="building"]')).not.toBeNull();
-      expect(screen.getAllByRole('button', { name: /TC-204/ }).length).toBeGreaterThan(0);
+      expect(document.querySelector('[data-room-code="TC-204"]')).not.toBeNull();
     });
     expect(screen.queryByText('Đang chọn')).toBeNull();
     expect(container.querySelectorAll('.pl-spatial-floor-btn[aria-pressed="true"]').length).toBe(0);
@@ -2633,5 +2803,1469 @@ describe('R5 OutletMapWorkspace Level 2 floor & building filter sync', () => {
     expect(postClearRoomCalls.some((url) => url.includes('minFreePorts='))).toBe(false);
     expect(postClearRoomCalls.some((url) => url.includes('outletType='))).toBe(false);
     expect(postClearRoomCalls.some((url) => url.includes('onlyAvailable='))).toBe(false);
+  });
+
+  it('R27 T2: drills all 14 contextual view-only buildings into cutaway with localized banner, floor functions, and 1-tap PowerLink jump', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 1,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        const enriched = HUST_DEFAULT_BUILDINGS.map((b) =>
+          b.code === 'C7'
+            ? {
+                ...b,
+                viewOnly: true,
+                floorFunctions: [
+                  {
+                    floorNumber: 6,
+                    functionCode: 'LAB',
+                    labelVi: 'Phòng thí nghiệm điều khiển & tự động hóa',
+                    labelEn: 'Control & Automation Labs',
+                    labelJa: '制御・自動化実験室',
+                    hasVerifiedRooms: true,
+                  },
+                ],
+              }
+            : { ...b, viewOnly: !b.powerLinkEnabled },
+        );
+        return new Response(JSON.stringify(enriched), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+        return new Response(
+          JSON.stringify({
+            buildingCode: 'C7',
+            floorNumber: 2,
+            viewOnly: true,
+            floorMeta: {
+              floorNumber: 2,
+              functionCode: 'LECTURE',
+              labelVi: 'Giảng đường & phòng học',
+              labelEn: 'Lecture Halls',
+              labelJa: '講義室',
+              hasVerifiedRooms: false,
+            },
+            contextualGuidance: {
+              queriedCode: 'C7',
+              buildingCode: 'C7',
+              nearestActiveBuildingCode: 'D9',
+              distanceMeters: 200,
+              walkMinutes: 3,
+            },
+            rooms: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ rooms: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    window.history.replaceState(null, '', '/map');
+    const { container } = renderOutletMap();
+
+    const c7Btn = (await screen.findByRole('button', { name: /C7 —/ })) as HTMLButtonElement;
+    fireEvent.click(c7Btn);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/C7');
+      expect(container.querySelector('[data-spatial-level="building"]')).not.toBeNull();
+      expect(screen.getByText(/Tòa nhà này chưa có ổ cắm PowerLink/)).toBeTruthy();
+      expect(screen.getByTestId('floor-fn-6').textContent).toContain(
+        'Phòng thí nghiệm điều khiển & tự động hóa',
+      );
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Tầng 2/ })[0]!);
+    expect(await screen.findByTestId('floor-unverified-state')).toBeTruthy();
+    expect(screen.getByText('Chưa có dữ liệu phòng đã xác minh')).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Đi tới tòa TQB gần nhất/ })[0]!);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/TQB');
+    });
+  });
+
+  it('R27 T2: handles D3,5-201 search/URL routing, nullable capacitySeats view-only room card, and excludedViewOnlyCount filter explanation', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 1,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/D3-5-201/map')) {
+        return new Response(
+          JSON.stringify({
+            viewOnly: true,
+            contextualGuidance: {
+              queriedCode: 'D3-5-201',
+              buildingCode: 'D3-5',
+              nearestActiveBuildingCode: 'D9',
+              distanceMeters: 96,
+              walkMinutes: 2,
+            },
+            room: {
+              code: 'D3-5-201',
+              nameVi: 'Phòng học D3,5-201',
+              nameEn: 'Classroom D3,5-201',
+              nameJa: 'D3,5-201講義室',
+              buildingCode: 'D3-5',
+              floorNumber: 2,
+              roomProfile: 'CLASSROOM_COMPACT',
+              capacitySeats: null,
+              layoutWidth: 4,
+              layoutHeight: 5,
+              noiseLevel: 'MODERATE',
+              hasNearWindow: false,
+              viewOnly: true,
+              sourceRef: 'S1,S2',
+            },
+            desks: [],
+            nearbyAvailableRooms: [MOCK_D9_ROOMS[0]],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms')) {
+        const parsed = new URL(url, 'http://localhost');
+        const query = parsed.searchParams.get('query');
+        const onlyAvailable = parsed.searchParams.get('onlyAvailable');
+        if (query === 'D3-5-201') {
+          return new Response(
+            JSON.stringify({
+              rooms: [
+                {
+                  code: 'D3-5-201',
+                  nameVi: 'Phòng học D3,5-201',
+                  nameEn: 'Classroom D3,5-201',
+                  nameJa: 'D3,5-201講義室',
+                  buildingCode: 'D3-5',
+                  floorNumber: 2,
+                  roomProfile: 'CLASSROOM_COMPACT',
+                  capacitySeats: null,
+                  layoutWidth: 4,
+                  layoutHeight: 5,
+                  noiseLevel: 'MODERATE',
+                  hasNearWindow: false,
+                  viewOnly: true,
+                  sourceRef: 'S1,S2',
+                },
+              ],
+              excludedViewOnlyCount: 0,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            rooms: MOCK_D9_ROOMS,
+            excludedViewOnlyCount: onlyAvailable === 'true' ? 6 : 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    window.history.replaceState(null, '', '/map');
+    renderOutletMap();
+
+    fireEvent.click(await screen.findByRole('checkbox'));
+    expect(await screen.findByTestId('viewonly-excluded-notice')).toBeTruthy();
+    expect(screen.getByText(/Đã ẩn 6 phòng chỉ xem/)).toBeTruthy();
+
+    const searchInput = (await screen.findByLabelText('Tìm nhanh mã phòng')) as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'D3,5-201' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
+
+    const blueprintCard = await screen.findByTestId('room-viewonly-blueprint');
+    const viewOnlyInspector = screen.getByTestId('viewonly-room-inspector');
+    expect(blueprintCard).toBeTruthy();
+    expect(viewOnlyInspector).toBeTruthy();
+    expect(screen.getByTestId('room-capacity-unknown')).toBeTruthy();
+    expect(screen.getByTestId('room-blueprint-source-summary').textContent).toBe(
+      'Nguồn: Tài liệu công khai HUST (2016–2019)',
+    );
+    expect(screen.getByTestId('viewonly-room-source-summary').textContent).toBe(
+      'Nguồn: Tài liệu công khai HUST (2016–2019)',
+    );
+    expect(blueprintCard.querySelectorAll('a')).toHaveLength(0);
+    expect(viewOnlyInspector.querySelectorAll('a')).toHaveLength(0);
+    expect(window.location.pathname).toBe('/map/D3-5/D3-5-201');
+  });
+
+  it('R27 T1: shows localized in-stage recovery on invalid buildingCode, out-of-range D6 floor 5, and 404 roomCode', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 1,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/D9-999/map')) {
+        return new Response(
+          JSON.stringify({ code: 'RESOURCE_NOT_FOUND', status: 404, detail: 'Room not found' }),
+          { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return new Response(JSON.stringify({ rooms: MOCK_D9_ROOMS }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    window.history.replaceState(null, '', '/map/Z99');
+    const badBldg = renderOutletMap();
+    expect(await screen.findByTestId('stage-error-building-not-found')).toBeTruthy();
+    badBldg.unmount();
+
+    window.history.replaceState(null, '', '/map/D6/floor/5');
+    const badFloor = renderOutletMap();
+    expect(await screen.findByTestId('stage-error-floor-out-of-range')).toBeTruthy();
+    expect(screen.getByText(/từ tầng 1 đến tầng 4/)).toBeTruthy();
+    badFloor.unmount();
+
+    window.history.replaceState(null, '', '/map/D9/D9-999');
+    renderOutletMap();
+    expect(await screen.findByTestId('stage-error-room-not-found')).toBeTruthy();
+  });
+
+  it('Gate 2 [MAJOR-1]: lists all 14 buildings in OutletFilterBar and keeps selected contextual building visible on /map/C7/floor/6', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 1,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+        return new Response(
+          JSON.stringify({
+            buildingCode: 'C7',
+            floorNumber: 6,
+            viewOnly: true,
+            hasVerifiedRooms: true,
+            floorMeta: {
+              floorNumber: 6,
+              labelVi: 'Phòng thí nghiệm & nghiên cứu',
+              labelEn: 'Research & labs',
+              labelJa: '研究室',
+              roomCount: 1,
+              verifiedRoomCount: 1,
+              counterCount: 0,
+              hasVerifiedRooms: true,
+            },
+            rooms: [
+              {
+                room: {
+                  code: 'C7-614M',
+                  nameVi: 'Phòng máy C7-614M',
+                  nameEn: 'Lab C7-614M',
+                  nameJa: 'C7-614M',
+                  buildingCode: 'C7',
+                  floorNumber: 6,
+                  roomProfile: 'CLASSROOM_COMPACT',
+                  capacitySeats: null,
+                  layoutWidth: 4,
+                  layoutHeight: 6,
+                  noiseLevel: 'QUIET',
+                  hasNearWindow: false,
+                  viewOnly: true,
+                  freePorts: null,
+                  totalPorts: null,
+                },
+                desks: [],
+                viewOnly: true,
+              },
+            ],
+            contextualGuidance: {
+              buildingCode: 'C7',
+              queriedCode: 'C7-614M',
+              nearestActiveBuildingCode: 'D9',
+              distanceMeters: 210,
+              walkMinutes: 3,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ rooms: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    window.history.replaceState(null, '', '/map/C7/floor/6');
+    renderOutletMap();
+
+    const buildingSelect = await screen.findByRole('combobox', { name: 'Tòa nhà' });
+    await waitFor(() => {
+      expect(buildingSelect.textContent).toContain('C7');
+      expect(buildingSelect.textContent).toContain('Chỉ xem');
+    });
+
+    fireEvent.click(buildingSelect);
+    const listbox = document.body.querySelector('[role="listbox"][data-pl-select-open="true"]') as HTMLElement;
+    expect(listbox).not.toBeNull();
+    const labels = within(listbox)
+      .getAllByRole('option')
+      .map((o) => o.textContent ?? '');
+    expect(labels.length).toBeGreaterThanOrEqual(15);
+    expect(labels).toContain('D9');
+    expect(labels).toContain('C7 — Chỉ xem');
+    expect(labels).toContain('B1 — Chỉ xem');
+    expect(labels).toContain('D3-5 — Chỉ xem');
+
+    const b1Option = within(listbox).getByRole('option', { name: 'B1 — Chỉ xem' });
+    fireEvent.click(b1Option);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/B1');
+      const banners = screen.getAllByTestId('spatial-viewonly-banner');
+      expect(banners.some((el) => el.textContent?.includes('B1'))).toBe(true);
+    });
+  });
+
+  it('Gate 2 [MAJOR-2 & MINOR-1]: sets has-inspector-open and has-desk-selected on .pl-ws-outlet-grid for view-only room and suppresses room-estimated-badge', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 1,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/rooms/B1-HOI-TRUONG/map')) {
+        return new Response(
+          JSON.stringify({
+            room: {
+              code: 'B1-HOI-TRUONG',
+              nameVi: 'Hội trường C2 / B1',
+              nameEn: 'B1 Auditorium',
+              nameJa: 'B1講堂',
+              buildingCode: 'B1',
+              floorNumber: 1,
+              roomProfile: 'LECTURE_TIERED',
+              capacitySeats: 1126,
+              layoutWidth: 8,
+              layoutHeight: 10,
+              noiseLevel: 'MODERATE',
+              hasNearWindow: false,
+              isEstimated: true,
+              viewOnly: true,
+              sourceRef: 'S1',
+              freePorts: null,
+              totalPorts: null,
+            },
+            desks: [],
+            nearbyAvailableRooms: [],
+            viewOnly: true,
+            contextualGuidance: {
+              buildingCode: 'B1',
+              queriedCode: 'B1-HOI-TRUONG',
+              nearestActiveBuildingCode: 'D9',
+              distanceMeters: 220,
+              walkMinutes: 3,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ rooms: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    window.history.replaceState(null, '', '/map/B1/B1-HOI-TRUONG');
+    const { container } = renderOutletMap();
+
+    const inspector = await screen.findByTestId('viewonly-room-inspector');
+    expect(inspector).toBeTruthy();
+    expect(within(inspector).getByTestId('viewonly-room-source-summary').textContent).toBe(
+      'Nguồn: Tài liệu công khai HUST (2019), sức chứa ước tính',
+    );
+    expect(inspector.querySelectorAll('a')).toHaveLength(0);
+    const grid = container.querySelector('.pl-ws-outlet-grid') as HTMLElement;
+    expect(grid.classList.contains('has-inspector-open')).toBe(true);
+    expect(grid.classList.contains('has-desk-selected')).toBe(true);
+    expect(screen.queryByTestId('room-estimated-badge')).toBeNull();
+  });
+
+  it('R27 Defect 3 & 5: keeps TQB nearest parity across C7 building/floor/room views and switches building filter cleanly on cross-building search', async () => {
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const roomFetchUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/shifts/current')) {
+        return new Response(
+          JSON.stringify({
+            currentShift: {
+              id: 1,
+              code: 'CA_2',
+              nameVi: 'Ca 2',
+              nameEn: 'Shift 2',
+              nameJa: '2限',
+              startTime: '09:20',
+              endTime: '11:50',
+              active: true,
+            },
+            allShifts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/topology/buildings')) {
+        return new Response(JSON.stringify(HUST_DEFAULT_BUILDINGS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (
+        url.includes('/api/v1/rooms/D3-5-201/map') ||
+        url.includes('/api/v1/rooms/D3,5-201/map') ||
+        url.includes('/api/v1/rooms/D3%2C5-201/map')
+      ) {
+        return new Response(
+          JSON.stringify({
+            room: {
+              code: 'D3-5-201',
+              nameVi: 'Phòng D3,5-201',
+              nameEn: 'Room D3,5-201',
+              nameJa: 'D3,5-201',
+              buildingCode: 'D3-5',
+              floorNumber: 2,
+              roomProfile: 'CLASSROOM_COMPACT',
+              capacitySeats: 60,
+              layoutWidth: 4,
+              layoutHeight: 5,
+              noiseLevel: 'MODERATE',
+              hasNearWindow: true,
+              viewOnly: true,
+            },
+            desks: [],
+            nearbyAvailableRooms: [],
+            viewOnly: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms/C7-E605/map')) {
+        return new Response(
+          JSON.stringify({
+            room: {
+              code: 'C7-E605',
+              nameVi: 'Phòng C7-E605',
+              nameEn: 'Room C7-E605',
+              nameJa: 'C7-E605',
+              buildingCode: 'C7',
+              floorNumber: 6,
+              roomProfile: 'CLASSROOM_COMPACT',
+              capacitySeats: 60,
+              layoutWidth: 4,
+              layoutHeight: 5,
+              noiseLevel: 'MODERATE',
+              hasNearWindow: true,
+              viewOnly: true,
+            },
+            desks: [],
+            nearbyAvailableRooms: [],
+            viewOnly: true,
+            contextualGuidance: {
+              queriedCode: 'C7-E605',
+              buildingCode: 'C7',
+              nearestActiveBuildingCode: 'D9',
+              distanceMeters: 200,
+              walkMinutes: 3,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+        return new Response(
+          JSON.stringify({
+            buildingCode: 'C7',
+            floorNumber: 6,
+            resolvedShiftCode: 'CA_2',
+            previewNextShift: false,
+            viewOnly: true,
+            contextualGuidance: {
+              queriedCode: 'C7',
+              buildingCode: 'C7',
+              nearestActiveBuildingCode: 'D9',
+              distanceMeters: 200,
+            },
+            rooms: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/rooms')) {
+        roomFetchUrls.push(url);
+        const parsed = new URL(url, 'http://localhost');
+        const q = parsed.searchParams.get('query');
+        if (q === 'C7-E301') {
+          return new Response(
+            JSON.stringify({
+              rooms: [],
+              contextualGuidance: {
+                queriedCode: 'C7-E301',
+                buildingCode: 'C7',
+                nearestActiveBuildingCode: 'D9',
+                distanceMeters: 200,
+                walkMinutes: 3,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ rooms: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    // 1) Cross-building search from /map/D3-5/D3,5-201 switches building filter from D3-5 to C7
+    window.history.replaceState(null, '', '/map/D3-5/D3,5-201');
+    const view1 = renderOutletMap();
+
+    await screen.findByTestId('viewonly-room-inspector');
+    const searchInput = (await screen.findByLabelText('Tìm nhanh mã phòng')) as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'C7-E301' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/C7');
+      expect(
+        roomFetchUrls.some(
+          (u) => u.includes('query=C7-E301') && u.includes('buildingCode=C7') && !u.includes('buildingCode=D3-5'),
+        ),
+      ).toBe(true);
+    });
+    const buildingSelect = screen.getByRole('combobox', { name: /Tòa nhà/ });
+    expect(buildingSelect.textContent).toContain('C7');
+    expect(
+      screen.getByRole('button', { name: /Đi tới tòa TQB gần nhất \(~158\.3m\)/ }),
+    ).toBeTruthy();
+    view1.unmount();
+
+    // 2) Floor and Room views on C7 consistently show TQB (~158.3m), overriding stale backend D9
+    window.history.replaceState(null, '', '/map/C7/floor/6');
+    const floorView = renderOutletMap();
+    await screen.findByTestId('floor-empty-unverified-notice');
+    expect(
+      screen.getAllByRole('button', { name: /Đi tới tòa TQB gần nhất \(~158\.3m\)/ }).length,
+    ).toBeGreaterThanOrEqual(1);
+    floorView.unmount();
+
+    window.history.replaceState(null, '', '/map/C7/C7-E605');
+    renderOutletMap();
+    await screen.findByTestId('viewonly-room-inspector');
+    expect(
+      screen.getAllByRole('button', { name: /Đi tới tòa TQB gần nhất \(~158\.3m\)/ }).length,
+    ).toBeGreaterThanOrEqual(1);
+  });
+});
+
+class WorkspaceMockEventSource {
+  static instances: WorkspaceMockEventSource[] = [];
+  readonly url: string;
+  readonly withCredentials: boolean;
+  onopen: ((event: Event) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  closed = false;
+  private readonly listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+
+  constructor(url: string, init?: EventSourceInit) {
+    this.url = url;
+    this.withCredentials = Boolean(init?.withCredentials);
+    WorkspaceMockEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    const existing = this.listeners.get(type) ?? new Set();
+    existing.add(listener);
+    this.listeners.set(type, existing);
+  }
+
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  emitOpen(): void {
+    this.onopen?.(new Event('open'));
+  }
+
+  emitError(): void {
+    this.onerror?.(new Event('error'));
+  }
+
+  emitNamedEvent(type: string, payload: unknown): void {
+    const evt = new MessageEvent(type, { data: JSON.stringify(payload) });
+    for (const listener of this.listeners.get(type) ?? []) {
+      if (typeof listener === 'function') {
+        listener(evt);
+      } else {
+        listener.handleEvent(evt);
+      }
+    }
+  }
+}
+
+function createR28dVisionFetchMock() {
+  const state: {
+    cameraMode: 'ONLINE' | 'OFFLINE' | 'DISABLED';
+    roomMapCalls: number;
+    roomsCalls: number;
+    buildingsCalls: number;
+    floorMapCalls: number;
+    cameraCalls: number;
+  } = {
+    cameraMode: 'ONLINE',
+    roomMapCalls: 0,
+    roomsCalls: 0,
+    buildingsCalls: 0,
+    floorMapCalls: 0,
+    cameraCalls: 0,
+  };
+
+  const buildD4201RoomSummary = () => ({
+    code: 'D4-201',
+    nameVi: 'Phòng học D4-201',
+    nameEn: 'Classroom D4-201',
+    nameJa: 'D4-201教室',
+    buildingCode: 'D4',
+    floorNumber: 2,
+    roomProfile: 'CLASSROOM_COMPACT' as const,
+    capacitySeats: 40,
+    layoutWidth: 4,
+    layoutHeight: 4,
+    noiseLevel: 'MODERATE' as const,
+    hasNearWindow: true,
+    hasCamera: true,
+    freePorts: state.cameraMode === 'ONLINE' ? 0 : 2,
+    totalPorts: 2,
+  });
+
+  const buildDesks = () => [
+    {
+      id: 201,
+      deskCode: 'A1',
+      gridX: 1,
+      gridY: 1,
+      elevationLevel: 0,
+      zone: 'WALL_OUTLET' as const,
+      hasOutlet: true,
+      status: state.cameraMode === 'ONLINE' ? ('IN_USE' as const) : ('AVAILABLE' as const),
+      totalPorts: 2,
+      freePorts: state.cameraMode === 'ONLINE' ? 0 : 2,
+      outletTypes: ['TWO_PIN' as const],
+      extensionCordRecommended: false,
+      activeHolderMasked: null,
+      lastVerifiedAt: '2026-12-12T06:00:00Z',
+      ports: [
+        {
+          id: 1,
+          portIndex: 1,
+          outletType: 'TWO_PIN' as const,
+          status: state.cameraMode === 'ONLINE' ? ('IN_USE' as const) : ('AVAILABLE' as const),
+        },
+        {
+          id: 2,
+          portIndex: 2,
+          outletType: 'TWO_PIN' as const,
+          status: state.cameraMode === 'ONLINE' ? ('IN_USE' as const) : ('AVAILABLE' as const),
+        },
+      ],
+      provenance: state.cameraMode === 'ONLINE' ? ('CAMERA' as const) : ('DEFAULT' as const),
+      visionStatus: state.cameraMode === 'ONLINE' ? ('OCCUPIED' as const) : ('UNKNOWN' as const),
+      visionObservedAt: state.cameraMode === 'ONLINE' ? '2026-12-12T06:00:10Z' : null,
+      advisoryFlag: null,
+    },
+  ];
+
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+    if (url.includes('/api/v1/shifts/current')) {
+      return new Response(
+        JSON.stringify({
+          currentShift: {
+            id: 1,
+            code: 'CA_2',
+            nameVi: 'Ca 2',
+            nameEn: 'Shift 2',
+            nameJa: '2限',
+            startTime: '09:20',
+            endTime: '11:50',
+            active: true,
+          },
+          allShifts: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/topology/buildings')) {
+      state.buildingsCalls += 1;
+      const buildings = HUST_DEFAULT_BUILDINGS.map((b) =>
+        b.code === 'D4'
+          ? { ...b, availablePortsCount: state.cameraMode === 'ONLINE' ? 0 : 2, totalPorts: 2 }
+          : b,
+      );
+      return new Response(JSON.stringify(buildings), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/v1/rooms/D4-201/camera')) {
+      state.cameraCalls += 1;
+      return new Response(
+        JSON.stringify({
+          roomCode: 'D4-201',
+          cameraCode: 'CAM-D4-201',
+          hasCamera: true,
+          sourceKind: 'DEMO',
+          isDemo: true,
+          enabled: state.cameraMode !== 'DISABLED',
+          healthStatus: state.cameraMode,
+          blurEnforced: true,
+          noticeTextVi: 'Camera minh họa.',
+          noticeTextEn: 'Demo camera.',
+          noticeTextJa: 'デモカメラ。',
+          streamUrl: '/api/v1/rooms/D4-201/camera/stream',
+          loopEpochAt: '2026-12-12T06:00:00.000Z',
+          loopDurationMs: 32_000,
+          serverNow: '2026-12-12T06:00:10.000Z',
+          overlays: [
+            {
+              deskId: 201,
+              deskCode: 'A1',
+              monitored: true,
+              visionStatus: state.cameraMode === 'ONLINE' ? 'OCCUPIED' : 'UNKNOWN',
+              effectiveStatus: state.cameraMode === 'ONLINE' ? 'IN_USE' : 'AVAILABLE',
+              provenance: state.cameraMode === 'ONLINE' ? 'CAMERA' : 'DEFAULT',
+              confidence: state.cameraMode === 'ONLINE' ? 0.91 : null,
+              observedAt: state.cameraMode === 'ONLINE' ? '2026-12-12T06:00:10.000Z' : null,
+              polygon: null,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms/D4-201/map')) {
+      state.roomMapCalls += 1;
+      return new Response(
+        JSON.stringify({
+          room: buildD4201RoomSummary(),
+          hasCamera: true,
+          desks: buildDesks(),
+          nearbyAvailableRooms: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms/floor-map')) {
+      state.floorMapCalls += 1;
+      return new Response(
+        JSON.stringify({
+          buildingCode: 'D4',
+          floorNumber: 2,
+          resolvedShiftCode: 'CA_2',
+          previewNextShift: false,
+          rooms: [
+            {
+              room: buildD4201RoomSummary(),
+              hasCamera: true,
+              desks: buildDesks(),
+              nearbyAvailableRooms: [],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/rooms')) {
+      state.roomsCalls += 1;
+      return new Response(
+        JSON.stringify({ rooms: [buildD4201RoomSummary()] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+
+  return { state, spy };
+}
+
+describe('OutletMapWorkspace R28D live camera offline/disabled/recovery sync', () => {
+  it('R28D RED: when camera panel is OPEN, OFFLINE and DISABLED SSE refetch authoritative map, rooms, and buildings without reload', async () => {
+    WorkspaceMockEventSource.instances = [];
+    vi.stubGlobal('EventSource', WorkspaceMockEventSource);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const mockFetch = createR28dVisionFetchMock();
+    window.history.replaceState(null, '', '/map/D4/D4-201');
+    const { container } = renderOutletMap();
+
+    const deskBtn = await screen.findByRole('button', { name: /Bàn A1/ });
+    expect(deskBtn.getAttribute('data-desk-status')).toBe('IN_USE');
+    expect(deskBtn.getAttribute('data-desk-provenance')).toBe('CAMERA');
+    fireEvent.click(deskBtn);
+    expect(await screen.findByTestId('inspector-desk-provenance')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('room-camera-2d-toggle-btn'));
+    await screen.findByTestId('room-camera-panel');
+    await screen.findByTestId('vision-video-element');
+    await waitFor(() => {
+      expect(WorkspaceMockEventSource.instances.some((s) => !s.closed)).toBe(true);
+    });
+
+    const activeSource =
+      WorkspaceMockEventSource.instances.find((s) => !s.closed)!;
+    const callsBeforeOffline = {
+      roomMap: mockFetch.state.roomMapCalls,
+      rooms: mockFetch.state.roomsCalls,
+      buildings: mockFetch.state.buildingsCalls,
+    };
+
+    mockFetch.state.cameraMode = 'OFFLINE';
+    act(() => {
+      activeSource.emitOpen();
+      activeSource.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'OFFLINE',
+        serverNow: '2026-12-12T06:00:30.000Z',
+        loopEpochAt: '2026-12-12T06:00:00.000Z',
+        loopDurationMs: 32_000,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockFetch.state.roomMapCalls).toBeGreaterThan(callsBeforeOffline.roomMap);
+      expect(mockFetch.state.roomsCalls).toBeGreaterThan(callsBeforeOffline.rooms);
+      expect(mockFetch.state.buildingsCalls).toBeGreaterThan(callsBeforeOffline.buildings);
+      const updatedDesk = container.querySelector('.pl-desk-tile') as HTMLElement;
+      expect(updatedDesk.getAttribute('data-desk-status')).toBe('AVAILABLE');
+      expect(updatedDesk.getAttribute('data-desk-provenance')).toBe('DEFAULT');
+      expect(screen.getByTestId('inspector-desk-provenance').textContent).toContain(
+        'Mặc định theo sơ đồ',
+      );
+      expect(screen.getByText('2 / 2 cổng còn trống')).toBeTruthy();
+    });
+
+    // Also verify DISABLED transition when panel is OPEN
+    mockFetch.state.cameraMode = 'ONLINE';
+    act(() => {
+      activeSource.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'ONLINE',
+        serverNow: '2026-12-12T06:00:40.000Z',
+        loopEpochAt: '2026-12-12T06:00:40.000Z',
+        loopDurationMs: 32_000,
+      });
+    });
+    await waitFor(() => {
+      expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+        'IN_USE',
+      );
+    });
+
+    const callsBeforeDisabled = mockFetch.state.roomMapCalls;
+    mockFetch.state.cameraMode = 'DISABLED';
+    act(() => {
+      activeSource.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: false,
+        healthStatus: 'DISABLED',
+        serverNow: '2026-12-12T06:00:50.000Z',
+        loopEpochAt: '2026-12-12T06:00:40.000Z',
+        loopDurationMs: 32_000,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockFetch.state.roomMapCalls).toBeGreaterThan(callsBeforeDisabled);
+      expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+        'AVAILABLE',
+      );
+      expect(
+        (container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-provenance'),
+      ).toBe('DEFAULT');
+    });
+  });
+
+  it('R28D RED: when camera panel is CLOSED, OutletMapWorkspace subscribes to room SSE and syncs OFFLINE and ONLINE recovery live', async () => {
+    WorkspaceMockEventSource.instances = [];
+    vi.stubGlobal('EventSource', WorkspaceMockEventSource);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const mockFetch = createR28dVisionFetchMock();
+    window.history.replaceState(null, '', '/map/D4/D4-201');
+    const { container } = renderOutletMap();
+
+    await screen.findByRole('button', { name: /Bàn A1/ });
+    expect(screen.queryByTestId('room-camera-panel')).toBeNull();
+
+    await waitFor(() => {
+      expect(WorkspaceMockEventSource.instances).toHaveLength(1);
+    });
+    expect(WorkspaceMockEventSource.instances[0]!.url).toBe('/api/v1/rooms/D4-201/events');
+
+    mockFetch.state.cameraMode = 'OFFLINE';
+    act(() => {
+      WorkspaceMockEventSource.instances[0]!.emitOpen();
+      WorkspaceMockEventSource.instances[0]!.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'OFFLINE',
+        serverNow: '2026-12-12T06:00:30.000Z',
+        loopEpochAt: '2026-12-12T06:00:00.000Z',
+        loopDurationMs: 32_000,
+      });
+    });
+
+    await waitFor(() => {
+      const tile = container.querySelector('.pl-desk-tile') as HTMLElement;
+      expect(tile.getAttribute('data-desk-status')).toBe('AVAILABLE');
+      expect(tile.getAttribute('data-desk-provenance')).toBe('DEFAULT');
+    });
+
+    // Recover back to ONLINE + vision-desk-update while camera panel remains closed
+    mockFetch.state.cameraMode = 'ONLINE';
+    act(() => {
+      WorkspaceMockEventSource.instances[0]!.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'ONLINE',
+        serverNow: '2026-12-12T06:01:00.000Z',
+        loopEpochAt: '2026-12-12T06:01:00.000Z',
+        loopDurationMs: 32_000,
+      });
+      WorkspaceMockEventSource.instances[0]!.emitNamedEvent('vision-desk-update', {
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        overlays: [
+          {
+            deskId: 201,
+            deskCode: 'A1',
+            monitored: true,
+            visionStatus: 'OCCUPIED',
+            effectiveStatus: 'IN_USE',
+            provenance: 'CAMERA',
+            confidence: 0.94,
+            observedAt: '2026-12-12T06:01:02.000Z',
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => {
+      const tile = container.querySelector('.pl-desk-tile') as HTMLElement;
+      expect(tile.getAttribute('data-desk-status')).toBe('IN_USE');
+      expect(tile.getAttribute('data-desk-provenance')).toBe('CAMERA');
+    });
+  });
+
+  it('R28D RED: syncs floor-level camera room via SSE and runs 10s public poll without /events for guest users', async () => {
+    WorkspaceMockEventSource.instances = [];
+    vi.stubGlobal('EventSource', WorkspaceMockEventSource);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    // 1. Authenticated floor view containing camera room D4-201
+    const mockFetch = createR28dVisionFetchMock();
+    window.history.replaceState(null, '', '/map/D4/floor/2');
+    const floorView = renderOutletMap();
+
+    const floorRoomRow = await screen.findByTestId('floor-list-room-D4-201');
+    expect(floorRoomRow.textContent).toContain('0/2');
+    await waitFor(() => {
+      expect(WorkspaceMockEventSource.instances).toHaveLength(1);
+    });
+    expect(WorkspaceMockEventSource.instances[0]!.url).toBe('/api/v1/rooms/D4-201/events');
+
+    mockFetch.state.cameraMode = 'OFFLINE';
+    act(() => {
+      WorkspaceMockEventSource.instances[0]!.emitOpen();
+      WorkspaceMockEventSource.instances[0]!.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'OFFLINE',
+        serverNow: '2026-12-12T06:00:30.000Z',
+        loopEpochAt: '2026-12-12T06:00:00.000Z',
+        loopDurationMs: 32_000,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('floor-list-room-D4-201').textContent).toContain('2/2');
+    });
+    floorView.unmount();
+
+    // 2. Guest (!isMapAuthenticated) at /map/D4/D4-201: zero EventSource /camera calls, 10s public poll updates live
+    vi.useFakeTimers();
+    WorkspaceMockEventSource.instances = [];
+    mockFetch.state.cameraMode = 'ONLINE';
+    mockFetch.state.cameraCalls = 0;
+    const guestAuthClient = createApiClient({
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ authenticated: false, canRefresh: false, user: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+    const workspace = makeWorkspaceStub();
+    const element = <OutletMapWorkspace workspace={workspace} />;
+    window.history.replaceState(null, '', '/map/D4/D4-201');
+
+    const { container } = render(
+      <MotionShell>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <AuthProvider client={guestAuthClient}>
+              <Routes
+                routes={[
+                  { path: '/map', element },
+                  { path: '/map/:buildingCode', element },
+                  { path: '/map/:buildingCode/floor/:floorNumber', element },
+                  { path: '/map/:buildingCode/:roomCode', element },
+                ]}
+              />
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </MotionShell>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'IN_USE',
+    );
+    expect(WorkspaceMockEventSource.instances).toHaveLength(0);
+    expect(mockFetch.state.cameraCalls).toBe(0);
+
+    mockFetch.state.cameraMode = 'OFFLINE';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(WorkspaceMockEventSource.instances).toHaveLength(0);
+    expect(mockFetch.state.cameraCalls).toBe(0);
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'AVAILABLE',
+    );
+  });
+
+  it('R28D RED: polls backend when EventSource is unavailable and updates room state without reload', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('EventSource', undefined);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const mockFetch = createR28dVisionFetchMock();
+    window.history.replaceState(null, '', '/map/D4/D4-201');
+    const { container } = renderOutletMap();
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'IN_USE',
+    );
+
+    const callsBeforePoll = mockFetch.state.roomMapCalls;
+    mockFetch.state.cameraMode = 'OFFLINE';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(mockFetch.state.roomMapCalls).toBeGreaterThan(callsBeforePoll);
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'AVAILABLE',
+    );
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-provenance')).toBe(
+      'DEFAULT',
+    );
+  });
+
+  it('R28D Challenger Regression: when camera panel is OPEN during 10s poll fallback OFFLINE, faster getRoomCamera must NOT abort in-flight getRoomMap or leave freePorts=0', async () => {
+    WorkspaceMockEventSource.instances = [];
+    vi.stubGlobal('EventSource', WorkspaceMockEventSource);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const mockFetch = createR28dVisionFetchMock();
+    const baseFetchImpl = mockFetch.spy.getMockImplementation()!;
+    let deferNextRoomMap = false;
+    let deferredRoomMapSignal: AbortSignal | undefined;
+    let resolveDeferredRoomMap: (() => void) | null = null;
+
+    mockFetch.spy.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (deferNextRoomMap && url.includes('/api/v1/rooms/D4-201/map')) {
+        deferNextRoomMap = false;
+        deferredRoomMapSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        await new Promise<void>((resolve) => {
+          resolveDeferredRoomMap = resolve;
+        });
+      }
+      return baseFetchImpl(input, init);
+    });
+
+    window.history.replaceState(null, '', '/map/D4/D4-201');
+    const { container } = renderOutletMap();
+
+    const deskBtn = await screen.findByRole('button', { name: /Bàn A1/ });
+    fireEvent.click(deskBtn);
+    expect(await screen.findByTestId('inspector-desk-provenance')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('room-camera-2d-toggle-btn'));
+    await screen.findByTestId('room-camera-panel');
+    await screen.findByTestId('vision-video-element');
+    await waitFor(() => {
+      expect(WorkspaceMockEventSource.instances.some((s) => !s.closed)).toBe(true);
+    });
+
+    vi.useFakeTimers();
+    const activeSource = WorkspaceMockEventSource.instances.find((s) => !s.closed)!;
+    act(() => {
+      activeSource.emitOpen();
+      activeSource.emitError();
+    });
+
+    mockFetch.state.cameraMode = 'OFFLINE';
+    deferNextRoomMap = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Simulate getRoomMap completing slightly after getRoomCamera
+    expect(resolveDeferredRoomMap).not.toBeNull();
+    expect(deferredRoomMapSignal?.aborted).toBe(false);
+    await act(async () => {
+      resolveDeferredRoomMap?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'AVAILABLE',
+    );
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-provenance')).toBe(
+      'DEFAULT',
+    );
+    expect(screen.getByText('2 / 2 cổng còn trống')).toBeTruthy();
+  });
+
+  it('R28E Regression: applies camera-status-update ONLINE overlays immediately before deferred getRoomMap completes', async () => {
+    WorkspaceMockEventSource.instances = [];
+    vi.stubGlobal('EventSource', WorkspaceMockEventSource);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const mockFetch = createR28dVisionFetchMock();
+    const baseFetchImpl = mockFetch.spy.getMockImplementation()!;
+    let deferNextRoomMap = false;
+    let deferredRoomMapSignal: AbortSignal | undefined;
+    let resolveDeferredRoomMap: (() => void) | null = null;
+
+    mockFetch.spy.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (deferNextRoomMap && url.includes('/api/v1/rooms/D4-201/map')) {
+        deferNextRoomMap = false;
+        deferredRoomMapSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        await new Promise<void>((resolve) => {
+          resolveDeferredRoomMap = resolve;
+        });
+      }
+      return baseFetchImpl(input, init);
+    });
+
+    window.history.replaceState(null, '', '/map/D4/D4-201');
+    const { container } = renderOutletMap();
+
+    const deskBtn = await screen.findByRole('button', { name: /Bàn A1/ });
+    fireEvent.click(deskBtn);
+    expect(await screen.findByTestId('inspector-desk-provenance')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('room-camera-2d-toggle-btn'));
+    await screen.findByTestId('room-camera-panel');
+    await screen.findByTestId('vision-video-element');
+    await waitFor(() => {
+      expect(WorkspaceMockEventSource.instances.some((s) => !s.closed)).toBe(true);
+    });
+
+    const activeSource = WorkspaceMockEventSource.instances.find((s) => !s.closed)!;
+    mockFetch.state.cameraMode = 'OFFLINE';
+    act(() => {
+      activeSource.emitOpen();
+      activeSource.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'OFFLINE',
+        serverNow: '2026-12-12T06:00:30.000Z',
+        loopEpochAt: '2026-12-12T06:00:00.000Z',
+        loopDurationMs: 32_000,
+      });
+    });
+
+    await waitFor(() => {
+      const tile = container.querySelector('.pl-desk-tile') as HTMLElement;
+      expect(tile.getAttribute('data-desk-status')).toBe('AVAILABLE');
+      expect(tile.getAttribute('data-desk-provenance')).toBe('DEFAULT');
+    });
+
+    // Defer the ONLINE recovery getRoomMap fetch and assert overlays apply immediately before it resolves
+    mockFetch.state.cameraMode = 'ONLINE';
+    deferNextRoomMap = true;
+    resolveDeferredRoomMap = null;
+    await act(async () => {
+      activeSource.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'ONLINE',
+        serverNow: '2026-12-12T06:01:00.000Z',
+        loopEpochAt: '2026-12-12T06:01:00.000Z',
+        loopDurationMs: 32_000,
+        overlays: [
+          {
+            deskId: 201,
+            deskCode: 'A1',
+            monitored: true,
+            visionStatus: 'OCCUPIED',
+            effectiveStatus: 'IN_USE',
+            provenance: 'CAMERA',
+            confidence: 0.94,
+            observedAt: '2026-12-12T06:01:00.000Z',
+            polygon: null,
+          },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(resolveDeferredRoomMap).not.toBeNull();
+    expect(deferredRoomMapSignal?.aborted).toBe(false);
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'IN_USE',
+    );
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-provenance')).toBe(
+      'CAMERA',
+    );
+
+    await act(async () => {
+      resolveDeferredRoomMap?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'IN_USE',
+    );
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-provenance')).toBe(
+      'CAMERA',
+    );
+    expect(screen.getByText('0 / 2 cổng còn trống')).toBeTruthy();
   });
 });

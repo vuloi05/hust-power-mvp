@@ -1,3 +1,4 @@
+<!-- cspell:words onnxruntime onnx dfine pyyaml opencv PDPL -->
 # 02 — システムアーキテクチャおよびバックエンド設計（`docs/ja/02-architecture-and-backend.md`）
 
 **ナビゲーション**: [README](../../README.md) | [01. 製品仕様書](01-product-specification.md) | **02. アーキテクチャ・バックエンド** | [03. API・データベース設計](03-api-and-database.md) | [04. フロントエンド3D・UI設計](04-frontend-3d-and-design.md) | [05. Dockerデモ手順書](05-docker-demo-runbook.md) | [English Baseline](../en/02-architecture-and-backend.md)
@@ -17,9 +18,11 @@
         |                     try_files SPA fallback + Gzip + Immutable Cache + OWASP/HSTS Headers
         |--- /api/v1/ai/* SSE proxy (proxy_buffering off) -> http://ai-service:8000/api/v1/ai/
         |                       [Python 3.12 FastAPI ai-service: Groq/OrcaRouter/OpenRouter + RBAC + RtkCompressor]
+        |--- /api/v1/rooms/*/camera*, /events & /api/v1/admin/cameras/* -> http://backend:8080/api/
         |--- /api/* reverse proxy (`backend_pool` keepalive 32) -> http://backend:8080/api/
         v
 [Spring Boot 4.2.0 / Java 25 LTS + Build-Time AppCDS (`app.jsa`)]
+  |-- Vision Proxy & Fusion (HttpClient + HMAC X-Vision-Secret, fail-safe when vision-service is off)
   |-- Java 25 Virtual Threads (JEP 491) + Bounded HikariCP (max 16)
   |-- Spring Security 7.2.0 + CORS (RFC 7519 HS256 JWT: HUST_POWER_SESSION + HUST_POWER_REFRESH)
   |-- EmailVerificationService (HUST学籍番号・許可ドメイン + SHA-256トークン + POST /verify-email)
@@ -45,9 +48,16 @@ flowchart TB
   Nginx -->|"/api/* (keepalive 32) & /actuator/health"| CoreSvc["Spring Boot 4.2.0 :8080 - Java 25 + AppCDS"]
   AiSvc -->|"9Router 6層動的キープール"| LLM["Groq / OrcaRouter / OpenRouter"]
   AiSvc -->|"Caller JWT 転送"| CoreSvc
-  AiSvc -->|"psycopg3 Pool + /health 5s TTL"| PG[("PostgreSQL 18.7 :5432 - 21テーブル - V1..V19")]
+  AiSvc -->|"psycopg3 Pool + /health 5s TTL"| PG[("PostgreSQL 18.7 :5432 - 24テーブル - V1..V26")]
   CoreSvc -->|"HikariCP max 16 / SCRAM-SHA-256"| PG
+  CoreSvc -.->|"内部HTTP + HMAC（任意・フェイルセーフ）"| VisionSvc["FastAPI vision-service :8002 - ONNX D-FINE-N"]
 ```
+
+### 1.2 Vision AI サイドカーマイクロサービス（`vision-service`・Round 28）
+
+- **障害分離サイドカー（`vision-service` :8002 / dev :8003）**：`python:3.12.16-slim-bookworm` 上で `onnxruntime==1.24.4`（2 vCPU VPS向けスレッド上限設定）および `D-FINE-N`（`dfine-nano-coco` FP32 `15.26 MiB`、`model.onnx`）を、`opencv-python-headless==5.1.0.95`（無改変 LGPL-2.1 FFmpeg 動的ホイール）および `PyYAML==6.0.3`（`calibration/d4_201.yaml` 正規化ポリゴン）と共に実行します。
+- **フェイルクローズプライバシー保護（PDPL `91/2025/QH15`）**：既定では「`Video minh họa`」ラベル付きのデモ映像（`source_kind='DEMO'`）のみ配信します。非デモ映像はサーバー側で人物・顔ぼかしを強制するか `503 Service Unavailable` で配信拒否し、実カメラ映像や `.onnx`/`.mp4` バイナリはGit・CIへ一切含めません。
+- **セキュリティと状態統合の優先順位**：`vision-service` は PostgreSQL へ直接接続せず、`X-Vision-Secret` HMAC-SHA256 署名付き内部通信のみを行います。`backend` が `room_cameras`・`vision_desk_states`・`vision_audit_events`（`V25`/`V26`）を所有し、`HttpOnly` クッキー `HUST_POWER_SESSION` 限定でカメラAPIとSSEを配信します（URLトークン禁止、優先順位：`MAINTENANCE` > `STUDENT` > `CAMERA`）。`backend` は `vision-service` 停止時も正常に稼働します。
 
 ### コードベース境界（`Round 1` -> `Round 2` -> `Round 3` -> `Round 4` -> `Round 5` -> `2フォルダFlyway統合`）
 

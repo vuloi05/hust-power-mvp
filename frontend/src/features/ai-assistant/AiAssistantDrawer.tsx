@@ -16,27 +16,43 @@ import {
 import { createPortal } from 'react-dom';
 import {
   confirmAiAction,
+  extendLoan,
   getAiHistory,
   isAbortError,
   resolveAiRequestError,
+  sanitizeAiRichCards,
   streamAiChat,
 } from '../../api';
 import { ApiError } from '../../api/problemDetail';
 import type {
   AiChatContext,
   AiHistoryConversation,
+  AiHoldQrCard,
   AiLink,
   AiPendingAction,
+  AiRichCard,
   AiRole,
+  HoldResponse,
+  HoldStatus,
 } from '../../api/types';
 import { hasActiveBrandSplash } from '../../components/BrandSplash';
 import { Icon } from '../../components/Icon';
 import { focusModalInitialElement } from '../../components/Layout';
-import { formatLocaleTimestamp, useI18n } from '../../i18n';
+import { systemNowMs, useClock } from '../../config/clock';
+import { formatLocaleTimestamp, translateProblemError, useI18n } from '../../i18n';
 import { Link } from '../../router';
 import { useAuth } from '../auth';
+import { HoldQrModal } from '../lending/HoldQrModal';
 import type { WorkspaceController } from '../workspace';
+import { useTickNow } from '../workspace/useTickNow';
 import { AiActionCard, isSafeAiLink } from './AiActionCard';
+import {
+  AiRichCardList,
+  reconcileHoldQrCard,
+  resolveAiToolLabel,
+  resolveCounterDisplayName,
+  resolveSafeDisplayName,
+} from './AiRichCard';
 import { AiRobotSvg2D } from './AiRobotSvg2D';
 import './aiAssistant.css';
 
@@ -48,6 +64,7 @@ export interface AiChatMessageItem {
   readonly toolsUsed?: readonly string[];
   readonly pendingAction?: AiPendingAction | null;
   readonly links?: readonly AiLink[];
+  readonly cards?: readonly AiRichCard[];
   readonly isStreaming?: boolean;
 }
 
@@ -64,6 +81,59 @@ export interface AiAssistantDrawerProps {
 
 const ONBOARDING_MODAL_TITLE_ID = 'pl-onboarding-title';
 const MAX_COMPOSER_HEIGHT_PX = 108;
+const MAX_TRACKED_HOLD_OUTCOMES = 20;
+
+function recordBoundedHoldOutcome(
+  prev: Readonly<Record<number, HoldStatus>>,
+  holdId: number,
+  status: HoldStatus,
+): Readonly<Record<number, HoldStatus>> {
+  if (prev[holdId] === status) {
+    return prev;
+  }
+  const entries = Object.entries(prev)
+    .filter(([k]) => Number(k) !== holdId)
+    .slice(-(MAX_TRACKED_HOLD_OUTCOMES - 1));
+  return {
+    ...Object.fromEntries(entries),
+    [holdId]: status,
+  };
+}
+
+function AiToolSourcesDisclosure({
+  toolsUsed,
+}: {
+  readonly toolsUsed: readonly string[];
+}) {
+  const { t } = useI18n();
+  const uniqueLabels = Array.from(
+    new Set(toolsUsed.map((toolName) => resolveAiToolLabel(t, toolName))),
+  );
+  if (uniqueLabels.length === 0) {
+    return null;
+  }
+  const summaryText =
+    uniqueLabels.length === 1
+      ? t.ai.checkedSourcesSingle(uniqueLabels[0]!)
+      : t.ai.checkedSourcesMultiple(uniqueLabels.length, uniqueLabels.join(', '));
+
+  return (
+    <details className="pl-ai-sources-disclosure" aria-label={t.ai.toolsUsedLabel}>
+      <summary className="pl-ai-sources-summary">
+        <Icon name="pl-layers" size={16} />
+        <span className="pl-ai-sources-summary-text">{summaryText}</span>
+        <Icon name="pl-chevron-down" size={16} className="pl-ai-sources-chevron" />
+      </summary>
+      <ul className="pl-ai-sources-list" aria-label={t.ai.checkedSourcesHeading}>
+        {uniqueLabels.map((label) => (
+          <li key={label} className="pl-chip">
+            {label}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 function isExitingOnboardingModal(dialog: Element): boolean {
   if (typeof document === 'undefined') {
@@ -194,14 +264,17 @@ function AiAssistantDrawerInner({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const historyBtnRef = useRef<HTMLButtonElement | null>(null);
   const historyPopoverRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const historyAbortRef = useRef<AbortController | null>(null);
   const confirmingActionsRef = useRef<Set<string>>(new Set());
+  const extendingLoanRef = useRef<boolean>(false);
   const isSendingRef = useRef<boolean>(false);
   const hasLoadedHistoryRef = useRef<boolean>(false);
   const prevOpenRef = useRef<boolean>(false);
   const closedByOutsidePointerRef = useRef<boolean>(false);
+  const qrReturnFocusRef = useRef<HTMLButtonElement | null>(null);
 
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversations, setConversations] = useState<readonly AiHistoryConversation[]>([]);
@@ -210,6 +283,15 @@ function AiAssistantDrawerInner({
   const [isSending, setIsSending] = useState<boolean>(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
+  const [qrModalCard, setQrModalCard] = useState<AiHoldQrCard | null>(null);
+  const [isQrSyncing, setIsQrSyncing] = useState<boolean>(false);
+  const [isExtendingLoan, setIsExtendingLoan] = useState<boolean>(false);
+  const [prevActiveHold, setPrevActiveHold] = useState<HoldResponse | null>(
+    workspace.lendingStatus.activeHold,
+  );
+  const [trackedHoldOutcomes, setTrackedHoldOutcomes] = useState<
+    Readonly<Record<number, HoldStatus>>
+  >({});
   const focusHistoryOnOpenRef = useRef<'first' | 'last' | null>(null);
   const [prevOpenForHistory, setPrevOpenForHistory] = useState<boolean>(isOpen);
   if (prevOpenForHistory !== isOpen) {
@@ -284,7 +366,54 @@ function AiAssistantDrawerInner({
 
   const aiRole = resolveAiRole(auth.status, auth.user?.role);
   const isAuthenticated = auth.status === 'authenticated' && auth.user !== null;
-  const displayName = auth.user?.displayName?.trim() || auth.user?.username || '';
+  const isStudentRole = isAuthenticated && aiRole === 'ROLE_STUDENT';
+  const authStudentCode = auth.user?.studentCode ?? null;
+  const displayName = resolveSafeDisplayName(auth.user?.displayName, auth.user?.username);
+
+  const hasLiveRichCard =
+    isOpen &&
+    isStudentRole &&
+    messages.some((msg) => (msg.cards?.length ?? 0) > 0);
+  const { nowMs } = useClock();
+  const localTickNowMs = useTickNow(hasLiveRichCard || qrModalCard !== null);
+  const effectiveNowMs = nowMs !== systemNowMs ? localTickNowMs : workspace.tickNowMs;
+
+  const currentHold = workspace.lendingStatus.activeHold;
+  if (prevActiveHold !== currentHold) {
+    setPrevActiveHold(currentHold);
+    if (currentHold && currentHold.status !== 'HELD') {
+      setTrackedHoldOutcomes((prev) =>
+        recordBoundedHoldOutcome(prev, currentHold.holdId, currentHold.status),
+      );
+    }
+    if (prevActiveHold && prevActiveHold.status === 'HELD' && currentHold?.holdId !== prevActiveHold.holdId) {
+      const heldAtMs = Date.parse(prevActiveHold.heldAt);
+      const convertedToLoan = [
+        ...(workspace.lendingStatus.activeLoan ? [workspace.lendingStatus.activeLoan] : []),
+        ...workspace.lendingStatus.history,
+      ].some((loan) => {
+        if (loan.counterCode.trim().toUpperCase() !== prevActiveHold.counterCode.trim().toUpperCase()) {
+          return false;
+        }
+        const checkedOutMs = Date.parse(loan.checkedOutAt);
+        return (
+          Number.isFinite(checkedOutMs) &&
+          (!Number.isFinite(heldAtMs) || checkedOutMs >= heldAtMs - 5_000)
+        );
+      });
+
+      const expiresMs = Date.parse(prevActiveHold.expiresAt);
+      const inferredOutcome: HoldStatus = convertedToLoan
+        ? 'CONVERTED'
+        : Number.isFinite(expiresMs) && effectiveNowMs >= expiresMs
+          ? 'EXPIRED'
+          : 'CANCELLED';
+
+      setTrackedHoldOutcomes((prev) =>
+        recordBoundedHoldOutcome(prev, prevActiveHold.holdId, inferredOutcome),
+      );
+    }
+  }
 
   const loadHistory = useCallback(
     async (targetConversationId?: string) => {
@@ -319,6 +448,7 @@ function AiAssistantDrawerInner({
               toolsUsed: item.toolsUsed ?? [],
               pendingAction: item.pendingAction ?? null,
               links: item.links ?? [],
+              cards: sanitizeAiRichCards(item.cards),
             })),
           );
         }
@@ -387,17 +517,21 @@ function AiAssistantDrawerInner({
 
   const lastMessageContent = messages[messages.length - 1]?.content ?? '';
   useEffect(() => {
-    if (
-      isOpen &&
-      messagesEndRef.current &&
-      typeof messagesEndRef.current.scrollIntoView === 'function'
-    ) {
+    if (!isOpen) {
+      return;
+    }
+    const container = messagesContainerRef.current;
+    if (container && container.scrollHeight > 0) {
+      container.scrollTop = container.scrollHeight;
+      return;
+    }
+    if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === 'function') {
       messagesEndRef.current.scrollIntoView({
         block: 'end',
-        behavior: reducedMotion ? 'auto' : 'smooth',
+        behavior: reducedMotion || isSending ? 'auto' : 'smooth',
       });
     }
-  }, [isOpen, messages.length, lastMessageContent, liveStatusLabel, errorBanner, reducedMotion]);
+  }, [isOpen, isSending, messages.length, lastMessageContent, liveStatusLabel, errorBanner, reducedMotion]);
 
   // Initial focus, Escape + outside pointerdown dismissal, and focus restoration.
   useLayoutEffect(() => {
@@ -448,6 +582,9 @@ function AiAssistantDrawerInner({
     };
 
     const handlePointerDown = (event: PointerEvent): void => {
+      if (hasActiveAriaModalDialog()) {
+        return;
+      }
       const target = event.target;
       if (!(target instanceof Node)) {
         return;
@@ -550,6 +687,8 @@ function AiAssistantDrawerInner({
       ]);
       if (!options?.skipAppendUser) {
         setDraft('');
+      } else {
+        setDraft((prev) => (prev.trim() === trimmed ? '' : prev));
       }
 
       streamAbortRef.current?.abort();
@@ -607,6 +746,7 @@ function AiAssistantDrawerInner({
             }
             const resolvedReply = done.reply || streamedText;
             const resolvedAction = done.pendingAction ?? streamedAction;
+            const resolvedCards = sanitizeAiRichCards(done.cards);
             setMessages((prev) =>
               prev.map((msg) =>
                 msg.id === assistantMsgId
@@ -617,6 +757,7 @@ function AiAssistantDrawerInner({
                       pendingAction: resolvedAction,
                       stateChanged: done.stateChanged,
                       links: done.links,
+                      cards: resolvedCards,
                       isStreaming: false,
                     }
                   : msg,
@@ -655,6 +796,7 @@ function AiAssistantDrawerInner({
               ),
             );
           } else {
+            setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
             setMessages((prev) =>
               prev.filter((msg) => msg.id !== assistantMsgId),
             );
@@ -698,6 +840,9 @@ function AiAssistantDrawerInner({
           showSignIn,
         });
         setLastFailedPrompt(showSignIn ? null : trimmed);
+        if (!showSignIn) {
+          setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
+        }
         setMessages((prev) =>
           prev.filter(
             (msg) => msg.id !== assistantMsgId || msg.content.trim().length > 0,
@@ -766,6 +911,7 @@ function AiAssistantDrawerInner({
             content: res.message,
             toolsUsed: [res.tool],
             links: res.links ?? [],
+            cards: sanitizeAiRichCards(res.cards),
           },
         ]);
 
@@ -832,7 +978,118 @@ function AiAssistantDrawerInner({
     }
   }, [onClose]);
 
+  const handleOpenHoldQrModal = useCallback(
+    (card: AiHoldQrCard, buttonEl: HTMLButtonElement | null) => {
+      qrReturnFocusRef.current = buttonEl;
+      setQrModalCard(card);
+
+      if (workspace.lendingStatus.activeHold?.holdId !== card.holdId) {
+        setIsQrSyncing(true);
+        void Promise.resolve(workspace.refreshStudentState())
+          .catch(() => {
+            // Non-fatal: modal renders reconciled or honest terminal state if sync fails.
+          })
+          .finally(() => {
+            setIsQrSyncing(false);
+          });
+      }
+    },
+    [workspace],
+  );
+
+  const handleExtendLoanFromCard = useCallback(
+    async (loanId: number, extendMinutes: 30 | 60) => {
+      if (extendingLoanRef.current || !isStudentRole) {
+        return;
+      }
+      extendingLoanRef.current = true;
+      setIsExtendingLoan(true);
+      setErrorBanner(null);
+      try {
+        const updated = await extendLoan(
+          loanId,
+          {
+            studentCode: authStudentCode ?? (workspace.studentCode || undefined),
+            extendMinutes,
+          },
+          workspace.apiClient,
+        );
+        workspace.setLendingStatus((prev) => ({
+          ...prev,
+          activeLoan: updated,
+        }));
+        void workspace.refreshStudentState();
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `tool-extend-${Date.now()}-${loanId}`,
+            role: 'tool',
+            content: t.ai.loanCardExtendSuccess(extendMinutes, updated.counterCode),
+            toolsUsed: ['extend_loan'],
+          },
+        ]);
+      } catch (error) {
+        const message =
+          error instanceof ApiError
+            ? translateProblemError(t, error)
+            : t.problemCodes.NETWORK_ERROR;
+        setErrorBanner({
+          message,
+          showSignIn: error instanceof ApiError && error.status === 401,
+        });
+      } finally {
+        extendingLoanRef.current = false;
+        setIsExtendingLoan(false);
+      }
+    },
+    [authStudentCode, isStudentRole, t, workspace],
+  );
+
   const roleSuggestions = t.ai.suggestions[aiRole];
+  const hasHoldCardInConversation =
+    isStudentRole &&
+    messages.some((msg) =>
+      (msg.cards ?? []).some(
+        (card) =>
+          card.type === 'HOLD_QR' &&
+          reconcileHoldQrCard(
+            card,
+            workspace.lendingStatus,
+            workspace.counters,
+            effectiveNowMs,
+            language,
+            trackedHoldOutcomes,
+          ).isActiveHeld,
+      ),
+    );
+  const followUpChips = hasHoldCardInConversation
+    ? t.ai.holdFollowUpSuggestions
+    : t.ai.followUpSuggestions[aiRole];
+  const showFollowUpChips =
+    messages.length > 0 && !isSending && !isLoadingHistory && followUpChips.length > 0;
+
+  const matchedModalHold =
+    qrModalCard && workspace.lendingStatus.activeHold?.holdId === qrModalCard.holdId
+      ? workspace.lendingStatus.activeHold
+      : null;
+  const reconciledModalCard = qrModalCard
+    ? reconcileHoldQrCard(
+        qrModalCard,
+        workspace.lendingStatus,
+        workspace.counters,
+        effectiveNowMs,
+        language,
+        trackedHoldOutcomes,
+      )
+    : null;
+  const modalCounterName = qrModalCard
+    ? resolveCounterDisplayName(
+        qrModalCard.counterCode,
+        qrModalCard.counterName,
+        workspace.counters,
+        language,
+      )
+    : undefined;
 
   const drawerNode = (
     <AnimatePresence>
@@ -973,7 +1230,7 @@ function AiAssistantDrawerInner({
             </div>
           )}
 
-          <div className="pl-ai-messages" aria-live="polite">
+          <div ref={messagesContainerRef} className="pl-ai-messages" aria-live="polite">
             {isLoadingHistory && (
               <p className="pl-note pl-ws-compact-note" role="status">
                 {t.ai.loadingHistory}
@@ -1047,13 +1304,24 @@ function AiAssistantDrawerInner({
                   )}
 
                   {msg.toolsUsed && msg.toolsUsed.length > 0 && (
-                    <div className="pl-ai-tools-row" aria-label={t.ai.toolsUsedLabel}>
-                      {msg.toolsUsed.map((toolName, tIdx) => (
-                        <span key={`${toolName}-${tIdx}`} className="pl-chip pl-mono">
-                          {toolName}
-                        </span>
-                      ))}
-                    </div>
+                    <AiToolSourcesDisclosure toolsUsed={msg.toolsUsed} />
+                  )}
+
+                  {msg.cards && msg.cards.length > 0 && (
+                    <AiRichCardList
+                      cards={msg.cards}
+                      isStudentRole={isStudentRole}
+                      lendingStatus={workspace.lendingStatus}
+                      counters={workspace.counters}
+                      trackedHoldOutcomes={trackedHoldOutcomes}
+                      nowMsValue={effectiveNowMs}
+                      extensionWindowMinutes={workspace.lendingPolicy.extensionWindowMinutes}
+                      loanReminderMinutes={workspace.lendingPolicy.loanReminderMinutes}
+                      rateLimitRemainingSeconds={workspace.rateLimitRemainingSeconds}
+                      isExtendingLoan={isExtendingLoan}
+                      onOpenQrModal={handleOpenHoldQrModal}
+                      onExtendLoan={handleExtendLoanFromCard}
+                    />
                   )}
 
                   {msg.pendingAction && (
@@ -1123,6 +1391,26 @@ function AiAssistantDrawerInner({
               </div>
             )}
 
+            {showFollowUpChips && (
+              <div
+                className="pl-ai-followup-row"
+                role="group"
+                aria-label={t.ai.followUpSuggestionsTitle}
+                data-testid="ai-followup-chips"
+              >
+                {followUpChips.map((chipText) => (
+                  <button
+                    key={chipText}
+                    type="button"
+                    className="pl-btn pl-ai-followup-chip"
+                    onClick={() => void submitPrompt(chipText)}
+                  >
+                    {chipText}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div ref={messagesEndRef} />
           </div>
 
@@ -1178,7 +1466,36 @@ function AiAssistantDrawerInner({
     </AnimatePresence>
   );
 
-  return typeof document !== 'undefined'
-    ? createPortal(drawerNode, document.body)
-    : drawerNode;
+  const modalPortal = isStudentRole ? (
+    <HoldQrModal
+      isOpen={qrModalCard !== null}
+      showTerminalStates
+      activeHold={matchedModalHold}
+      fallbackHold={reconciledModalCard?.card ?? qrModalCard}
+      counterName={modalCounterName}
+      isLoading={isQrSyncing}
+      tickNowMs={effectiveNowMs}
+      onClose={() => setQrModalCard(null)}
+      onResync={() => void workspace.refreshStudentState()}
+      onOpenLending={() => {
+        const targetCounterCode = qrModalCard?.counterCode;
+        setQrModalCard(null);
+        workspace.jumpToLending(targetCounterCode);
+        handleCloseDrawer();
+      }}
+      returnFocusRef={qrReturnFocusRef}
+    />
+  ) : null;
+
+  return typeof document !== 'undefined' ? (
+    <>
+      {createPortal(drawerNode, document.body)}
+      {modalPortal}
+    </>
+  ) : (
+    <>
+      {drawerNode}
+      {modalPortal}
+    </>
+  );
 }

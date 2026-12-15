@@ -194,6 +194,14 @@ await describe("Tier 1 Feature #10 — Docker Compose Demo Stack & Nginx Hardeni
       "CLOUDINARY_CLOUD_NAME=",
       "CLOUDINARY_API_KEY=",
       "CLOUDINARY_API_SECRET=",
+      "VISION_SERVICE_PORT=8002",
+      "VISION_SERVICE_DEV_PORT=8003",
+      "HUST_POWER_VISION_ENABLED=false",
+      "HUST_POWER_VISION_SECRET=",
+      "VISION_SOURCE_KIND=DEMO",
+      "VISION_DEMO_VIDEO_PATH=",
+      "VISION_MODEL_PATH=",
+      "VISION_CALIBRATION_PATH=/app/calibration/d4_201.yaml",
     ].join("\n");
     assertEnvExampleParity(compliantTemplate, "R5 .env.example parity contract");
 

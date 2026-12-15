@@ -2499,6 +2499,14 @@
     overflow-y: auto;
     border-radius: var(--pl-radius-lg);
   }
+
+  .pl-ws-outlet-grid.has-inspector-open .pl-ws-inspector-empty {
+    position: sticky;
+    top: calc(var(--pl-header-height, 56px) + var(--pl-space-3));
+    max-height: calc(100dvh - var(--pl-header-height, 56px) - var(--pl-space-6) - 92px);
+    overflow-y: auto;
+    border-radius: var(--pl-radius-lg);
+  }
   .pl-ws-header-inner {
     flex-wrap: nowrap;
     min-height: 52px;
@@ -2617,6 +2625,10 @@
   }
 
   .pl-ws-outlet-grid.has-desk-selected .pl-ws-inspector-card {
+    padding: var(--pl-space-3);
+  }
+
+  .pl-ws-outlet-grid.has-inspector-open .pl-ws-inspector-empty {
     padding: var(--pl-space-3);
   }
 }
@@ -2807,6 +2819,14 @@
 @media (min-width: 1440px) {
   /* Keep desktop inspector drawer bounded above the bottom-right AI trigger across scroll positions. */
   .pl-ws-outlet-grid.has-desk-selected .pl-ws-inspector-card {
+    position: sticky;
+    top: calc(var(--pl-header-height, 56px) + var(--pl-space-3));
+    max-height: calc(100dvh - var(--pl-header-height, 56px) - var(--pl-space-6) - 96px);
+    overflow-y: auto;
+    margin-bottom: 92px;
+  }
+
+  .pl-ws-outlet-grid.has-inspector-open .pl-ws-inspector-empty {
     position: sticky;
     top: calc(var(--pl-header-height, 56px) + var(--pl-space-3));
     max-height: calc(100dvh - var(--pl-header-height, 56px) - var(--pl-space-6) - 96px);

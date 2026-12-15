@@ -35,12 +35,18 @@ public record PowerlinkRateLimitProperties(
         long changePasswordRefillSeconds,
         long emailVerificationCapacity,
         long emailVerificationRefillTokens,
-        long emailVerificationRefillSeconds
+        long emailVerificationRefillSeconds,
+        long visionInternalCapacity,
+        long visionInternalRefillTokens,
+        long visionInternalRefillSeconds
 ) {
 
     private static final long DEFAULT_STAFF_LOOKUP_CAPACITY = 20L;
     private static final long DEFAULT_STAFF_LOOKUP_REFILL_TOKENS = 20L;
     private static final long DEFAULT_STAFF_LOOKUP_REFILL_SECONDS = 60L;
+    private static final long DEFAULT_VISION_INTERNAL_CAPACITY = 300L;
+    private static final long DEFAULT_VISION_INTERNAL_REFILL_TOKENS = 300L;
+    private static final long DEFAULT_VISION_INTERNAL_REFILL_SECONDS = 60L;
 
     @ConstructorBinding
     public PowerlinkRateLimitProperties {
@@ -304,6 +310,80 @@ public record PowerlinkRateLimitProperties(
                 changePasswordRefillSeconds,
                 0L,
                 0L,
+                0L,
+                0L,
+                0L,
+                0L
+        );
+    }
+
+    public PowerlinkRateLimitProperties(
+            boolean enabled,
+            long authCapacity,
+            long authRefillTokens,
+            long authRefillSeconds,
+            long writeCapacity,
+            long writeRefillTokens,
+            long writeRefillSeconds,
+            long readCapacity,
+            long readRefillTokens,
+            long readRefillSeconds,
+            long ipWriteCapacity,
+            long ipWriteRefillTokens,
+            long ipWriteRefillSeconds,
+            long staffWriteCapacity,
+            long staffWriteRefillTokens,
+            long staffWriteRefillSeconds,
+            long staffLoginCapacity,
+            long staffLoginRefillTokens,
+            long staffLoginRefillSeconds,
+            long passwordResetCapacity,
+            long passwordResetRefillTokens,
+            long passwordResetRefillSeconds,
+            long staffLookupCapacity,
+            long staffLookupRefillTokens,
+            long staffLookupRefillSeconds,
+            long changePasswordCapacity,
+            long changePasswordRefillTokens,
+            long changePasswordRefillSeconds,
+            long emailVerificationCapacity,
+            long emailVerificationRefillTokens,
+            long emailVerificationRefillSeconds
+    ) {
+        this(
+                enabled,
+                authCapacity,
+                authRefillTokens,
+                authRefillSeconds,
+                writeCapacity,
+                writeRefillTokens,
+                writeRefillSeconds,
+                readCapacity,
+                readRefillTokens,
+                readRefillSeconds,
+                ipWriteCapacity,
+                ipWriteRefillTokens,
+                ipWriteRefillSeconds,
+                staffWriteCapacity,
+                staffWriteRefillTokens,
+                staffWriteRefillSeconds,
+                staffLoginCapacity,
+                staffLoginRefillTokens,
+                staffLoginRefillSeconds,
+                passwordResetCapacity,
+                passwordResetRefillTokens,
+                passwordResetRefillSeconds,
+                staffLookupCapacity,
+                staffLookupRefillTokens,
+                staffLookupRefillSeconds,
+                changePasswordCapacity,
+                changePasswordRefillTokens,
+                changePasswordRefillSeconds,
+                emailVerificationCapacity,
+                emailVerificationRefillTokens,
+                emailVerificationRefillSeconds,
+                0L,
+                0L,
                 0L
         );
     }
@@ -394,5 +474,21 @@ public record PowerlinkRateLimitProperties(
         return emailVerificationRefillSeconds > 0L
                 ? emailVerificationRefillSeconds
                 : effectivePasswordResetRefillSeconds();
+    }
+
+    public long effectiveVisionInternalCapacity() {
+        return visionInternalCapacity > 0L ? visionInternalCapacity : DEFAULT_VISION_INTERNAL_CAPACITY;
+    }
+
+    public long effectiveVisionInternalRefillTokens() {
+        return visionInternalRefillTokens > 0L
+                ? visionInternalRefillTokens
+                : DEFAULT_VISION_INTERNAL_REFILL_TOKENS;
+    }
+
+    public long effectiveVisionInternalRefillSeconds() {
+        return visionInternalRefillSeconds > 0L
+                ? visionInternalRefillSeconds
+                : DEFAULT_VISION_INTERNAL_REFILL_SECONDS;
     }
 }

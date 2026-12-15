@@ -21,6 +21,7 @@ export interface OutletFilterBarProps {
   readonly filters: OutletFilterState;
   readonly scopedBuildingCode?: string | null;
   readonly activeBuildings?: readonly string[];
+  readonly viewOnlyBuildings?: readonly string[];
   readonly codeSuggestions?: readonly CodeAutocompleteItem[];
   readonly searchInput: string;
   readonly onSearchInputChange: (value: string) => void;
@@ -36,6 +37,7 @@ export const OutletFilterBar = memo(function OutletFilterBar({
   filters,
   scopedBuildingCode = null,
   activeBuildings,
+  viewOnlyBuildings = [],
   codeSuggestions = [],
   searchInput,
   onSearchInputChange,
@@ -76,18 +78,48 @@ export const OutletFilterBar = memo(function OutletFilterBar({
       .slice(0, 8);
   }, [codeSuggestions, searchInput]);
 
-  const buildingOptions =
-    activeBuildings && activeBuildings.length > 0
-      ? activeBuildings
-      : DEFAULT_ACTIVE_BUILDINGS;
-
-  const buildingSelectOptions = useMemo<readonly SelectOption<string>[]>(
-    () => [
-      { value: '', label: t.outletMap.allBuildingsOption },
-      ...buildingOptions.map((code) => ({ value: code, label: code })),
-    ],
-    [buildingOptions, t.outletMap.allBuildingsOption],
+  const buildingOptions = useMemo(
+    () =>
+      activeBuildings && activeBuildings.length > 0
+        ? activeBuildings
+        : DEFAULT_ACTIVE_BUILDINGS,
+    [activeBuildings],
   );
+
+  const buildingSelectOptions = useMemo<readonly SelectOption<string>[]>(() => {
+    const seen = new Set<string>();
+    const options: SelectOption<string>[] = [
+      { value: '', label: t.outletMap.allBuildingsOption },
+    ];
+    for (const code of buildingOptions) {
+      if (!seen.has(code)) {
+        seen.add(code);
+        options.push({ value: code, label: code });
+      }
+    }
+    for (const code of viewOnlyBuildings) {
+      if (!seen.has(code)) {
+        seen.add(code);
+        options.push({
+          value: code,
+          label: `${code} — ${t.spatial.contextualCard.viewOnlyBadge}`,
+        });
+      }
+    }
+    if (filters.buildingCode && !seen.has(filters.buildingCode)) {
+      options.push({
+        value: filters.buildingCode,
+        label: filters.buildingCode,
+      });
+    }
+    return options;
+  }, [
+    buildingOptions,
+    filters.buildingCode,
+    t.outletMap.allBuildingsOption,
+    t.spatial.contextualCard.viewOnlyBadge,
+    viewOnlyBuildings,
+  ]);
 
   const minPortsSelectOptions = useMemo<readonly SelectOption<string>[]>(
     () => [

@@ -9,12 +9,14 @@ import unicodedata
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
+from app.agent.cards import build_cards_from_tool_outputs
 from app.agent.prompts import build_system_prompt
 from app.agent.tools import (
     ALL_MUTATION_TOOLS,
     TOOL_DEFINITIONS,
     ToolOutcome,
     execute_tool_call,
+    is_safe_ai_link,
     resolve_scoped_tools,
 )
 from app.core.errors import ApiProblemError, build_problem_detail, localized_error_text
@@ -47,6 +49,29 @@ _STUDENT_ACTION_INTENT_RE = re.compile(
     r"(giu pin|giu cho|dat truoc|create_hold|huy giu|huy hold|cancel hold|"
     r"roi cho|roi ban|leave desk|leave_desk|gia han|extend loan|extend_loan|"
     r"check.?in|dat cho|ngoi ban|bao hong|report.*issue)",
+    re.IGNORECASE,
+)
+_READ_LENDING_STATUS_QUERY_RE = re.compile(
+    r"(?:"
+    r"(?:toi|minh|em|ban|my|do i|am i)\s+(?:co\s+)?(?:dang\s+)?(?:giu cho|giu pin|muon pin|hold|loan)"
+    r"|(?:giu cho|giu pin|muon pin|active hold|active loan|lending status|trang thai giu|trang thai muon)"
+    r".*(?:nao khong|khong|\?|status|kiem tra|check)"
+    r"|(?:予約|貸出).*(?:確認|状況|あり)"
+    r")",
+    re.IGNORECASE,
+)
+_EXPLICIT_MUTATION_HOLD_VERB_RE = re.compile(
+    r"(?:dat giu|giu giup|giu ho|giu cho toi|giu cho minh|tao giu|muon giu|hold a|reserve a|create_hold)",
+    re.IGNORECASE,
+)
+_READ_DESK_STATUS_QUERY_RE = re.compile(
+    r"(?:(?:toi|minh|em|my|am i)\s+(?:co\s+)?(?:dang ngoi|dang check-?in)|ban nao|cho ngoi cua toi|"
+    r"active desk|checked in|利用中の座席)",
+    re.IGNORECASE,
+)
+_READ_COUNTER_STOCK_QUERY_RE = re.compile(
+    r"(?:(?:quay|counter).*(?:con pin|bao nhieu pin|con bao nhieu|stock|available)|"
+    r"(?:con pin|bao nhieu pin|ton kho).*(?:khong|\?|quay|nao|dau))",
     re.IGNORECASE,
 )
 _ACTION_REFUSAL_HINT_RE = re.compile(
@@ -137,7 +162,11 @@ def _should_nudge_missing_mutation_tool(
     )
     if not has_scoped_mutation:
         return False
-    if not _STUDENT_ACTION_INTENT_RE.search(_fold_vi(message)):
+    if not _STUDENT_ACTION_INTENT_RE.search(folded_msg := _fold_vi(message)):
+        return False
+    if _READ_LENDING_STATUS_QUERY_RE.search(folded_msg) and not _EXPLICIT_MUTATION_HOLD_VERB_RE.search(
+        folded_msg
+    ):
         return False
     reply_folded = _fold_vi(raw_content)
     if _FALSE_ACTION_OR_QUESTION_RE.search(reply_folded):
@@ -145,6 +174,53 @@ def _should_nudge_missing_mutation_tool(
     if not _ACTION_REFUSAL_HINT_RE.search(reply_folded):
         return True
     return False
+
+
+def _should_nudge_missing_read_tool(
+    *,
+    principal: AiPrincipal,
+    message: str,
+    scoped_tools: list[dict[str, Any]],
+    tools_used: list[str],
+    already_nudged: bool,
+) -> list[str]:
+    """Identify mandatory live status read tools omitted by the model on status queries."""
+    if already_nudged or not principal.is_authenticated:
+        return []
+    scoped_names = {
+        str((t.get("function") or {}).get("name") or "")
+        for t in scoped_tools
+        if isinstance(t, dict)
+    }
+    folded = _fold_vi(message)
+    missing: list[str] = []
+
+    if (
+        principal.role == "ROLE_STUDENT"
+        and "get_my_lending_status" in scoped_names
+        and "get_my_lending_status" not in tools_used
+        and _READ_LENDING_STATUS_QUERY_RE.search(folded)
+        and not _EXPLICIT_MUTATION_HOLD_VERB_RE.search(folded)
+    ):
+        missing.append("get_my_lending_status")
+
+    if (
+        principal.role == "ROLE_STUDENT"
+        and "get_my_active_desk" in scoped_names
+        and "get_my_active_desk" not in tools_used
+        and _READ_DESK_STATUS_QUERY_RE.search(folded)
+    ):
+        missing.append("get_my_active_desk")
+
+    if (
+        "list_counters" in scoped_names
+        and "list_counters" not in tools_used
+        and _READ_COUNTER_STOCK_QUERY_RE.search(folded)
+        and not _EXPLICIT_MUTATION_HOLD_VERB_RE.search(folded)
+    ):
+        missing.append("list_counters")
+
+    return missing
 
 
 _TOOL_LABELS: dict[str, dict[str, str]] = {
@@ -162,6 +238,11 @@ _TOOL_LABELS: dict[str, dict[str, str]] = {
         "vi": "Đang tìm phòng còn ổ cắm trống",
         "en": "Searching rooms with free outlets",
         "ja": "空きコンセントのある部屋を検索中",
+    },
+    "get_floor_map": {
+        "vi": "Đang kiểm tra mặt bằng tầng",
+        "en": "Inspecting building floor layout",
+        "ja": "フロア配置を確認中",
     },
     "get_room_map": {
         "vi": "Đang kiểm tra sơ đồ bàn và ổ cắm phòng",
@@ -228,10 +309,40 @@ _TOOL_LABELS: dict[str, dict[str, str]] = {
         "en": "Looking up student hold & loan records",
         "ja": "学生の予約・貸出履歴を照会中",
     },
+    "staff_checkout": {
+        "vi": "Đang chuẩn bị giao pin 100W cho sinh viên",
+        "en": "Preparing battery checkout at counter",
+        "ja": "貸出処理を準備中",
+    },
+    "staff_return": {
+        "vi": "Đang chuẩn bị thu hồi pin 100W tại quầy",
+        "en": "Preparing battery return at counter",
+        "ja": "返却処理を準備中",
+    },
+    "staff_swap": {
+        "vi": "Đang chuẩn bị đổi pin dự phòng tại quầy",
+        "en": "Preparing battery swap at counter",
+        "ja": "バッテリー交換処理を準備中",
+    },
+    "staff_restock": {
+        "vi": "Đang chuẩn bị bổ sung tồn kho tại quầy",
+        "en": "Preparing counter inventory restock",
+        "ja": "在庫補充処理を準備中",
+    },
     "get_admin_overview": {
         "vi": "Đang tổng hợp số liệu toàn hệ thống",
         "en": "Loading system-wide admin overview",
         "ja": "システム全体概要を取得中",
+    },
+    "list_admin_buildings": {
+        "vi": "Đang tải danh sách tòa nhà quản trị",
+        "en": "Loading admin building directory",
+        "ja": "管理対象の建物一覧を取得中",
+    },
+    "list_admin_reports": {
+        "vi": "Đang tải danh sách báo cáo tình trạng bàn",
+        "en": "Loading desk issue reports",
+        "ja": "不具合報告一覧を取得中",
     },
     "get_ai_router_status": {
         "vi": "Đang kiểm tra trạng thái 9Router & RTK",
@@ -243,12 +354,223 @@ _TOOL_LABELS: dict[str, dict[str, str]] = {
         "en": "Summarizing AI token usage metrics",
         "ja": "AIトークン使用量を集計中",
     },
+    "triage_admin_report": {
+        "vi": "Đang chuẩn bị xử lý báo cáo sự cố bàn",
+        "en": "Preparing desk issue report triage",
+        "ja": "不具合報告の対応処理を準備中",
+    },
+    "toggle_admin_building": {
+        "vi": "Đang chuẩn bị cập nhật trạng thái tòa nhà",
+        "en": "Preparing building PowerLink toggle",
+        "ja": "建物の有効化設定変更を準備中",
+    },
 }
+
+
+_TOOL_NAMES_SORTED = tuple(sorted(TOOL_DEFINITIONS.keys(), key=len, reverse=True))
+_TOOL_NAME_PATTERN_STR = "|".join(re.escape(name) for name in _TOOL_NAMES_SORTED)
+_TOOL_NAME_PHRASE_RE = re.compile(
+    rf"(?:\b(?:như|qua|bằng|theo|từ|với|via|using|with|like|such as|hoặc|và|or|and)\s+)?"
+    rf"`?(?:{_TOOL_NAME_PATTERN_STR})`?(?:\s*\([^)]*\))?",
+    re.IGNORECASE,
+)
+_TOOL_NAME_EXACT_RE = re.compile(rf"`?\b(?:{_TOOL_NAME_PATTERN_STR})\b`?")
+_PSEUDO_TOOL_BLOCK_RE = re.compile(
+    r"(?:<tool_call\b[^>]*>.*?(?:</tool_call>|$)"
+    r"|<function=[^>]*>.*?(?:</function>|$)"
+    r"|<function\b[^>]*>.*?</function>"
+    r"|```(?:json)?\s*[\{\[].*?(?:\"name\"|\"function\"|\"pendingConfirmation\").*?```"
+    r"|\{[^{}]*(?:\"name\"|\"function\")\s*:\s*\"[^\"]+\"[^{}]*(?:\"arguments\"|\"parameters\")[^{}]*\})",
+    re.DOTALL | re.IGNORECASE,
+)
+_INLINE_GUEST_ID_RE = re.compile(r"\bG_[0-9a-fA-F]{4,}\b", re.IGNORECASE)
+_NARRATION_SENTENCE_RE = re.compile(
+    r"(?:"
+    r"(?:se|can|dang|will|going to|'ll)\s+(?:goi|su dung|dung|chay|kich hoat|call|invoke|run|execute|use)\s+"
+    r"(?:cong cu|ham|chuc nang|tool|function)"
+    r"|cong cu thich hop"
+    r"|cong cu phu hop"
+    r"|goi cong cu"
+    r"|appropriate tool"
+    r"|suitable tool"
+    r"|call(?:ing)?\s+(?:the\s+)?(?:tool|function)"
+    r"|ツール.*呼び出"
+    r")",
+    re.IGNORECASE,
+)
+_GREETING_DANGLING_COMMA_RE = re.compile(
+    r"\b(Chào|Xin chào|Hello|Hi|Hey|こんにちは)\s*,\s*",
+    re.IGNORECASE,
+)
 
 
 def strip_emojis(text: str, *, strip_whitespace: bool = True) -> str:
     cleaned = normalize_typography(_EMOJI_RANGE_RE.sub("", text))
     return cleaned.strip() if strip_whitespace else cleaned
+
+
+def sanitize_assistant_reply(
+    text: str,
+    *,
+    strip_whitespace: bool = True,
+) -> str:
+    """Strip CoT tags, pseudo-tool syntax, narration filler, leaked tool IDs, and G_ IDs."""
+    if not text:
+        return ""
+
+    cleaned = _PSEUDO_TOOL_BLOCK_RE.sub("", text)
+
+    # Replace leaked guest IDs in greetings or prose cleanly.
+    cleaned = _INLINE_GUEST_ID_RE.sub("", cleaned)
+    cleaned = _GREETING_DANGLING_COMMA_RE.sub(
+        lambda m: "Xin chào, " if m.group(1).lower() in ("chào", "xin chào") else f"{m.group(1)}, ",
+        cleaned,
+    )
+
+    # Filter paragraph-by-paragraph and sentence-by-sentence to drop pure tool narration.
+    paragraphs = re.split(r"(\n\s*\n)", cleaned)
+    rebuilt_parts: list[str] = []
+    for part in paragraphs:
+        if not part or re.fullmatch(r"\n\s*\n", part):
+            rebuilt_parts.append(part)
+            continue
+        sentences = re.split(r"(?<=[.!?。])\s+", part)
+        kept_sentences: list[str] = []
+        for sent in sentences:
+            folded_sent = _fold_vi(sent)
+            if _NARRATION_SENTENCE_RE.search(folded_sent):
+                continue
+            if _TOOL_NAME_EXACT_RE.search(sent):
+                sent = _TOOL_NAME_PHRASE_RE.sub("", sent)
+                sent = re.sub(
+                    r"\s+(?:hoặc|và|như|qua|bằng|or|and|via|using)\s*(?=[.,!?。]|$)",
+                    "",
+                    sent,
+                    flags=re.IGNORECASE,
+                )
+            sent = re.sub(r"[ \t]{2,}", " ", sent)
+            sent = re.sub(r"\s+([,.!?。])", r"\1", sent)
+            sent = re.sub(r"\(\s*\)", "", sent)
+            sent_stripped = sent.strip()
+            if sent_stripped and not re.fullmatch(r"[.,!?。\s]+", sent_stripped):
+                kept_sentences.append(sent_stripped)
+        if kept_sentences:
+            rebuilt_parts.append(" ".join(kept_sentences))
+
+    result = "".join(rebuilt_parts)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    result = strip_emojis(result, strip_whitespace=strip_whitespace)
+    if result and re.fullmatch(r"[.,!?。\s]+", result):
+        return ""
+    return result
+
+
+class StreamingDeltaSanitizer:
+    """Sliding-window lookahead buffer preventing mid-stream tool/tag/narration leaks."""
+
+    _LOOKAHEAD_TAIL_CHARS = 64
+    _UNSENT_TRIGGER_RE = re.compile(
+        r"(?:<|```|\{\s*\"(?:name|function)\"|G_[0-9a-fA-F]{2,}|"
+        r"(?:get|list|create|check|extend|cancel|leave|report|lookup|staff|triage|toggle)_[a-z0-9_]*|"
+        r"công\s*cụ|cong\s*cu|call\s+(?:the\s+)?(?:tool|function)|appropriate\s+tool|ツール)",
+        re.IGNORECASE,
+    )
+    _PREAMBLE_HOLD_CHARS = 2400
+
+    def __init__(self, *, strip_cot_fn: Callable[[str], str]) -> None:
+        self._strip_cot_fn = strip_cot_fn
+        self._buf: str = ""
+        self._preamble_resolved: bool = False
+
+    def _has_open_block(self, text: str) -> bool:
+        if "```" in text and text.count("```") % 2 == 1:
+            return True
+        if "<tool_call" in text.lower() and "</tool_call>" not in text.lower():
+            return True
+        if "<function=" in text.lower() and "</function>" not in text.lower():
+            return True
+        for tag in ("think", "thought", "subconscious_stream", "metacognitive_audit"):
+            if f"<{tag}" in text.lower() and f"</{tag}>" not in text.lower():
+                return True
+        if "{" in text and text.count("{") > text.count("}"):
+            return True
+        return False
+
+    def feed(self, raw_chunk: str) -> str:
+        piece = strip_emojis(raw_chunk, strip_whitespace=False)
+        if not piece:
+            return ""
+        self._buf += piece
+
+        if not self._preamble_resolved:
+            stripped_head = self._buf.lstrip()
+            looks_like_preamble = bool(
+                stripped_head
+                and (
+                    stripped_head[0] in ("{", "[", "<", "`")
+                    or any(
+                        stripped_head.lower().startswith(p)
+                        for p in ("here's", "here is", "okay,", "let me", "thinking", "step-by-step")
+                    )
+                )
+            )
+            if looks_like_preamble and len(self._buf) < self._PREAMBLE_HOLD_CHARS:
+                return ""
+            self._buf = self._strip_cot_fn(self._buf)
+            self._preamble_resolved = True
+
+        if self._has_open_block(self._buf):
+            return ""
+
+        # Emit completed sentences only when they are cleanly separated from trailing lookahead.
+        boundary = max(
+            self._buf.rfind(". "),
+            self._buf.rfind("! "),
+            self._buf.rfind("? "),
+            self._buf.rfind("。"),
+            self._buf.rfind("\n"),
+        )
+        if boundary != -1:
+            split_idx = boundary + (1 if self._buf[boundary] in ("\n", "。") else 2)
+            head = self._buf[:split_idx]
+            tail = self._buf[split_idx:]
+            if not self._has_open_block(head):
+                had_trailing_space = head.endswith((" ", "\t"))
+                had_trailing_newline = head.endswith("\n")
+                sanitized_head = sanitize_assistant_reply(
+                    self._strip_cot_fn(head),
+                    strip_whitespace=False,
+                )
+                self._buf = tail
+                if sanitized_head:
+                    if had_trailing_newline and not sanitized_head.endswith("\n"):
+                        sanitized_head += "\n"
+                    elif had_trailing_space and not sanitized_head.endswith((" ", "\t", "\n")):
+                        sanitized_head += " "
+                return sanitized_head
+            return ""
+
+        if (
+            len(self._buf) > self._LOOKAHEAD_TAIL_CHARS * 2
+            and not self._UNSENT_TRIGGER_RE.search(self._buf)
+        ):
+            emit_len = len(self._buf) - self._LOOKAHEAD_TAIL_CHARS
+            safe_break = self._buf.rfind(" ", 0, emit_len)
+            if safe_break > 0:
+                emit_len = safe_break + 1
+            head = self._buf[:emit_len]
+            self._buf = self._buf[emit_len:]
+            return sanitize_assistant_reply(self._strip_cot_fn(head), strip_whitespace=False)
+
+        return ""
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        remaining = self._strip_cot_fn(self._buf)
+        self._buf = ""
+        cleaned = sanitize_assistant_reply(remaining, strip_whitespace=False)
+        return cleaned if cleaned.strip() else ""
 
 
 def _format_sse(event_name: str, payload: dict[str, Any]) -> str:
@@ -468,7 +790,11 @@ class AiOrchestrator:
         entry = _TOOL_LABELS.get(tool_name)
         if entry:
             return entry.get(language, entry["en"])
-        return f"Running {tool_name}"
+        if language == "en":
+            return "Checking live system data"
+        if language == "ja":
+            return "システムデータを確認中"
+        return "Đang kiểm tra dữ liệu hệ thống"
 
     @staticmethod
     def _fallback_unavailable_message(language: str) -> str:
@@ -491,6 +817,7 @@ class AiOrchestrator:
         out_of_stock_target: str | None = None
         nearest_counter: dict[str, Any] | None = None
         rooms: list[dict[str, Any]] = []
+        floor_map: dict[str, Any] | None = None
         room_map: dict[str, Any] | None = None
         lending_status: dict[str, Any] | None = None
 
@@ -506,6 +833,8 @@ class AiOrchestrator:
                         counters_by_code[str(item["code"]).upper()] = item
             elif fn_name == "search_rooms" and isinstance(payload.get("rooms"), list):
                 rooms = [r for r in payload["rooms"] if isinstance(r, dict)]
+            elif fn_name == "get_floor_map" and isinstance(payload, dict) and payload.get("buildingCode"):
+                floor_map = payload
             elif fn_name == "get_room_map" and isinstance(payload.get("room"), dict):
                 room_map = payload
             elif (
@@ -623,6 +952,22 @@ class AiOrchestrator:
         if room_map:
             r_obj = room_map.get("room") or {}
             r_code = str(r_obj.get("code") or "").strip()
+            is_view_only = bool(room_map.get("viewOnly") or r_obj.get("viewOnly"))
+            guidance = room_map.get("contextualGuidance")
+            nearest = (
+                str(guidance.get("nearestActiveBuildingCode") or "").strip()
+                if isinstance(guidance, dict)
+                else ""
+            )
+            if r_code and is_view_only:
+                if language == "en":
+                    extra = f" Nearest PowerLink building: {nearest}." if nearest else ""
+                    return f"Room {r_code} is view-only (no PowerLink desks or outlets yet).{extra}"
+                if language == "ja":
+                    extra = f" 最寄りのPowerLink建物: {nearest}。" if nearest else ""
+                    return f"{r_code}は閲覧専用です（PowerLinkの座席・コンセント未設置）。{extra}"
+                extra = f" Tòa PowerLink gần nhất: {nearest}." if nearest else ""
+                return f"Phòng {r_code} hiện ở chế độ chỉ xem (chưa lắp ổ cắm PowerLink).{extra}"
             free_ports = r_obj.get("availableOutlets", r_obj.get("availablePorts"))
             ports_display = free_ports if free_ports is not None else "-"
             if r_code:
@@ -631,6 +976,25 @@ class AiOrchestrator:
                 if language == "ja":
                     return f"{r_code}の空きコンセント情報（空き: {ports_display}口）。"
                 return f"Phòng {r_code} hiện có {ports_display} cổng ổ cắm trống."
+
+        if floor_map:
+            b_code = str(floor_map.get("buildingCode") or "").strip()
+            f_num = floor_map.get("floorNumber")
+            f_meta = floor_map.get("floorMeta") or {}
+            has_verified = f_meta.get("hasVerifiedRooms", True)
+            f_rooms = floor_map.get("rooms") or []
+            if b_code and f_num is not None:
+                if has_verified is False:
+                    if language == "en":
+                        return f"{b_code} floor {f_num} has no verified room data yet."
+                    if language == "ja":
+                        return f"{b_code}棟{f_num}階には検証済みの部屋データがまだありません。"
+                    return f"Tầng {f_num} tòa {b_code} hiện chưa có dữ liệu phòng đã xác minh."
+                if language == "en":
+                    return f"{b_code} floor {f_num} has {len(f_rooms)} verified room(s)."
+                if language == "ja":
+                    return f"{b_code}棟{f_num}階には{len(f_rooms)}件の検証済み部屋があります。"
+                return f"Tầng {f_num} tòa {b_code} hiện có {len(f_rooms)} phòng đã xác minh."
 
         if lending_status is not None:
             active_hold = lending_status.get("activeHold")
@@ -650,6 +1014,11 @@ class AiOrchestrator:
                 if language == "ja":
                     return f"{c_code}からの100Wバッテリー貸出中（{loan_id}）です。"
                 return f"Bạn đang mượn pin 100W ({loan_id}) tại quầy {c_code}."
+            if language == "en":
+                return "You currently have no active 5-minute battery hold or 100W power-bank loan."
+            if language == "ja":
+                return "現在、有効な5分間取り置きや100Wバッテリーの貸出はありません。"
+            return "Hiện tại bạn chưa có lượt giữ chỗ hay lượt mượn pin 100W nào đang hoạt động."
 
         return None
 
@@ -657,17 +1026,17 @@ class AiOrchestrator:
     def _fallback_loop_synthesis_prompt(language: str) -> str:
         if language == "en":
             return (
-                "Synthesize a clear, accurate final response in English using only "
-                "the verified tool outputs above. Zero emoji."
+                "Synthesize a clear, direct final response in English using only "
+                "the verified information above. Never mention internal tool names or use emoji."
             )
         if language == "ja":
             return (
-                "上記の確認済みツール結果のみを使って、正確で自然な日本語の最終回答を"
-                "作成してください。絵文字は使用しないでください。"
+                "上記の確認済み情報のみを使って、正確で自然な日本語の最終回答を"
+                "直接作成してください。ツール名の言及や絵文字は使用しないでください。"
             )
         return (
-            "Dựa vào đúng dữ liệu thực tế từ các tool ở trên, hãy tổng hợp câu trả lời "
-            "tự nhiên, chính xác bằng tiếng Việt có dấu. Không dùng emoji."
+            "Dựa vào đúng thông tin đã xác minh ở trên, hãy trả lời trực tiếp, tự nhiên "
+            "và chính xác bằng tiếng Việt có dấu. Không nhắc tên công cụ nội bộ và không dùng emoji."
         )
 
     def _has_orcarouter_in_plan(self, config: AiConfigView) -> bool:
@@ -1063,9 +1432,9 @@ class AiOrchestrator:
         final_reply = ""
         router_config = config.to_router_config()
         mutation_nudge_used = False
+        read_nudge_used = False
         read_cache: dict[tuple[str, str], ToolOutcome] = {}
         tool_outputs: list[tuple[str, dict[str, Any]]] = []
-        raw_leak_retries = 0
         consecutive_repeat_steps = 0
         raw_leak_retries = 0
 
@@ -1202,6 +1571,53 @@ class AiOrchestrator:
 
             if (
                 not force_synthesis
+                and step < config.max_tool_steps - 1
+                and self._remaining_turn_budget(started) > self._tight_budget_threshold()
+            ):
+                missing_reads = _should_nudge_missing_read_tool(
+                    principal=principal,
+                    message=message,
+                    scoped_tools=scoped_tools,
+                    tools_used=tools_used,
+                    already_nudged=read_nudge_used,
+                )
+                if missing_reads:
+                    read_nudge_used = True
+                    auto_calls = [
+                        {
+                            "id": f"call_auto_read_{step}_{idx}",
+                            "type": "function",
+                            "function": {"name": name, "arguments": "{}"},
+                        }
+                        for idx, name in enumerate(missing_reads)
+                    ]
+                    llm_messages.append(
+                        {"role": "assistant", "content": None, "tool_calls": auto_calls}
+                    )
+                    tool_msgs = await self._run_react_tools(
+                        tool_calls=auto_calls,
+                        principal=principal,
+                        language=language,
+                        config=config,
+                        conversation_id=conv_id,
+                        user_message=message,
+                        tools_used=tools_used,
+                        state_changed=state_changed,
+                        links=links,
+                        pending_actions=pending_actions,
+                        step_index=step + 1,
+                        ui_context=ui_context,
+                        read_cache=read_cache,
+                        raw_outputs_sink=tool_outputs,
+                    )
+                    for tm in tool_msgs:
+                        total_rtk_saved += int(tm.pop("_rtk_saved", 0))
+                        tm.pop("_cached_repeat", None)
+                        llm_messages.append(tm)
+                    continue
+
+            if (
+                not force_synthesis
                 and step < config.max_tool_steps - 2
                 and self._remaining_turn_budget(started) > self._tight_budget_threshold() + 3.0
                 and _should_nudge_missing_mutation_tool(
@@ -1225,7 +1641,9 @@ class AiOrchestrator:
                 )
                 continue
 
-            final_reply = strip_emojis(self.llm_router.strip_thinking_and_cot(raw_content))
+            final_reply = sanitize_assistant_reply(
+                self.llm_router.strip_thinking_and_cot(raw_content)
+            )
             break
 
         if not final_reply:
@@ -1241,6 +1659,12 @@ class AiOrchestrator:
         latency_ms = max(0, int(round((self._clock() - started) * 1000)))
         active_pending = pending_actions[-1] if pending_actions else None
         public_pending = public_pending_action_view(active_pending)
+        safe_links = [lk for lk in links if is_safe_ai_link(str(lk.get("to") or ""))]
+        cards = build_cards_from_tool_outputs(
+            principal=principal,
+            tool_outputs=tool_outputs,
+            language=language,
+        )
         total_tokens = total_prompt_tokens + total_completion_tokens
 
         await self.conv_svc.append_message(
@@ -1250,7 +1674,8 @@ class AiOrchestrator:
             tools_used=tools_used,
             pending_action=active_pending,
             state_changed=state_changed,
-            links=links,
+            links=safe_links,
+            cards=cards,
             provider=str(last_meta.get("provider") or config.primary_provider),
             model=str(last_meta.get("model") or config.active_primary_model),
             prompt_tokens=total_prompt_tokens,
@@ -1285,7 +1710,8 @@ class AiOrchestrator:
             "toolsUsed": tools_used,
             "pendingAction": public_pending,
             "stateChanged": state_changed,
-            "links": links,
+            "links": safe_links,
+            "cards": cards,
             "usage": {
                 "provider": str(last_meta.get("provider") or config.primary_provider),
                 "model": str(last_meta.get("model") or config.active_primary_model),
@@ -1338,6 +1764,7 @@ class AiOrchestrator:
         final_reply = ""
         streamed_directly = False
         mutation_nudge_used = False
+        read_nudge_used = False
         read_cache: dict[tuple[str, str], ToolOutcome] = {}
         tool_outputs: list[tuple[str, dict[str, Any]]] = []
         raw_leak_retries = 0
@@ -1472,6 +1899,53 @@ class AiOrchestrator:
                     break
                 continue
 
+            if self._remaining_turn_budget(started) > self._tight_budget_threshold():
+                missing_reads = _should_nudge_missing_read_tool(
+                    principal=principal,
+                    message=message,
+                    scoped_tools=scoped_tools,
+                    tools_used=tools_used,
+                    already_nudged=read_nudge_used,
+                )
+                if missing_reads:
+                    read_nudge_used = True
+                    auto_calls = [
+                        {
+                            "id": f"call_auto_read_{step}_{idx}",
+                            "type": "function",
+                            "function": {"name": name, "arguments": "{}"},
+                        }
+                        for idx, name in enumerate(missing_reads)
+                    ]
+                    llm_messages.append(
+                        {"role": "assistant", "content": None, "tool_calls": auto_calls}
+                    )
+                    status_events = []
+                    tool_msgs = await self._run_react_tools(
+                        tool_calls=auto_calls,
+                        principal=principal,
+                        language=language,
+                        config=config,
+                        conversation_id=conv_id,
+                        user_message=message,
+                        tools_used=tools_used,
+                        state_changed=state_changed,
+                        links=links,
+                        pending_actions=pending_actions,
+                        step_index=step + 1,
+                        ui_context=ui_context,
+                        status_sink=status_events,
+                        read_cache=read_cache,
+                        raw_outputs_sink=tool_outputs,
+                    )
+                    for st in status_events:
+                        yield _format_sse("status", st)
+                    for tm in tool_msgs:
+                        total_rtk_saved += int(tm.pop("_rtk_saved", 0))
+                        tm.pop("_cached_repeat", None)
+                        llm_messages.append(tm)
+                    break
+
             if (
                 step < max_tool_iters - 1
                 and not _is_raw_tool_leak(raw_content)
@@ -1508,7 +1982,9 @@ class AiOrchestrator:
                 continue
 
             if raw_content:
-                final_reply = strip_emojis(self.llm_router.strip_thinking_and_cot(raw_content))
+                final_reply = sanitize_assistant_reply(
+                    self.llm_router.strip_thinking_and_cot(raw_content)
+                )
                 if final_reply:
                     for idx in range(0, len(final_reply), 48):
                         yield _format_sse("delta", {"text": final_reply[idx : idx + 48]})
@@ -1525,8 +2001,9 @@ class AiOrchestrator:
                 stream_chunks: list[str] = []
                 stream_failed = False
                 stream_problem: dict[str, Any] | None = None
-                leak_guard_buf = ""
-                leak_guard_resolved = False
+                delta_sanitizer = StreamingDeltaSanitizer(
+                    strip_cot_fn=self.llm_router.strip_thinking_and_cot
+                )
                 synth_cap = 1024 if self._has_orcarouter_in_plan(config) else 450
                 synth_max_tokens = (
                     min(config.max_tokens, synth_cap)
@@ -1543,26 +2020,13 @@ class AiOrchestrator:
                 ):
                     ev_type = ev.get("type")
                     if ev_type == "delta":
-                        text_piece = strip_emojis(str(ev.get("text") or ""), strip_whitespace=False)
-                        if not text_piece:
+                        raw_piece = str(ev.get("text") or "")
+                        if not raw_piece:
                             continue
-                        if leak_guard_resolved:
-                            stream_chunks.append(text_piece)
-                            yield _format_sse("delta", {"text": text_piece})
-                        else:
-                            leak_guard_buf += text_piece
-                            if not self._starts_like_tool_leak_prefix(leak_guard_buf):
-                                leak_guard_resolved = True
-                                stream_chunks.append(leak_guard_buf)
-                                yield _format_sse("delta", {"text": leak_guard_buf})
-                                leak_guard_buf = ""
-                            elif len(leak_guard_buf) >= _STREAM_LEAK_GUARD_BYTES and not _is_raw_tool_leak(
-                                leak_guard_buf
-                            ):
-                                leak_guard_resolved = True
-                                stream_chunks.append(leak_guard_buf)
-                                yield _format_sse("delta", {"text": leak_guard_buf})
-                                leak_guard_buf = ""
+                        safe_piece = delta_sanitizer.feed(raw_piece)
+                        if safe_piece:
+                            stream_chunks.append(safe_piece)
+                            yield _format_sse("delta", {"text": safe_piece})
                     elif ev_type == "meta":
                         u = ev.get("usage") or {}
                         total_prompt_tokens += int(u.get("prompt_tokens") or 0)
@@ -1581,11 +2045,10 @@ class AiOrchestrator:
                                 instance="/api/v1/ai/chat",
                             )
 
-                if leak_guard_buf and not leak_guard_resolved:
-                    if not _is_raw_tool_leak(leak_guard_buf):
-                        stream_chunks.append(leak_guard_buf)
-                        yield _format_sse("delta", {"text": leak_guard_buf})
-                    leak_guard_buf = ""
+                tail_piece = delta_sanitizer.flush()
+                if tail_piece:
+                    stream_chunks.append(tail_piece)
+                    yield _format_sse("delta", {"text": tail_piece})
 
                 if stream_failed and not stream_chunks:
                     if pending_actions:
@@ -1620,7 +2083,9 @@ class AiOrchestrator:
                         )
                         return
                 else:
-                    final_reply = strip_emojis(self.llm_router.strip_thinking_and_cot("".join(stream_chunks)))
+                    final_reply = sanitize_assistant_reply(
+                        self.llm_router.strip_thinking_and_cot("".join(stream_chunks))
+                    )
 
         if not final_reply:
             if pending_actions:
@@ -1636,6 +2101,12 @@ class AiOrchestrator:
         latency_ms = max(0, int(round((self._clock() - started) * 1000)))
         active_pending = pending_actions[-1] if pending_actions else None
         public_pending = public_pending_action_view(active_pending)
+        safe_links = [lk for lk in links if is_safe_ai_link(str(lk.get("to") or ""))]
+        cards = build_cards_from_tool_outputs(
+            principal=principal,
+            tool_outputs=tool_outputs,
+            language=language,
+        )
         total_tokens = total_prompt_tokens + total_completion_tokens
 
         if public_pending:
@@ -1648,7 +2119,8 @@ class AiOrchestrator:
             tools_used=tools_used,
             pending_action=active_pending,
             state_changed=state_changed,
-            links=links,
+            links=safe_links,
+            cards=cards,
             provider=str(last_meta.get("provider") or config.primary_provider),
             model=str(last_meta.get("model") or config.active_primary_model),
             prompt_tokens=total_prompt_tokens,
@@ -1685,7 +2157,8 @@ class AiOrchestrator:
                 "toolsUsed": tools_used,
                 "pendingAction": public_pending,
                 "stateChanged": state_changed,
-                "links": links,
+                "links": safe_links,
+                "cards": cards,
                 "usage": {
                     "provider": str(last_meta.get("provider") or config.primary_provider),
                     "model": str(last_meta.get("model") or config.active_primary_model),

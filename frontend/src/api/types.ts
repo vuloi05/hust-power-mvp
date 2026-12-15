@@ -32,11 +32,17 @@ export type RoomProfile =
   | 'LECTURE_TIERED'
   | 'CLASSROOM_COMPACT'
   | 'LIBRARY_STUDY'
-  | 'LIBRARY_GROUP';
+  | 'LIBRARY_GROUP'
+  | 'OFFICE_LAB'
+  | 'AUDITORIUM';
 
 export type NoiseLevel = 'QUIET' | 'MODERATE' | 'COLLABORATIVE';
 export type DeskZone = 'WALL_OUTLET' | 'WINDOW_OUTLET' | 'CENTER_NO_OUTLET';
 export type DeskStatus = 'AVAILABLE' | 'IN_USE' | 'NO_OUTLET' | 'MAINTENANCE';
+export type VisionStatus = 'OCCUPIED' | 'FREE' | 'UNKNOWN' | 'UNMONITORED';
+export type DeskProvenance = 'CHECK_IN' | 'CAMERA' | 'REPORT' | 'DEFAULT';
+export type CameraSourceKind = 'DEMO' | 'AUTHORIZED_CAMERA';
+export type CameraHealthStatus = 'ONLINE' | 'DEGRADED' | 'OFFLINE' | 'DISABLED';
 export type OutletType = 'TWO_PIN' | 'THREE_PIN' | 'USB_C';
 export type PortStatus = 'AVAILABLE' | 'IN_USE' | 'MAINTENANCE';
 export type ReportableDeskStatus = 'AVAILABLE' | 'IN_USE' | 'MAINTENANCE';
@@ -84,6 +90,18 @@ export interface CurrentShiftsResponse {
   readonly nextBoundaryAt?: string | null;
 }
 
+export interface BuildingFloorSummaryDto {
+  readonly floorNumber: number;
+  readonly functionCode: string;
+  readonly labelVi: string;
+  readonly labelEn: string;
+  readonly labelJa: string;
+  readonly hasVerifiedRooms: boolean;
+  readonly verificationNoteVi?: string | null;
+  readonly verificationNoteEn?: string | null;
+  readonly verificationNoteJa?: string | null;
+}
+
 export interface RawBuildingSummary {
   readonly code: string;
   readonly nameVi: string;
@@ -91,6 +109,7 @@ export interface RawBuildingSummary {
   readonly nameJa: string;
   readonly zone: BuildingZone;
   readonly powerLinkEnabled: boolean;
+  readonly viewOnly?: boolean;
   readonly floors?: number;
   readonly floorCount?: number;
   readonly mapX: number;
@@ -104,6 +123,7 @@ export interface RawBuildingSummary {
   readonly totalDesks: number;
   readonly availablePortsCount: number;
   readonly nearbyCountersCount: number;
+  readonly floorFunctions?: readonly BuildingFloorSummaryDto[] | null;
 }
 
 export interface BuildingSummary {
@@ -113,6 +133,7 @@ export interface BuildingSummary {
   readonly nameJa: string;
   readonly zone: BuildingZone;
   readonly powerLinkEnabled: boolean;
+  readonly viewOnly?: boolean;
   readonly floors: number;
   readonly mapX: number;
   readonly mapZ: number;
@@ -125,6 +146,7 @@ export interface BuildingSummary {
   readonly totalDesks: number;
   readonly availablePortsCount: number;
   readonly nearbyCountersCount: number;
+  readonly floorFunctions?: readonly BuildingFloorSummaryDto[];
 }
 
 export interface RoomSummary {
@@ -135,7 +157,7 @@ export interface RoomSummary {
   readonly buildingCode: string;
   readonly floorNumber: number;
   readonly roomProfile: RoomProfile;
-  readonly capacitySeats: number;
+  readonly capacitySeats: number | null;
   readonly layoutWidth: number;
   readonly layoutHeight: number;
   readonly noiseLevel: NoiseLevel;
@@ -147,6 +169,9 @@ export interface RoomSummary {
   readonly availableDesks?: number;
   readonly outletTypes?: readonly OutletType[];
   readonly isEstimated?: boolean;
+  readonly viewOnly?: boolean;
+  readonly sourceRef?: string | null;
+  readonly hasCamera?: boolean;
 }
 
 export interface ContextualRoomGuidance {
@@ -174,6 +199,7 @@ export interface RoomsEnvelopeResponse {
   readonly resolvedShiftCode?: ShiftCode;
   readonly previewNextShift?: boolean;
   readonly contextualGuidance?: ContextualRoomGuidance | null;
+  readonly excludedViewOnlyCount?: number;
 }
 
 export interface RoomsQueryResult {
@@ -181,6 +207,7 @@ export interface RoomsQueryResult {
   readonly resolvedShiftCode?: ShiftCode;
   readonly previewNextShift: boolean;
   readonly contextualGuidance: ContextualRoomGuidance | null;
+  readonly excludedViewOnlyCount: number;
 }
 
 export interface RoomsQueryParams {
@@ -200,12 +227,15 @@ export interface RoomDetail {
   readonly buildingCode: string;
   readonly floorNumber: number;
   readonly roomProfile: RoomProfile;
-  readonly capacitySeats: number;
+  readonly capacitySeats: number | null;
   readonly layoutWidth: number;
   readonly layoutHeight: number;
   readonly noiseLevel: NoiseLevel;
   readonly hasNearWindow: boolean;
   readonly isEstimated?: boolean;
+  readonly viewOnly?: boolean;
+  readonly sourceRef?: string | null;
+  readonly hasCamera?: boolean;
 }
 
 export interface OutletPort {
@@ -231,11 +261,18 @@ export interface DeskNode {
   readonly activeHolderMasked: string | null;
   readonly lastVerifiedAt: string | null;
   readonly ports: readonly OutletPort[];
+  readonly provenance?: DeskProvenance;
+  readonly visionStatus?: VisionStatus;
+  readonly visionObservedAt?: string | null;
+  readonly advisoryFlag?: string | null;
 }
 
 export interface FloorMapResponse {
   readonly buildingCode: string;
   readonly floorNumber: number;
+  readonly viewOnly?: boolean;
+  readonly floorMeta?: BuildingFloorSummaryDto | null;
+  readonly contextualGuidance?: ContextualRoomGuidance | null;
   readonly resolvedShiftCode?: ShiftCode;
   readonly previewNextShift?: boolean;
   readonly rooms: readonly RoomMapDetail[];
@@ -245,6 +282,9 @@ export interface RoomMapDetail {
   readonly room: RoomDetail;
   readonly desks: readonly DeskNode[];
   readonly nearbyAvailableRooms: readonly RoomSummary[];
+  readonly viewOnly?: boolean;
+  readonly hasCamera?: boolean;
+  readonly contextualGuidance?: ContextualRoomGuidance | null;
   readonly resolvedShiftCode?: ShiftCode;
   readonly previewNextShift?: boolean;
 }
@@ -722,6 +762,36 @@ export interface AiLink {
   readonly to: string;
 }
 
+export interface AiHoldQrCard {
+  readonly type: 'HOLD_QR';
+  readonly holdId: number;
+  readonly pickupCode: string;
+  readonly counterCode: string;
+  readonly counterName: string;
+  readonly status: HoldStatus | string;
+  readonly needExtensionCord?: boolean;
+  readonly requestedLoanMinutes?: number;
+  readonly heldAt?: string | null;
+  readonly expiresAt?: string | null;
+}
+
+export interface AiLoanTimerCard {
+  readonly type: 'LOAN_TIMER';
+  readonly loanId: number;
+  readonly counterCode: string;
+  readonly counterName: string;
+  readonly batterySerial?: string | null;
+  readonly batteryChargePercent?: number | null;
+  readonly hasExtensionCord?: boolean;
+  readonly status: LoanStatus | string;
+  readonly checkedOutAt?: string | null;
+  readonly dueAt?: string | null;
+  readonly extensionCount?: number;
+  readonly maxExtensions?: number;
+}
+
+export type AiRichCard = AiHoldQrCard | AiLoanTimerCard;
+
 export interface AiUsageMetadata {
   readonly provider: string;
   readonly model: string;
@@ -739,6 +809,7 @@ export interface AiChatResponse {
   readonly pendingAction: AiPendingAction | null;
   readonly stateChanged: readonly string[];
   readonly links: readonly AiLink[];
+  readonly cards?: readonly AiRichCard[];
   readonly usage: AiUsageMetadata;
 }
 
@@ -784,6 +855,7 @@ export interface AiHistoryMessage {
   readonly pendingAction?: AiPendingAction | null;
   readonly stateChanged?: readonly string[];
   readonly links?: readonly AiLink[];
+  readonly cards?: readonly AiRichCard[];
   readonly provider?: string | null;
   readonly model?: string | null;
   readonly promptTokens?: number;
@@ -810,6 +882,7 @@ export interface AiActionConfirmResponse {
   readonly message: string;
   readonly stateChanged: readonly string[];
   readonly links?: readonly AiLink[];
+  readonly cards?: readonly AiRichCard[];
 }
 
 export interface AiAdminConfig {
@@ -928,4 +1001,75 @@ export interface AiUsageAnalyticsResponse {
     readonly errorCode?: string | null;
     readonly createdAt: string | null;
   }>;
+}
+
+export interface RoomCameraOverlayItem {
+  readonly deskId: number;
+  readonly deskCode: string;
+  readonly monitored: boolean;
+  readonly visionStatus: VisionStatus;
+  readonly effectiveStatus: DeskStatus;
+  readonly provenance: DeskProvenance;
+  readonly confidence: number | null;
+  readonly observedAt: string | null;
+  readonly polygon?: readonly (readonly [number, number])[] | null;
+  readonly advisoryFlag?: string | null;
+}
+
+export interface RoomCameraMetadata {
+  readonly roomCode: string;
+  readonly cameraCode: string;
+  readonly hasCamera: boolean;
+  readonly sourceKind: CameraSourceKind;
+  readonly isDemo: boolean;
+  readonly enabled: boolean;
+  readonly healthStatus: CameraHealthStatus;
+  readonly blurEnforced: boolean;
+  readonly noticeTextVi: string;
+  readonly noticeTextEn: string;
+  readonly noticeTextJa: string;
+  readonly streamUrl: string;
+  readonly loopEpochAt: string | null;
+  readonly loopDurationMs: number | null;
+  readonly serverNow: string;
+  readonly overlays: readonly RoomCameraOverlayItem[];
+}
+
+export interface AdminCameraToggleRequest {
+  readonly enabled: boolean;
+  readonly reason?: string;
+}
+
+export interface AdminCameraToggleResponse {
+  readonly roomCode: string;
+  readonly cameraCode: string;
+  readonly enabled: boolean;
+  readonly healthStatus: CameraHealthStatus;
+  readonly reason?: string | null;
+  readonly updatedBy?: string | null;
+  readonly updatedAt?: string | null;
+}
+
+export interface VisionDeskUpdateEvent {
+  readonly roomCode: string;
+  readonly cameraCode?: string;
+  readonly observedAt?: string | null;
+  readonly loopEpochAt?: string | null;
+  readonly loopDurationMs?: number | null;
+  readonly serverNow?: string | null;
+  readonly overlays?: readonly RoomCameraOverlayItem[];
+}
+
+export interface CameraStatusUpdateEvent {
+  readonly roomCode: string;
+  readonly cameraCode?: string;
+  readonly enabled: boolean;
+  readonly healthStatus: CameraHealthStatus;
+  readonly sourceKind?: CameraSourceKind;
+  readonly isDemo?: boolean;
+  readonly blurEnforced?: boolean;
+  readonly loopEpochAt?: string | null;
+  readonly loopDurationMs?: number | null;
+  readonly serverNow?: string | null;
+  readonly overlays?: readonly RoomCameraOverlayItem[];
 }

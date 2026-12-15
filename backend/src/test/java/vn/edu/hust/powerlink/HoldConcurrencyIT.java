@@ -87,6 +87,7 @@ class HoldConcurrencyIT {
         jdbcTemplate.update("DELETE FROM power_loans WHERE student_code LIKE '2026%'");
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '2026%'");
         TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2026%");
+        jdbcTemplate.update("DELETE FROM staff_users WHERE username = 'it_hold_conc_staff'");
 
         // Restore original counter capacities and battery units for D9-T1, TC-T1, D4-T1, TQB-T3.
         restoreCounter("D9-T1", 6, 5);
@@ -321,10 +322,12 @@ class HoldConcurrencyIT {
                 UPDATE battery_units bu
                 SET status = CASE
                         WHEN RIGHT(bu.serial_code, 2)::INTEGER <= ? THEN 'AVAILABLE'
+                        WHEN bu.serial_code IN ('PL-TC-T1-07', 'PL-D4-T1-07') THEN 'LOANED'
                         ELSE 'CHARGING'
                     END,
                     charge_percent = CASE
                         WHEN RIGHT(bu.serial_code, 2)::INTEGER <= ? THEN 100
+                        WHEN bu.serial_code IN ('PL-TC-T1-07', 'PL-D4-T1-07') THEN 64
                         ELSE 65
                     END
                 FROM lending_counters lc

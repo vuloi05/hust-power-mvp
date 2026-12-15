@@ -1,41 +1,39 @@
 import type { CSSProperties } from 'react';
-import type { DeskStatus, RoomMapDetail } from '../../api/types';
+import type { BuildingFloorSummaryDto, ContextualRoomGuidance, RoomMapDetail } from '../../api/types';
 import { Icon } from '../../components/Icon/Icon';
 import { StatusMarker, type LegendStatus } from '../../components/Icon/StatusMarker';
 import { pickLocalizedName, useI18n, type LanguageCode } from '../../i18n';
-import type { CounterFloorItem } from './contracts';
+import type { CampusBuildingItem, CounterFloorItem } from './contracts';
+import { HUST_DEFAULT_BUILDINGS, findNearestPowerLinkBuilding } from './hustCampusLayout';
 import { getSpatialCopy } from './spatialI18n';
 
 export interface FloorBlueprint2DProps {
   readonly mode: 'isometric' | '2d';
   readonly zoomScale?: number;
+  readonly buildings?: readonly CampusBuildingItem[];
   readonly buildingCode: string;
   readonly floorNumber: number;
   readonly rooms: readonly RoomMapDetail[];
   readonly counters?: readonly CounterFloorItem[];
-  readonly activeUserDeskId: number | null;
+  readonly activeUserDeskId?: number | null;
+  readonly floorMeta?: BuildingFloorSummaryDto | null;
+  readonly viewOnly?: boolean;
+  readonly contextualGuidance?: ContextualRoomGuidance | null;
+  readonly highlightedRoomCode?: string | null;
+  readonly onRoomHover?: (roomCode: string | null) => void;
   readonly onSelectRoom: (roomCode: string) => void;
   readonly onSelectCounter?: (counterId: number) => void;
+  readonly onJumpToNearestActive?: (targetBuildingCode: string) => void;
   readonly isLoading?: boolean;
   readonly errorMessage?: string | null;
   readonly onRetry?: () => void;
   readonly ariaLabel: string;
 }
 
-function mapDeskStatusToLegend(status: DeskStatus): LegendStatus {
-  switch (status) {
-    case 'AVAILABLE':
-      return 'outlet-available';
-    case 'IN_USE':
-      return 'outlet-in-use';
-    case 'MAINTENANCE':
-      return 'maintenance';
-    default:
-      return 'no-outlet';
+function resolveRoomStatus(detail: RoomMapDetail, floorViewOnly: boolean): LegendStatus {
+  if (detail.viewOnly || detail.room.viewOnly || floorViewOnly) {
+    return 'no-outlet';
   }
-}
-
-function resolveRoomStatus(detail: RoomMapDetail): LegendStatus {
   const totalPorts = detail.desks.reduce((sum, desk) => sum + desk.totalPorts, 0);
   const freePorts = detail.desks.reduce((sum, desk) => sum + desk.freePorts, 0);
   if (totalPorts <= 0) {
@@ -57,7 +55,12 @@ function buildFloorRoomAria(
   freePorts: number,
   totalPorts: number,
   noiseLabel: string,
+  isViewOnly: boolean,
+  viewOnlyBadge: string,
 ): string {
+  if (isViewOnly) {
+    return `${roomCode} — ${profileLabel}, ${viewOnlyBadge}`;
+  }
   switch (language) {
     case 'en':
       return `${roomCode} — ${profileLabel}, ${freePorts}/${totalPorts} free ports, ${noiseLabel}`;
@@ -71,13 +74,19 @@ function buildFloorRoomAria(
 export function FloorBlueprint2D({
   mode,
   zoomScale = 1,
+  buildings = HUST_DEFAULT_BUILDINGS,
   buildingCode,
   floorNumber,
   rooms,
   counters = [],
-  activeUserDeskId,
+  floorMeta = null,
+  viewOnly = false,
+  contextualGuidance = null,
+  highlightedRoomCode = null,
+  onRoomHover,
   onSelectRoom,
   onSelectCounter,
+  onJumpToNearestActive,
   isLoading = false,
   errorMessage = null,
   onRetry,
@@ -85,6 +94,24 @@ export function FloorBlueprint2D({
 }: FloorBlueprint2DProps) {
   const { language, t } = useI18n();
   const extraCopy = getSpatialCopy(language);
+  const floorFunctionLabel = floorMeta
+    ? pickLocalizedName(language, {
+        nameVi: floorMeta.labelVi,
+        nameEn: floorMeta.labelEn,
+        nameJa: floorMeta.labelJa,
+      })
+    : null;
+  const canonicalNearest = viewOnly ? findNearestPowerLinkBuilding(buildingCode, buildings) : null;
+  const nearestActiveBuildingCode =
+    canonicalNearest?.building.code ?? contextualGuidance?.nearestActiveBuildingCode ?? null;
+  const nearestActiveDistanceMeters =
+    canonicalNearest?.distanceMeters ?? contextualGuidance?.distanceMeters;
+  const isUnverifiedContextualFloor =
+    !isLoading &&
+    !errorMessage &&
+    rooms.length === 0 &&
+    counters.length === 0 &&
+    (viewOnly || floorMeta?.hasVerifiedRooms === false);
 
   const totals = rooms.reduce(
     (acc, detail) => {
@@ -108,13 +135,16 @@ export function FloorBlueprint2D({
   } as CSSProperties;
 
   const renderRoomBay = (detail: RoomMapDetail) => {
+    const isRoomViewOnly = Boolean(detail.viewOnly || detail.room.viewOnly || viewOnly);
     const freePorts = detail.desks.reduce((sum, desk) => sum + desk.freePorts, 0);
     const totalPorts = detail.desks.reduce((sum, desk) => sum + desk.totalPorts, 0);
-    const roomStatus = resolveRoomStatus(detail);
-    const profileLabel = t.roomProfiles[detail.room.roomProfile].label;
+    const roomStatus = resolveRoomStatus(detail, viewOnly);
+    const profileLabel =
+      (t.roomProfiles[detail.room.roomProfile] ?? t.roomProfiles.CLASSROOM_COMPACT).label;
     const noiseLabel = t.outletMap.noiseLevels[detail.room.noiseLevel];
-    const portRatio =
-      freePorts > 0
+    const portRatio = isRoomViewOnly
+      ? t.spatial.contextualCard.viewOnlyBadge
+      : freePorts > 0
         ? t.spatial.blueprint.portsRatioFree(freePorts, totalPorts)
         : t.spatial.blueprint.portsRatioFull(totalPorts);
     const roomAria = buildFloorRoomAria(
@@ -124,16 +154,38 @@ export function FloorBlueprint2D({
       freePorts,
       totalPorts,
       noiseLabel,
+      isRoomViewOnly,
+      t.spatial.contextualCard.viewOnlyBadge,
     );
+    const isHighlighted = highlightedRoomCode === detail.room.code;
 
     return (
       <button
         key={detail.room.code}
         type="button"
-        className={`pl-bp-floor-room-btn is-${roomStatus}`}
+        className={[
+          'pl-bp-floor-room-btn',
+          isRoomViewOnly ? 'is-view-only' : `is-${roomStatus}`,
+          isHighlighted ? 'is-highlighted' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
         aria-label={roomAria}
         data-testid={`floor-room-${detail.room.code}`}
         data-room-code={detail.room.code}
+        data-highlighted={isHighlighted ? 'true' : 'false'}
+        onMouseEnter={() => onRoomHover?.(detail.room.code)}
+        onMouseLeave={() => {
+          if (highlightedRoomCode === detail.room.code) {
+            onRoomHover?.(null);
+          }
+        }}
+        onFocus={() => onRoomHover?.(detail.room.code)}
+        onBlur={() => {
+          if (highlightedRoomCode === detail.room.code) {
+            onRoomHover?.(null);
+          }
+        }}
         onClick={() => onSelectRoom(detail.room.code)}
       >
         <div className="pl-bp-floor-room-head">
@@ -142,7 +194,9 @@ export function FloorBlueprint2D({
             <strong className="pl-mono pl-tabular">{detail.room.code}</strong>
           </span>
           <span
-            className={`pl-chip pl-tabular ${freePorts > 0 ? 'pl-chip-up' : 'pl-chip-down'}`}
+            className={`pl-chip pl-tabular ${
+              isRoomViewOnly ? '' : freePorts > 0 ? 'pl-chip-up' : 'pl-chip-down'
+            }`.trim()}
           >
             {portRatio}
           </span>
@@ -154,12 +208,24 @@ export function FloorBlueprint2D({
 
         <div className="pl-bp-floor-room-meta">
           <span>{profileLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span>{noiseLabel}</span>
+          {detail.room.capacitySeats !== null && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="pl-tabular">
+                {detail.room.capacitySeats} {t.common.seatsUnit}
+              </span>
+            </>
+          )}
+          {!isRoomViewOnly && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{noiseLabel}</span>
+            </>
+          )}
           {detail.room.hasNearWindow && (
             <span className="pl-bp-floor-window-tag">{t.outletMap.nearWindowBadge}</span>
           )}
-          {detail.room.isEstimated === true && (
+          {detail.room.isEstimated === true && !isRoomViewOnly && (
             <span
               className="pl-bp-estimated-badge"
               data-testid="room-estimated-badge"
@@ -169,30 +235,6 @@ export function FloorBlueprint2D({
             </span>
           )}
         </div>
-
-        {detail.desks.length > 0 && (
-          <div className="pl-bp-floor-desk-strip" aria-hidden="true">
-            {detail.desks.slice(0, 12).map((desk) => {
-              const isMine = desk.id === activeUserDeskId;
-              const statusClass =
-                desk.status === 'AVAILABLE'
-                  ? 'is-available'
-                  : desk.status === 'IN_USE'
-                    ? 'is-in-use'
-                    : desk.status === 'MAINTENANCE'
-                      ? 'is-maintenance'
-                      : 'is-no-outlet';
-              return (
-                <span
-                  key={desk.id}
-                  className={`pl-bp-floor-desk-cell ${statusClass} ${isMine ? 'is-mine' : ''}`.trim()}
-                >
-                  <StatusMarker status={mapDeskStatusToLegend(desk.status)} />
-                </span>
-              );
-            })}
-          </div>
-        )}
       </button>
     );
   };
@@ -211,15 +253,22 @@ export function FloorBlueprint2D({
         <div>
           <h3 className="pl-spatial-level2-title">
             {t.spatial.blueprint.floorPlanHeading(buildingCode, floorNumber)}
+            {floorFunctionLabel ? ` — ${floorFunctionLabel}` : ''}
           </h3>
-          <p className="pl-spatial-level2-meta">{t.spatial.blueprint.floorPlanOpenRoomHint}</p>
+          <p className="pl-spatial-level2-meta">
+            {viewOnly
+              ? t.spatial.blueprint.floorPlanViewOnlyHint
+              : t.spatial.blueprint.floorPlanOpenRoomHint}
+          </p>
         </div>
         <span className="pl-chip pl-tabular">
-          {t.spatial.blueprint.floorRoomsSummary(
-            rooms.length,
-            totals.freePorts,
-            totals.totalPorts,
-          )}
+          {viewOnly
+            ? `${extraCopy.level2.roomCountBadge(rooms.length)} · ${t.spatial.contextualCard.viewOnlyBadge}`
+            : t.spatial.blueprint.floorRoomsSummary(
+                rooms.length,
+                totals.freePorts,
+                totals.totalPorts,
+              )}
         </span>
       </div>
 
@@ -240,6 +289,43 @@ export function FloorBlueprint2D({
                 {t.common.retry}
               </button>
             </div>
+          )}
+        </div>
+      ) : isUnverifiedContextualFloor ? (
+        <div
+          className="pl-bp-floor-unverified"
+          data-testid="floor-unverified-state"
+          role="status"
+        >
+          <div className="pl-bp-floor-corridor">
+            <div className="pl-bp-floor-corridor-meta">
+              <Icon name="pl-layers" size={16} />
+              <span className="pl-mono pl-tabular">
+                {buildingCode} · {t.spatial.controls.floorOption(floorNumber)}
+              </span>
+              <span className="pl-bp-floor-corridor-tag">
+                {t.spatial.blueprint.stairCoreLabel}
+              </span>
+            </div>
+            <div className="pl-bp-floor-trunk" aria-hidden="true" />
+          </div>
+          <p className="pl-bp-floor-unverified-title">
+            {t.spatial.blueprint.floorPlanUnverifiedTitle}
+          </p>
+          <p className="pl-note pl-ws-compact-note">
+            {t.spatial.blueprint.floorPlanUnverifiedBody(buildingCode, floorNumber)}
+          </p>
+          {nearestActiveBuildingCode && onJumpToNearestActive && (
+            <button
+              type="button"
+              className="pl-btn pl-btn-primary pl-ws-compact-btn"
+              onClick={() => onJumpToNearestActive(nearestActiveBuildingCode)}
+            >
+              {t.spatial.contextualCard.jumpNearestButton(
+                nearestActiveBuildingCode,
+                nearestActiveDistanceMeters,
+              )}
+            </button>
           )}
         </div>
       ) : rooms.length === 0 && counters.length === 0 ? (

@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app.agent import tools as agent_tools
+from app.agent.cards import build_cards_for_confirmed_action
 from app.agent.tools import (
     ALL_MUTATION_TOOLS,
     PUBLIC_READ_TOOLS,
@@ -267,6 +269,26 @@ async def confirm_action_endpoint(
         raise
 
     await conversation_service.finalize_pending_action(message_id=msg_id, final_status="EXECUTED")
+
+    counters: list[dict[str, Any]] | None = None
+    if principal.role == "ROLE_STUDENT" and tool_name in ("create_hold_5m", "extend_loan"):
+        list_counters_fn = getattr(agent_tools.backend_client, "list_counters", None)
+        if callable(list_counters_fn):
+            try:
+                loaded_counters = await list_counters_fn(language=lang)
+                if isinstance(loaded_counters, list):
+                    counters = [c for c in loaded_counters if isinstance(c, dict)]
+            except Exception:
+                counters = None
+
+    cards = build_cards_for_confirmed_action(
+        principal=principal,
+        tool_name=tool_name,
+        result=result if isinstance(result, dict) else None,
+        counters=counters,
+        language=lang,
+    )
+
     await conversation_service.append_message(
         conversation_id=conv_id,
         role="tool",
@@ -274,6 +296,7 @@ async def confirm_action_endpoint(
         tools_used=[tool_name],
         state_changed=state_changed,
         links=links,
+        cards=cards,
     )
 
     return {
@@ -283,4 +306,5 @@ async def confirm_action_endpoint(
         "message": message,
         "stateChanged": state_changed,
         "links": links,
+        "cards": cards,
     }

@@ -20,17 +20,21 @@ import {
   HUST_GATES,
   HUST_LANDMARKS,
   HUST_PARKING_ZONES,
+  HUST_PERIMETER_FENCE_SEGMENTS,
+  HUST_SIDEWALK_BOLLARDS,
   HUST_SPORTS_COURTS,
   HUST_STREETS,
   HUST_TQB_PLAZA_CENTER,
   HUST_TQB_PLAZA_POLYGON,
   HUST_URBAN_CONTEXT_BLOCKS,
+  HUST_WAYFINDING_POLES,
   type CampusGate,
   type CampusLandmark,
   type CampusStreet,
 } from './hustCampusLayout';
 import { computeCampusFogRange } from './spatialCamera';
 import {
+  createGateTotemTexture,
   createNightWindowEmissiveTexture,
   createSpatialTextureBundle,
   createStreetBannerTexture,
@@ -77,18 +81,19 @@ const CROSSWALK_ANCHORS: readonly {
   readonly x: number;
   readonly z: number;
   readonly width: number;
+  readonly streetWidth: number;
   readonly rotY: number;
 }[] = [
   // Cong Parabol / Giai Phong crossing
-  { x: -58.9, z: -6.8, width: 4.4, rotY: Math.PI / 2 },
+  { x: -58.9, z: -6.8, width: 4.4, streetWidth: 5.2, rotY: Math.PI / 2 },
   // Cong So 1 / Dai Co Viet crossing
-  { x: -30.5, z: -54.0, width: 4.2, rotY: 0 },
+  { x: -30.5, z: -54.0, width: 4.2, streetWidth: 4.8, rotY: 0 },
   // Cong Tran Dai Nghia crossing
-  { x: 12.6, z: -6.5, width: 3.0, rotY: Math.PI / 2 },
+  { x: 12.6, z: -6.5, width: 3.0, streetWidth: 3.4, rotY: Math.PI / 2 },
   // Tran Dai Nghia x Le Thanh Nghi junction
-  { x: 1.5, z: 52.2, width: 3.8, rotY: 0 },
+  { x: 1.5, z: 52.2, width: 3.8, streetWidth: 4.4, rotY: 0 },
   // Ta Quang Buu x Le Thanh Nghi junction
-  { x: 53.4, z: 25.7, width: 3.6, rotY: 0.72 },
+  { x: 53.4, z: 25.7, width: 3.6, streetWidth: 4.0, rotY: 0.72 },
 ];
 
 function makeShapeFromXZ(polygon: CampusPolygon): THREE.Shape {
@@ -573,60 +578,147 @@ function SkyHorizonDome({ envPalette }: { readonly envPalette: CampusEnvironment
   );
 }
 
+function CampusTrianglesReporter() {
+  useFrame((state) => {
+    // Schedule via microtask so gl.render() finishes under frameloop="demand" before reading gl.info.render.triangles.
+    queueMicrotask(() => {
+      const canvasEl = state?.gl?.domElement;
+      const hostEl =
+        canvasEl && typeof canvasEl.closest === 'function'
+          ? canvasEl.closest('.pl-spatial-canvas-host')
+          : null;
+      const triangles = (state?.gl?.info?.render as { triangles?: number } | undefined)?.triangles;
+      if (hostEl && typeof triangles === 'number') {
+        hostEl.setAttribute('data-triangles', String(triangles));
+      }
+    });
+  });
+  return null;
+}
+
 function UrbanContextBlocksMesh({
   envPalette,
 }: {
   readonly envPalette: CampusEnvironmentPalette;
 }) {
-  const mergedGeo = useMemo(() => {
-    const parts: THREE.BufferGeometry[] = [];
-    for (const block of HUST_URBAN_CONTEXT_BLOCKS) {
-      const box = new THREE.BoxGeometry(block.width, block.height, block.depth);
-      box.translate(0, block.height * 0.5, 0);
-      box.rotateY(block.rotationY);
-      box.translate(block.x, 0, block.z);
-      const baseColor =
-        block.tone === 0 ? envPalette.urbanBlockLight : envPalette.urbanBlockMid;
-      const colored = tintGeometryWithColor(box, baseColor);
-      const normAttr = colored.getAttribute('normal') as THREE.BufferAttribute;
-      const colorAttr = colored.getAttribute('color') as THREE.BufferAttribute;
-      for (let i = 0; i < colorAttr.count; i += 1) {
-        if (normAttr.getY(i) > 0.7) {
-          colorAttr.setXYZ(
-            i,
-            Math.min(1, colorAttr.getX(i) * 1.07),
-            Math.min(1, colorAttr.getY(i) * 1.07),
-            Math.min(1, colorAttr.getZ(i) * 1.07),
-          );
-        }
-      }
-      colorAttr.needsUpdate = true;
-      parts.push(colored);
+  const bodyRef = useRef<THREE.InstancedMesh>(null);
+  const roofRef = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
 
-      const cap = new THREE.BoxGeometry(block.width * 0.86, 0.14, block.depth * 0.86);
-      cap.translate(0, block.height + 0.07, 0);
-      cap.rotateY(block.rotationY);
-      cap.translate(block.x, 0, block.z);
-      const capColor = baseColor.clone().multiplyScalar(0.84);
-      parts.push(tintGeometryWithColor(cap, capColor));
-    }
-    return mergeNormalizedGeometries(parts);
-  }, [envPalette.urbanBlockLight, envPalette.urbanBlockMid]);
+  const { bodyGeo, roofGeo, roadRibbonGeo, bodyMat, roofMat } = useMemo(() => {
+    const unitBody = new THREE.BoxGeometry(1, 1, 1);
+
+    // Stepped parapet cap + subtle rooftop mechanical penthouse in unit [1 x 1] footprint
+    const capBase = new THREE.BoxGeometry(0.92, 0.14, 0.92);
+    capBase.translate(0, 0.07, 0);
+    const penthouse = new THREE.BoxGeometry(0.42, 0.22, 0.42);
+    penthouse.translate(0.1, 0.25, -0.08);
+    const roof =
+      mergeNormalizedGeometries([
+        tintGeometryWithColor(capBase, envPalette.urbanRoofCap),
+        tintGeometryWithColor(penthouse, envPalette.urbanBlockMid),
+      ]) ?? new THREE.BoxGeometry(0.9, 0.14, 0.9);
+
+    const ribbonParts: THREE.BufferGeometry[] = [
+      // Outer northern ring avenue
+      makeSegmentQuad(-104, -84, 96, -84, 3.2, URBAN_GROUND_Y + 0.012),
+      // Outer western ring avenue
+      makeSegmentQuad(-85, -104, -85, 102, 3.0, URBAN_GROUND_Y + 0.012),
+      // Outer eastern ring avenue
+      makeSegmentQuad(71, -104, 71, 102, 3.0, URBAN_GROUND_Y + 0.012),
+      // Outer southern ring avenue
+      makeSegmentQuad(-104, 83, 96, 83, 3.2, URBAN_GROUND_Y + 0.012),
+    ];
+
+    return {
+      bodyGeo: unitBody,
+      roofGeo: roof,
+      roadRibbonGeo: mergeNormalizedGeometries(ribbonParts),
+      bodyMat: new THREE.MeshStandardMaterial({
+        color: rgbColor(255, 255, 255),
+        roughness: 0.92,
+      }),
+      roofMat: new THREE.MeshStandardMaterial({
+        color: rgbColor(255, 255, 255),
+        roughness: 0.88,
+        vertexColors: true,
+      }),
+    };
+  }, [envPalette.urbanBlockMid, envPalette.urbanRoofCap]);
 
   useEffect(() => {
     return () => {
-      mergedGeo?.dispose();
+      bodyGeo.dispose();
+      roofGeo.dispose();
+      roadRibbonGeo?.dispose();
+      bodyMat.dispose();
+      roofMat.dispose();
     };
-  }, [mergedGeo]);
+  }, [bodyGeo, bodyMat, roadRibbonGeo, roofGeo, roofMat]);
 
-  if (!mergedGeo) {
-    return null;
-  }
+  useEffect(() => {
+    const bodyMesh = bodyRef.current;
+    const roofMesh = roofRef.current;
+    if (
+      !bodyMesh ||
+      !roofMesh ||
+      typeof bodyMesh.setMatrixAt !== 'function' ||
+      typeof roofMesh.setMatrixAt !== 'function'
+    ) {
+      return;
+    }
+
+    const dummy = new THREE.Object3D();
+    HUST_URBAN_CONTEXT_BLOCKS.forEach((block, idx) => {
+      dummy.position.set(block.x, block.height * 0.5, block.z);
+      dummy.rotation.set(0, block.rotationY, 0);
+      dummy.scale.set(block.width, block.height, block.depth);
+      dummy.updateMatrix();
+      bodyMesh.setMatrixAt(idx, dummy.matrix);
+
+      if (typeof bodyMesh.setColorAt === 'function') {
+        const blockColor =
+          block.tone === 0 ? envPalette.urbanBlockLight : envPalette.urbanBlockMid;
+        bodyMesh.setColorAt(idx, blockColor);
+      }
+
+      dummy.position.set(block.x, block.height, block.z);
+      dummy.rotation.set(0, block.rotationY, 0);
+      dummy.scale.set(block.width, 1, block.depth);
+      dummy.updateMatrix();
+      roofMesh.setMatrixAt(idx, dummy.matrix);
+    });
+
+    bodyMesh.instanceMatrix.needsUpdate = true;
+    if (bodyMesh.instanceColor) {
+      bodyMesh.instanceColor.needsUpdate = true;
+    }
+    roofMesh.instanceMatrix.needsUpdate = true;
+    invalidate?.();
+  }, [envPalette.urbanBlockLight, envPalette.urbanBlockMid, invalidate]);
 
   return (
-    <mesh geometry={mergedGeo} castShadow={false}>
-      <meshStandardMaterial color={rgbColor(255, 255, 255)} roughness={0.9} vertexColors />
-    </mesh>
+    <group name="urban-context-instanced">
+      {roadRibbonGeo && (
+        <mesh geometry={roadRibbonGeo} castShadow={false}>
+          <meshStandardMaterial color={envPalette.urbanRoadRibbon} roughness={0.94} />
+        </mesh>
+      )}
+      <instancedMesh
+        ref={bodyRef}
+        args={[undefined, undefined, HUST_URBAN_CONTEXT_BLOCKS.length]}
+        geometry={bodyGeo}
+        material={bodyMat}
+        castShadow={false}
+      />
+      <instancedMesh
+        ref={roofRef}
+        args={[undefined, undefined, HUST_URBAN_CONTEXT_BLOCKS.length]}
+        geometry={roofGeo}
+        material={roofMat}
+        castShadow={false}
+      />
+    </group>
   );
 }
 
@@ -949,6 +1041,23 @@ function StreetNetwork({
         stripe.translate(cw.x, 0, cw.z);
         crosswalkParts.push(stripe);
       }
+
+      // Bevelled kerb ramps on both sidewalk edges of every street crossing
+      const rampOffset = cw.streetWidth * 0.5 + 0.24;
+      for (const sideSign of [-1, 1] as const) {
+        const rampBase = new THREE.BoxGeometry(1.85, 0.055, 0.62);
+        rampBase.rotateX(sideSign * 0.075);
+        rampBase.translate(0, SIDEWALK_SURFACE_Y + 0.015, sideSign * rampOffset);
+        rampBase.rotateY(cw.rotY);
+        rampBase.translate(cw.x, 0, cw.z);
+        sidewalkKerbParts.push(tintGeometryWithColor(rampBase, envPalette.kerbRamp));
+
+        const rampLip = new THREE.BoxGeometry(1.85, 0.03, 0.16);
+        rampLip.translate(0, STREET_SURFACE_Y + 0.014, sideSign * (rampOffset - 0.32));
+        rampLip.rotateY(cw.rotY);
+        rampLip.translate(cw.x, 0, cw.z);
+        sidewalkKerbParts.push(tintGeometryWithColor(rampLip, envPalette.kerb));
+      }
     }
 
     return {
@@ -958,7 +1067,7 @@ function StreetNetwork({
       dashTransforms: dashes,
       signMarkers: signs,
     };
-  }, [envPalette.kerb, envPalette.sidewalk, streetNames]);
+  }, [envPalette.kerb, envPalette.kerbRamp, envPalette.sidewalk, streetNames]);
 
   const dashGeo = useMemo(() => new THREE.PlaneGeometry(2.3, 0.16), []);
   const dashMat = useMemo(
@@ -1420,12 +1529,658 @@ function CampusTreesAndFurnitureInstanced({
   );
 }
 
+function CampusPerimeterFenceMesh({
+  envPalette,
+}: {
+  readonly envPalette: CampusEnvironmentPalette;
+}) {
+  const postMeshRef = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
+
+  const { plinthGeo, railsGeo, postTransforms } = useMemo(() => {
+    const plinthParts: THREE.BufferGeometry[] = [];
+    const railParts: THREE.BufferGeometry[] = [];
+    const posts: Array<{ readonly x: number; readonly z: number; readonly rotY: number }> = [];
+    const postKeySet = new Set<string>();
+
+    const pushPost = (x: number, z: number, rotY: number): void => {
+      const key = `${Math.round(x * 10)},${Math.round(z * 10)}`;
+      if (postKeySet.has(key)) {
+        return;
+      }
+      postKeySet.add(key);
+      posts.push({ x, z, rotY });
+    };
+
+    for (const seg of HUST_PERIMETER_FENCE_SEGMENTS) {
+      const [x1, z1] = seg.start;
+      const [x2, z2] = seg.end;
+      const dx = x2 - x1;
+      const dz = z2 - z1;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) {
+        continue;
+      }
+      const rotY = -Math.atan2(dz, dx);
+
+      // Low brick/masonry plinth wall
+      plinthParts.push(
+        tintGeometryWithColor(
+          makeSegmentQuad(x1, z1, x2, z2, 0.24, 0.17, 0.34),
+          envPalette.fencePlinth,
+        ),
+      );
+
+      // Real geometry horizontal steel rails (zero grid/chain-link textures)
+      railParts.push(makeSegmentQuad(x1, z1, x2, z2, 0.06, 0.62, 0.06));
+      railParts.push(makeSegmentQuad(x1, z1, x2, z2, 0.07, 0.96, 0.07));
+
+      const spanCount = Math.max(1, Math.round(len / 2.6));
+      for (let i = 0; i <= spanCount; i += 1) {
+        const t = i / spanCount;
+        pushPost(x1 + dx * t, z1 + dz * t, rotY);
+      }
+    }
+
+    return {
+      plinthGeo: mergeNormalizedGeometries(plinthParts),
+      railsGeo: mergeNormalizedGeometries(railParts),
+      postTransforms: posts,
+    };
+  }, [envPalette.fencePlinth]);
+
+  const { postGeo, postMat } = useMemo(() => {
+    const shaft = new THREE.BoxGeometry(0.11, 1.04, 0.11);
+    shaft.translate(0, 0.52, 0);
+    const cap = new THREE.BoxGeometry(0.16, 0.07, 0.16);
+    cap.translate(0, 1.07, 0);
+    const mergedPost =
+      mergeNormalizedGeometries([
+        tintGeometryWithColor(shaft, envPalette.fenceMetal),
+        tintGeometryWithColor(cap, envPalette.fenceCap),
+      ]) ?? new THREE.BoxGeometry(0.12, 1.06, 0.12);
+
+    return {
+      postGeo: mergedPost,
+      postMat: new THREE.MeshStandardMaterial({
+        color: rgbColor(255, 255, 255),
+        roughness: 0.55,
+        metalness: 0.25,
+        vertexColors: true,
+      }),
+    };
+  }, [envPalette.fenceCap, envPalette.fenceMetal]);
+
+  useEffect(() => {
+    return () => {
+      plinthGeo?.dispose();
+      railsGeo?.dispose();
+      postGeo.dispose();
+      postMat.dispose();
+    };
+  }, [plinthGeo, postGeo, postMat, railsGeo]);
+
+  useEffect(() => {
+    const mesh = postMeshRef.current;
+    if (!mesh || typeof mesh.setMatrixAt !== 'function') {
+      return;
+    }
+    const dummy = new THREE.Object3D();
+    postTransforms.forEach((post, idx) => {
+      dummy.position.set(post.x, 0, post.z);
+      dummy.rotation.set(0, post.rotY, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(idx, dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    invalidate?.();
+  }, [invalidate, postGeo, postMat, postTransforms]);
+
+  return (
+    <group name="campus-perimeter-fence">
+      {plinthGeo && (
+        <mesh geometry={plinthGeo} receiveShadow>
+          <meshStandardMaterial color={rgbColor(255, 255, 255)} roughness={0.86} vertexColors />
+        </mesh>
+      )}
+      {railsGeo && (
+        <mesh geometry={railsGeo}>
+          <meshStandardMaterial color={envPalette.fenceMetal} roughness={0.42} metalness={0.45} />
+        </mesh>
+      )}
+      <instancedMesh
+        ref={postMeshRef}
+        args={[undefined, undefined, postTransforms.length]}
+        geometry={postGeo}
+        material={postMat}
+      />
+    </group>
+  );
+}
+
+function CampusBollardsAndWayfindingInstanced({
+  envPalette,
+}: {
+  readonly envPalette: CampusEnvironmentPalette;
+}) {
+  const bollardRef = useRef<THREE.InstancedMesh>(null);
+  const wayfindingRef = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
+
+  const { bollardGeo, bollardMat, wayfindingGeo, wayfindingMat } = useMemo(() => {
+    const body = new THREE.CylinderGeometry(0.11, 0.13, 0.62, 8);
+    body.translate(0, 0.31, 0);
+    const band = new THREE.CylinderGeometry(0.118, 0.118, 0.1, 8);
+    band.translate(0, 0.5, 0);
+    const cap = new THREE.SphereGeometry(0.11, 8, 6);
+    cap.translate(0, 0.62, 0);
+    const bGeo =
+      mergeNormalizedGeometries([
+        tintGeometryWithColor(body, envPalette.bollardBody),
+        tintGeometryWithColor(band, envPalette.bollardReflector),
+        tintGeometryWithColor(cap, envPalette.bollardBody),
+      ]) ?? new THREE.CylinderGeometry(0.11, 0.13, 0.62, 8);
+
+    const pole = new THREE.CylinderGeometry(0.055, 0.075, 2.05, 8);
+    pole.translate(0, 1.025, 0);
+    const baseFlange = new THREE.CylinderGeometry(0.15, 0.18, 0.08, 8);
+    baseFlange.translate(0, 0.04, 0);
+    const blade1 = new THREE.BoxGeometry(0.84, 0.22, 0.08);
+    blade1.translate(0.18, 1.82, 0);
+    const blade2 = new THREE.BoxGeometry(0.76, 0.22, 0.08);
+    blade2.translate(-0.14, 1.54, 0.04);
+    const wfGeo =
+      mergeNormalizedGeometries([
+        tintGeometryWithColor(pole, envPalette.wayfindingPole),
+        tintGeometryWithColor(baseFlange, envPalette.wayfindingPole),
+        tintGeometryWithColor(blade1, envPalette.wayfindingSign),
+        tintGeometryWithColor(blade2, envPalette.wayfindingPole),
+      ]) ?? new THREE.CylinderGeometry(0.06, 0.08, 2.0, 8);
+
+    return {
+      bollardGeo: bGeo,
+      bollardMat: new THREE.MeshStandardMaterial({
+        color: rgbColor(255, 255, 255),
+        roughness: 0.48,
+        metalness: 0.32,
+        vertexColors: true,
+      }),
+      wayfindingGeo: wfGeo,
+      wayfindingMat: new THREE.MeshStandardMaterial({
+        color: rgbColor(255, 255, 255),
+        roughness: 0.5,
+        metalness: 0.28,
+        vertexColors: true,
+      }),
+    };
+  }, [
+    envPalette.bollardBody,
+    envPalette.bollardReflector,
+    envPalette.wayfindingPole,
+    envPalette.wayfindingSign,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      bollardGeo.dispose();
+      bollardMat.dispose();
+      wayfindingGeo.dispose();
+      wayfindingMat.dispose();
+    };
+  }, [bollardGeo, bollardMat, wayfindingGeo, wayfindingMat]);
+
+  useEffect(() => {
+    const dummy = new THREE.Object3D();
+    const bMesh = bollardRef.current;
+    if (bMesh && typeof bMesh.setMatrixAt === 'function') {
+      HUST_SIDEWALK_BOLLARDS.forEach((b, idx) => {
+        dummy.position.set(b.x, SIDEWALK_SURFACE_Y, b.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        bMesh.setMatrixAt(idx, dummy.matrix);
+      });
+      bMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    const wfMesh = wayfindingRef.current;
+    if (wfMesh && typeof wfMesh.setMatrixAt === 'function') {
+      HUST_WAYFINDING_POLES.forEach((pole, idx) => {
+        dummy.position.set(pole.x, PLAZA_TOP_Y, pole.z);
+        dummy.rotation.set(0, pole.rotationY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        wfMesh.setMatrixAt(idx, dummy.matrix);
+      });
+      wfMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    invalidate?.();
+  }, [bollardGeo, bollardMat, invalidate, wayfindingGeo, wayfindingMat]);
+
+  return (
+    <group name="campus-bollards-wayfinding">
+      <instancedMesh
+        ref={bollardRef}
+        args={[undefined, undefined, HUST_SIDEWALK_BOLLARDS.length]}
+        geometry={bollardGeo}
+        material={bollardMat}
+      />
+      <instancedMesh
+        ref={wayfindingRef}
+        args={[undefined, undefined, HUST_WAYFINDING_POLES.length]}
+        geometry={wayfindingGeo}
+        material={wayfindingMat}
+      />
+    </group>
+  );
+}
+
+function ParkingShedsMesh({ envPalette }: { readonly envPalette: CampusEnvironmentPalette }) {
+  const columnRef = useRef<THREE.InstancedMesh>(null);
+  const rackRef = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
+
+  const { canopyGeo, columnTransforms, rackTransforms } = useMemo(() => {
+    const canopyParts: THREE.BufferGeometry[] = [];
+    const columns: Array<{ readonly x: number; readonly z: number; readonly rotY: number }> = [];
+    const racks: Array<{ readonly x: number; readonly z: number; readonly rotY: number }> = [];
+
+    for (const parking of HUST_PARKING_ZONES) {
+      const isWide = parking.width >= parking.depth;
+      const shedLen = (isWide ? parking.width : parking.depth) * 0.92;
+      const shedDepth = (isWide ? parking.depth : parking.width) * 0.84;
+      const cosR = Math.cos(parking.rotationY);
+      const sinR = Math.sin(parking.rotationY);
+      const toWorld = (lx: number, lz: number): readonly [number, number] => [
+        parking.x + lx * cosR + lz * sinR,
+        parking.z - lx * sinR + lz * cosR,
+      ];
+
+      // Pitched corrugated-style canopy roof + perimeter fascia trim
+      const roofSlope = new THREE.BoxGeometry(
+        isWide ? shedLen : shedDepth,
+        0.1,
+        isWide ? shedDepth : shedLen,
+      );
+      if (isWide) {
+        roofSlope.rotateX(0.08);
+      } else {
+        roofSlope.rotateZ(-0.08);
+      }
+      roofSlope.translate(0, 1.92, 0);
+      roofSlope.rotateY(parking.rotationY);
+      roofSlope.translate(parking.x, 0, parking.z);
+      canopyParts.push(tintGeometryWithColor(roofSlope, envPalette.parkingShedRoof));
+
+      const fascia = new THREE.BoxGeometry(
+        isWide ? shedLen + 0.14 : shedDepth + 0.14,
+        0.14,
+        isWide ? shedDepth + 0.14 : shedLen + 0.14,
+      );
+      fascia.translate(0, 1.84, 0);
+      fascia.rotateY(parking.rotationY);
+      fascia.translate(parking.x, 0, parking.z);
+      canopyParts.push(tintGeometryWithColor(fascia, envPalette.parkingShedFrame));
+
+      // Steel support columns along both sides of each parking shed
+      const postCountPerSide = Math.max(2, Math.ceil(parking.stallCount / 2) + 1);
+      for (let i = 0; i < postCountPerSide; i += 1) {
+        const along = -shedLen * 0.44 + (shedLen * 0.88 * i) / (postCountPerSide - 1);
+        for (const side of [-shedDepth * 0.42, shedDepth * 0.42]) {
+          const lx = isWide ? along : side;
+          const lz = isWide ? side : along;
+          const [wx, wz] = toWorld(lx, lz);
+          columns.push({ x: wx, z: wz, rotY: parking.rotationY });
+        }
+      }
+
+      // Bike / motorbike U-rack silhouettes aligned with each stall
+      const rackAngle = isWide ? parking.rotationY : parking.rotationY + Math.PI / 2;
+      for (let s = 0; s < parking.stallCount; s += 1) {
+        const along = -shedLen * 0.42 + (shedLen * 0.84 * (s + 0.5)) / parking.stallCount;
+        const lx = isWide ? along : -shedDepth * 0.12;
+        const lz = isWide ? -shedDepth * 0.12 : along;
+        const [wx, wz] = toWorld(lx, lz);
+        racks.push({ x: wx, z: wz, rotY: rackAngle });
+      }
+    }
+
+    return {
+      canopyGeo: mergeNormalizedGeometries(canopyParts),
+      columnTransforms: columns,
+      rackTransforms: racks,
+    };
+  }, [envPalette.parkingShedFrame, envPalette.parkingShedRoof]);
+
+  const { columnGeo, columnMat, rackGeo, rackMat } = useMemo(() => {
+    const colShaft = new THREE.CylinderGeometry(0.06, 0.075, 1.84, 6);
+    colShaft.translate(0, 0.92, 0);
+    const colBase = new THREE.BoxGeometry(0.22, 0.08, 0.22);
+    colBase.translate(0, 0.04, 0);
+    const mergedCol =
+      mergeNormalizedGeometries([colShaft, colBase]) ??
+      new THREE.CylinderGeometry(0.06, 0.075, 1.84, 6);
+
+    const rackL = new THREE.BoxGeometry(0.05, 0.42, 0.05);
+    rackL.translate(0, 0.21, -0.34);
+    const rackR = new THREE.BoxGeometry(0.05, 0.42, 0.05);
+    rackR.translate(0, 0.21, 0.34);
+    const rackTop = new THREE.BoxGeometry(0.05, 0.05, 0.72);
+    rackTop.translate(0, 0.42, 0);
+    const rackBase = new THREE.BoxGeometry(0.14, 0.04, 0.82);
+    rackBase.translate(0, 0.02, 0);
+    const mergedRack =
+      mergeNormalizedGeometries([rackL, rackR, rackTop, rackBase]) ??
+      new THREE.BoxGeometry(0.14, 0.42, 0.82);
+
+    return {
+      columnGeo: mergedCol,
+      columnMat: new THREE.MeshStandardMaterial({
+        color: envPalette.parkingShedFrame,
+        roughness: 0.46,
+        metalness: 0.42,
+      }),
+      rackGeo: mergedRack,
+      rackMat: new THREE.MeshStandardMaterial({
+        color: envPalette.parkingRack,
+        roughness: 0.4,
+        metalness: 0.5,
+      }),
+    };
+  }, [envPalette.parkingRack, envPalette.parkingShedFrame]);
+
+  useEffect(() => {
+    return () => {
+      canopyGeo?.dispose();
+      columnGeo.dispose();
+      columnMat.dispose();
+      rackGeo.dispose();
+      rackMat.dispose();
+    };
+  }, [canopyGeo, columnGeo, columnMat, rackGeo, rackMat]);
+
+  useEffect(() => {
+    const dummy = new THREE.Object3D();
+    const cMesh = columnRef.current;
+    if (cMesh && typeof cMesh.setMatrixAt === 'function') {
+      columnTransforms.forEach((col, idx) => {
+        dummy.position.set(col.x, PLAZA_TOP_Y, col.z);
+        dummy.rotation.set(0, col.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        cMesh.setMatrixAt(idx, dummy.matrix);
+      });
+      cMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    const rMesh = rackRef.current;
+    if (rMesh && typeof rMesh.setMatrixAt === 'function') {
+      rackTransforms.forEach((rack, idx) => {
+        dummy.position.set(rack.x, PLAZA_TOP_Y + 0.01, rack.z);
+        dummy.rotation.set(0, rack.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        rMesh.setMatrixAt(idx, dummy.matrix);
+      });
+      rMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    invalidate?.();
+  }, [columnGeo, columnMat, columnTransforms, invalidate, rackGeo, rackMat, rackTransforms]);
+
+  return (
+    <group name="campus-parking-sheds">
+      {canopyGeo && (
+        <mesh geometry={canopyGeo}>
+          <meshStandardMaterial
+            color={rgbColor(255, 255, 255)}
+            roughness={0.56}
+            metalness={0.18}
+            vertexColors
+          />
+        </mesh>
+      )}
+      <instancedMesh
+        ref={columnRef}
+        args={[undefined, undefined, columnTransforms.length]}
+        geometry={columnGeo}
+        material={columnMat}
+      />
+      <instancedMesh
+        ref={rackRef}
+        args={[undefined, undefined, rackTransforms.length]}
+        geometry={rackGeo}
+        material={rackMat}
+      />
+    </group>
+  );
+}
+
+function SportsCourtsDetailMesh({
+  envPalette,
+}: {
+  readonly envPalette: CampusEnvironmentPalette;
+}) {
+  const postRef = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useContext(CampusInvalidateContext);
+
+  const { detailsGeo, postTransforms } = useMemo(() => {
+    const detailParts: THREE.BufferGeometry[] = [];
+    const posts: Array<{ readonly x: number; readonly z: number; readonly rotY: number }> = [];
+
+    for (const court of HUST_SPORTS_COURTS) {
+      const hw = court.width * 0.5 + 0.16;
+      const hd = court.depth * 0.5 + 0.16;
+      const cosR = Math.cos(court.rotationY);
+      const sinR = Math.sin(court.rotationY);
+      const addWorldPart = (geom: THREE.BufferGeometry, color: THREE.Color): void => {
+        geom.rotateY(court.rotationY);
+        geom.translate(court.x, 0, court.z);
+        detailParts.push(tintGeometryWithColor(geom, color));
+      };
+      const pushLocalPost = (lx: number, lz: number): void => {
+        posts.push({
+          x: court.x + lx * cosR + lz * sinR,
+          z: court.z - lx * sinR + lz * cosR,
+          rotY: court.rotationY,
+        });
+      };
+
+      // Perimeter post-and-rail enclosure with clean 1.4-unit entrance gap on north edge
+      const railSegments: readonly (readonly [number, number, number, number])[] = [
+        [-hw, -hd, -0.7, -hd],
+        [0.7, -hd, hw, -hd],
+        [-hw, hd, hw, hd],
+        [-hw, -hd, -hw, hd],
+        [hw, -hd, hw, hd],
+      ];
+      for (const [x1, z1, x2, z2] of railSegments) {
+        const len = Math.hypot(x2 - x1, z2 - z1);
+        addWorldPart(
+          makeSegmentQuad(x1, z1, x2, z2, 0.12, PLAZA_TOP_Y + 0.08, 0.16),
+          envPalette.courtEnclosurePost,
+        );
+        addWorldPart(
+          makeSegmentQuad(x1, z1, x2, z2, 0.05, PLAZA_TOP_Y + 0.72, 0.05),
+          envPalette.courtEnclosureRail,
+        );
+        addWorldPart(
+          makeSegmentQuad(x1, z1, x2, z2, 0.06, PLAZA_TOP_Y + 1.32, 0.06),
+          envPalette.courtEnclosureRail,
+        );
+        const spans = Math.max(1, Math.round(len / 2.2));
+        for (let i = 0; i <= spans; i += 1) {
+          const t = i / spans;
+          pushLocalPost(x1 + (x2 - x1) * t, z1 + (z2 - z1) * t);
+        }
+      }
+
+      if (court.kind === 'basketball') {
+        // Two basketball hoop stanchions, backboards, and rim hoops
+        for (const endSign of [-1, 1] as const) {
+          const anchorX = endSign * (court.width * 0.45);
+          const mast = new THREE.BoxGeometry(0.12, 1.55, 0.12);
+          mast.translate(anchorX, PLAZA_TOP_Y + 0.78, 0);
+          addWorldPart(mast, envPalette.courtEnclosurePost);
+
+          const boom = new THREE.BoxGeometry(0.55, 0.1, 0.1);
+          boom.translate(anchorX - endSign * 0.25, PLAZA_TOP_Y + 1.48, 0);
+          addWorldPart(boom, envPalette.courtEnclosurePost);
+
+          const board = new THREE.BoxGeometry(0.08, 0.62, 0.96);
+          board.translate(anchorX - endSign * 0.52, PLAZA_TOP_Y + 1.45, 0);
+          addWorldPart(board, envPalette.courtHoopBackboard);
+
+          const hoop = new THREE.TorusGeometry(0.18, 0.032, 6, 12);
+          hoop.rotateX(Math.PI / 2);
+          hoop.translate(anchorX - endSign * 0.72, PLAZA_TOP_Y + 1.26, 0);
+          addWorldPart(hoop, envPalette.courtHoopRim);
+        }
+        const midRing = new THREE.RingGeometry(0.72, 0.82, 18);
+        midRing.rotateX(-Math.PI / 2);
+        midRing.translate(0, PLAZA_TOP_Y + 0.012, 0);
+        addWorldPart(midRing, envPalette.sportsLine);
+      } else {
+        // Volleyball net posts + solid top/bottom tape + vertical slatted divider (ZERO grid texture)
+        const netZSpan = court.depth * 0.86;
+        for (const sideSign of [-1, 1] as const) {
+          const netPost = new THREE.CylinderGeometry(0.055, 0.065, 1.38, 6);
+          netPost.translate(0, PLAZA_TOP_Y + 0.69, sideSign * (netZSpan * 0.5 + 0.14));
+          addWorldPart(netPost, envPalette.courtEnclosurePost);
+        }
+        const topTape = new THREE.BoxGeometry(0.06, 0.09, netZSpan + 0.24);
+        topTape.translate(0, PLAZA_TOP_Y + 1.26, 0);
+        addWorldPart(topTape, envPalette.sportsLine);
+
+        const bottomTape = new THREE.BoxGeometry(0.05, 0.06, netZSpan + 0.24);
+        bottomTape.translate(0, PLAZA_TOP_Y + 0.72, 0);
+        addWorldPart(bottomTape, envPalette.courtEnclosureRail);
+
+        const slatCount = 9;
+        for (let s = 0; s < slatCount; s += 1) {
+          const sz = -netZSpan * 0.44 + (netZSpan * 0.88 * s) / (slatCount - 1);
+          const slat = new THREE.BoxGeometry(0.03, 0.48, 0.05);
+          slat.translate(0, PLAZA_TOP_Y + 0.99, sz);
+          addWorldPart(slat, envPalette.courtEnclosureRail);
+        }
+      }
+    }
+
+    return {
+      detailsGeo: mergeNormalizedGeometries(detailParts),
+      postTransforms: posts,
+    };
+  }, [envPalette]);
+
+  const { postGeo, postMat } = useMemo(() => {
+    const p = new THREE.BoxGeometry(0.08, 1.38, 0.08);
+    p.translate(0, 0.69, 0);
+    return {
+      postGeo: p,
+      postMat: new THREE.MeshStandardMaterial({
+        color: envPalette.courtEnclosurePost,
+        roughness: 0.48,
+        metalness: 0.38,
+      }),
+    };
+  }, [envPalette.courtEnclosurePost]);
+
+  useEffect(() => {
+    return () => {
+      detailsGeo?.dispose();
+      postGeo.dispose();
+      postMat.dispose();
+    };
+  }, [detailsGeo, postGeo, postMat]);
+
+  useEffect(() => {
+    const mesh = postRef.current;
+    if (!mesh || typeof mesh.setMatrixAt !== 'function') {
+      return;
+    }
+    const dummy = new THREE.Object3D();
+    postTransforms.forEach((post, idx) => {
+      dummy.position.set(post.x, PLAZA_TOP_Y, post.z);
+      dummy.rotation.set(0, post.rotY, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(idx, dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    invalidate?.();
+  }, [invalidate, postGeo, postMat, postTransforms]);
+
+  return (
+    <group name="campus-sports-courts-detail">
+      {detailsGeo && (
+        <mesh geometry={detailsGeo}>
+          <meshStandardMaterial color={rgbColor(255, 255, 255)} roughness={0.55} vertexColors />
+        </mesh>
+      )}
+      <instancedMesh
+        ref={postRef}
+        args={[undefined, undefined, postTransforms.length]}
+        geometry={postGeo}
+        material={postMat}
+      />
+    </group>
+  );
+}
+
+function GateSignTotem({
+  gateLabel,
+  roadLabel,
+  position,
+  rotationY,
+  palette,
+}: {
+  readonly gateLabel: string;
+  readonly roadLabel: string;
+  readonly position: readonly [number, number, number];
+  readonly rotationY: number;
+  readonly palette: SpatialThemePalette;
+}) {
+  const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const invalidate = useContext(CampusInvalidateContext);
+  const bgStyle = palette.bgSurface.getStyle();
+  const fgStyle = palette.textPrimary.getStyle();
+  const accentStyle = palette.brandPrimary.getStyle();
+  const borderStyle = palette.borderStrong.getStyle();
+
+  useEffect(() => {
+    const mat = matRef.current;
+    if (!mat) {
+      return undefined;
+    }
+    return mountCanvasTextureWithFontRefresh(
+      mat,
+      () => createGateTotemTexture(gateLabel, roadLabel, bgStyle, fgStyle, accentStyle, borderStyle),
+      invalidate,
+    );
+  }, [accentStyle, bgStyle, borderStyle, fgStyle, gateLabel, invalidate, roadLabel]);
+
+  return (
+    <group position={position} rotation={[0, rotationY, 0]}>
+      <mesh position={[0, 1.38, 0.14]}>
+        <planeGeometry args={[2.55, 0.68]} />
+        <meshBasicMaterial ref={matRef} transparent opacity={0.98} side={THREE.DoubleSide} />
+      </mesh>
+    </group>
+  );
+}
+
 function CampusGatesMesh({
   palette,
   envPalette,
+  gateNames,
+  streetNames,
 }: {
   readonly palette: SpatialThemePalette;
   readonly envPalette: CampusEnvironmentPalette;
+  readonly gateNames: TranslationDictionary['campus']['gates'];
+  readonly streetNames: TranslationDictionary['campus']['streets'];
 }) {
   const parabolGate = HUST_GATES.find((g) => g.landmarkType === 'PARABOL_ARCH');
 
@@ -1434,22 +2189,27 @@ function CampusGatesMesh({
       return null;
     }
     const curve = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(-4.4, 0, 0),
-      new THREE.Vector3(0, 11.4, 0),
-      new THREE.Vector3(4.4, 0, 0),
+      new THREE.Vector3(-2.75, 0, 0),
+      new THREE.Vector3(0, 10.8, 0),
+      new THREE.Vector3(2.75, 0, 0),
     );
-    const tube = new THREE.TubeGeometry(curve, 32, 0.46, 10, false);
+    const tube = new THREE.TubeGeometry(curve, 32, 0.42, 10, false);
     tube.rotateY(parabolGate.rotationY);
     tube.translate(parabolGate.position[0], 0, parabolGate.position[1]);
     return tube;
   }, [parabolGate]);
 
-  const staticGatesGeo = useMemo(() => {
+  const { staticGatesGeo, totemAnchors } = useMemo(() => {
     const parts: THREE.BufferGeometry[] = [];
     const baseTone = envPalette.plazaBorder;
     const pierTone = envPalette.waterBankLimestone;
-    const boothTone = envPalette.plazaStone;
+    const boothWallTone = envPalette.gateBoothWall;
+    const boothRoofTone = envPalette.gateBoothRoof;
+    const glassTone = envPalette.waterShallow;
     const lintelTone = palette.brandPrimary;
+    const redTone = envPalette.gateBarrierRed;
+    const whiteTone = envPalette.gateBarrierWhite;
+    const postTone = envPalette.wayfindingPole;
 
     const addBox = (
       gate: CampusGate,
@@ -1468,21 +2228,121 @@ function CampusGatesMesh({
       parts.push(tintGeometryWithColor(box, color));
     };
 
+    const addGuardBooth = (gate: CampusGate, lx: number, lz: number): void => {
+      addBox(gate, 1.55, 1.95, 1.4, lx, 0.98, lz, boothWallTone);
+      addBox(gate, 1.62, 0.54, 1.46, lx, 1.38, lz, glassTone);
+      addBox(gate, 1.92, 0.2, 1.78, lx, 2.04, lz, boothRoofTone);
+      addBox(gate, 1.68, 0.14, 1.54, lx, 0.07, lz, pierTone);
+    };
+
+    const addBarrierArm = (gate: CampusGate, lx: number, lz: number, armDir: 1 | -1): void => {
+      addBox(gate, 0.24, 0.88, 0.24, lx, 0.44, lz, boothRoofTone);
+      const segLen = 0.45;
+      for (let s = 0; s < 4; s += 1) {
+        const segX = lx + armDir * (0.28 + s * segLen);
+        addBox(
+          gate,
+          segLen - 0.02,
+          0.08,
+          0.08,
+          segX,
+          0.76,
+          lz,
+          s % 2 === 0 ? redTone : whiteTone,
+        );
+      }
+    };
+
+    const totems: Array<{
+      readonly id: string;
+      readonly gateLabel: string;
+      readonly roadLabel: string;
+      readonly pos: readonly [number, number, number];
+      readonly rotY: number;
+    }> = [];
+
     for (const gate of HUST_GATES) {
+      const cosR = Math.cos(gate.rotationY);
+      const sinR = Math.sin(gate.rotationY);
+      const toWorld = (lx: number, lz: number): readonly [number, number] => [
+        gate.position[0] + lx * cosR + lz * sinR,
+        gate.position[1] - lx * sinR + lz * cosR,
+      ];
+
       if (gate.landmarkType === 'PARABOL_ARCH') {
-        addBox(gate, 11.8, 0.2, 4.4, 0, 0.1, 0, baseTone);
-        addBox(gate, 1.45, 1.05, 1.55, -4.4, 0.52, 0, pierTone);
-        addBox(gate, 1.45, 1.05, 1.55, 4.4, 0.52, 0, pierTone);
+        addBox(gate, 8.8, 0.18, 4.2, 0, 0.09, 0, baseTone);
+        addBox(gate, 1.25, 1.05, 1.35, -2.75, 0.52, 0, pierTone);
+        addBox(gate, 1.25, 1.05, 1.35, 2.75, 0.52, 0, pierTone);
+        addGuardBooth(gate, 3.85, 1.35);
+        addBarrierArm(gate, -1.95, 0.75, 1);
+        addBarrierArm(gate, 1.95, 0.75, -1);
+        addBox(gate, 0.12, 1.45, 0.12, -3.85, 0.72, -1.35, postTone);
+        addBox(gate, 2.68, 0.76, 0.12, -3.85, 1.38, -1.35, pierTone);
+        const [tx, tz] = toWorld(-3.85, -1.35);
+        totems.push({
+          id: gate.id,
+          gateLabel: gateNames[gate.nameKey],
+          roadLabel: streetNames.giaiPhong,
+          pos: [tx, 0, tz],
+          rotY: gate.rotationY + Math.PI,
+        });
+      } else if (gate.id === 'tdn-gate') {
+        addBox(gate, 5.4, 0.16, 2.8, 0, 0.08, 0, baseTone);
+        addBox(gate, 0.62, 3.15, 0.62, -1.85, 1.58, 0, pierTone);
+        addBox(gate, 0.62, 3.15, 0.62, 1.85, 1.58, 0, pierTone);
+        addBox(gate, 4.6, 0.56, 0.88, 0, 3.2, 0, lintelTone);
+        addGuardBooth(gate, 2.85, 1.15);
+        addBarrierArm(gate, -1.3, 0.55, 1);
+        addBox(gate, 0.12, 1.45, 0.12, -2.65, 0.72, 0.6, postTone);
+        addBox(gate, 2.68, 0.76, 0.12, -2.65, 1.38, 0.6, pierTone);
+        const [tx, tz] = toWorld(-2.65, 0.6);
+        totems.push({
+          id: gate.id,
+          gateLabel: gateNames[gate.nameKey],
+          roadLabel: streetNames.tranDaiNghia,
+          pos: [tx, 0, tz],
+          rotY: gate.rotationY,
+        });
       } else {
+        addBox(gate, 9.6, 0.18, 3.4, 0, 0.09, 0, baseTone);
         addBox(gate, 0.72, 3.55, 0.72, -3.2, 1.77, 0, pierTone);
         addBox(gate, 0.72, 3.55, 0.72, 3.2, 1.77, 0, pierTone);
         addBox(gate, 7.6, 0.64, 1.04, 0, 3.58, 0, lintelTone);
-        addBox(gate, 1.55, 2.25, 1.4, 4.35, 1.12, 0.7, boothTone);
+        addGuardBooth(gate, 4.45, 0.85);
+        addBarrierArm(gate, -2.4, 0.55, 1);
+        addBarrierArm(gate, 2.4, 0.55, -1);
+        addBox(gate, 0.12, 1.45, 0.12, -4.4, 0.72, -0.5, postTone);
+        addBox(gate, 2.68, 0.76, 0.12, -4.4, 1.38, -0.5, pierTone);
+        const [tx, tz] = toWorld(-4.4, -0.5);
+        totems.push({
+          id: gate.id,
+          gateLabel: gateNames[gate.nameKey],
+          roadLabel: streetNames.daiCoViet,
+          pos: [tx, 0, tz],
+          rotY: gate.rotationY + Math.PI,
+        });
       }
     }
 
-    return mergeNormalizedGeometries(parts);
-  }, [envPalette.plazaBorder, envPalette.plazaStone, envPalette.waterBankLimestone, palette.brandPrimary]);
+    return {
+      staticGatesGeo: mergeNormalizedGeometries(parts),
+      totemAnchors: totems,
+    };
+  }, [
+    envPalette.gateBarrierRed,
+    envPalette.gateBarrierWhite,
+    envPalette.gateBoothRoof,
+    envPalette.gateBoothWall,
+    envPalette.plazaBorder,
+    envPalette.waterBankLimestone,
+    envPalette.waterShallow,
+    envPalette.wayfindingPole,
+    gateNames,
+    palette.brandPrimary,
+    streetNames.daiCoViet,
+    streetNames.giaiPhong,
+    streetNames.tranDaiNghia,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1500,9 +2360,19 @@ function CampusGatesMesh({
       )}
       {staticGatesGeo && (
         <mesh geometry={staticGatesGeo} receiveShadow>
-          <meshStandardMaterial color={rgbColor(255, 255, 255)} roughness={0.74} vertexColors />
+          <meshStandardMaterial color={rgbColor(255, 255, 255)} roughness={0.68} vertexColors />
         </mesh>
       )}
+      {totemAnchors.map((totem) => (
+        <GateSignTotem
+          key={totem.id}
+          gateLabel={totem.gateLabel}
+          roadLabel={totem.roadLabel}
+          position={totem.pos}
+          rotationY={totem.rotY}
+          palette={palette}
+        />
+      ))}
     </group>
   );
 }
@@ -1566,15 +2436,47 @@ function LandmarkMesh({
     tierCol.translate(0, 0.62, 0);
     const tierCap = new THREE.CylinderGeometry(0.56, 0.32, 0.14, 16);
     tierCap.translate(0, 0.9, 0);
+    const spire = new THREE.CylinderGeometry(0.05, 0.12, 0.38, 10);
+    spire.translate(0, 1.12, 0);
 
-    const feature = mergeNormalizedGeometries([
+    const featureParts: THREE.BufferGeometry[] = [
       tintGeometryWithColor(outerRing, envPalette.plazaBorder),
       tintGeometryWithColor(innerRing, palette.brandPrimary),
       tintGeometryWithColor(basin, envPalette.waterBankLimestone),
       tintGeometryWithColor(waterDisc, envPalette.waterShallow),
       tintGeometryWithColor(tierCol, envPalette.waterBankInner),
       tintGeometryWithColor(tierCap, envPalette.waterBankLimestone),
-    ]);
+      tintGeometryWithColor(spire, envPalette.waterShallow),
+    ];
+
+    // Non-grid radial stone paving spokes radiating from the central fountain
+    for (let k = 0; k < 8; k += 1) {
+      const angle = (k * Math.PI) / 4;
+      const rIn = 1.9;
+      const rOut = 4.65;
+      featureParts.push(
+        tintGeometryWithColor(
+          makeSegmentQuad(
+            Math.cos(angle) * rIn,
+            Math.sin(angle) * rIn,
+            Math.cos(angle) * rOut,
+            Math.sin(angle) * rOut,
+            0.28,
+            0.014,
+          ),
+          envPalette.plazaBorder,
+        ),
+      );
+    }
+
+    if (landmark.polygon) {
+      const coping = makeExtrudedPolygonRingGeometry(landmark.polygon, 0.24, 0.12, 0, 0.08);
+      if (coping) {
+        featureParts.push(tintGeometryWithColor(coping, envPalette.waterBankLimestone));
+      }
+    }
+
+    const feature = mergeNormalizedGeometries(featureParts);
     return { base, feature };
   }, [envPalette, landmark.polygon, landmark.type, palette.brandPrimary]);
 
@@ -1583,6 +2485,10 @@ function LandmarkMesh({
       return null;
     }
     const bankGeoms: THREE.BufferGeometry[] = [];
+    const copingRing = makeExtrudedPolygonRingGeometry(landmark.polygon, 1.24, 0.96, 0, 0.22);
+    if (copingRing) {
+      bankGeoms.push(tintGeometryWithColor(copingRing, envPalette.plazaStone));
+    }
     const outerRing = makeExtrudedPolygonRingGeometry(landmark.polygon, 0.95, -0.32, 0, 0.18);
     if (outerRing) {
       bankGeoms.push(tintGeometryWithColor(outerRing, envPalette.waterBankLimestone));
@@ -1591,10 +2497,21 @@ function LandmarkMesh({
     if (innerRing) {
       bankGeoms.push(tintGeometryWithColor(innerRing, envPalette.waterBankInner));
     }
+    const pierDeck = new THREE.BoxGeometry(1.15, 0.22, 3.1);
+    pierDeck.translate(4.95, 0.11, 0.1);
+    bankGeoms.push(tintGeometryWithColor(pierDeck, envPalette.benchWood));
+
     const bank = mergeNormalizedGeometries(bankGeoms);
     const water = makeFlatShapeGeometry(landmark.polygon, 0.1);
     return { bank, water };
-  }, [envPalette.waterBankInner, envPalette.waterBankLimestone, landmark.polygon, landmark.type]);
+  }, [
+    envPalette.benchWood,
+    envPalette.plazaStone,
+    envPalette.waterBankInner,
+    envPalette.waterBankLimestone,
+    landmark.polygon,
+    landmark.type,
+  ]);
 
   const stadiumMergedGeo = useMemo(() => {
     if (landmark.type !== 'STADIUM') {
@@ -1630,11 +2547,77 @@ function LandmarkMesh({
       makeSegmentQuad(pitchW * 0.5, -3.2, pitchW * 0.5 - 2.4, -3.2, 0.15, 0.038),
       makeSegmentQuad(pitchW * 0.5, 3.2, pitchW * 0.5 - 2.4, 3.2, 0.15, 0.038),
       makeSegmentQuad(pitchW * 0.5 - 2.4, -3.2, pitchW * 0.5 - 2.4, 3.2, 0.15, 0.038),
+      makeSegmentQuad(-halfStraight, -(trackRad - 1.1), halfStraight, -(trackRad - 1.1), 0.1, 0.018),
+      makeSegmentQuad(-halfStraight, trackRad - 1.1, halfStraight, trackRad - 1.1, 0.1, 0.018),
     ];
     const centerRing = new THREE.RingGeometry(1.75, 1.95, 22);
     centerRing.rotateX(-Math.PI / 2);
     centerRing.translate(0, 0.038, 0);
     lineParts.push(centerRing);
+
+    const westTrackArc = new THREE.RingGeometry(trackRad - 1.15, trackRad - 1.03, 18, 1, Math.PI * 0.5, Math.PI);
+    westTrackArc.rotateX(-Math.PI / 2);
+    westTrackArc.translate(-halfStraight, 0.018, 0);
+    lineParts.push(westTrackArc);
+
+    const eastTrackArc = new THREE.RingGeometry(trackRad - 1.15, trackRad - 1.03, 18, 1, -Math.PI * 0.5, Math.PI);
+    eastTrackArc.rotateX(-Math.PI / 2);
+    eastTrackArc.translate(halfStraight, 0.018, 0);
+    lineParts.push(eastTrackArc);
+
+    // Football goalposts at both ends (posts + crossbar + back frame + slatted bars, ZERO grid texture)
+    const goalParts: THREE.BufferGeometry[] = [];
+    for (const endSign of [-1, 1] as const) {
+      const gx = endSign * (pitchW * 0.5);
+      const backX = gx + endSign * 0.58;
+      for (const zSign of [-1, 1] as const) {
+        const post = new THREE.BoxGeometry(0.11, 0.72, 0.11);
+        post.translate(gx, 0.36, zSign * 1.2);
+        goalParts.push(post);
+
+        const backPost = new THREE.BoxGeometry(0.07, 0.54, 0.07);
+        backPost.translate(backX, 0.27, zSign * 1.2);
+        goalParts.push(backPost);
+
+        const stay = new THREE.BoxGeometry(0.58, 0.07, 0.07);
+        stay.translate(gx + endSign * 0.29, 0.04, zSign * 1.2);
+        goalParts.push(stay);
+      }
+      const crossbar = new THREE.BoxGeometry(0.11, 0.11, 2.52);
+      crossbar.translate(gx, 0.72, 0);
+      goalParts.push(crossbar);
+
+      const backBar = new THREE.BoxGeometry(0.07, 0.07, 2.46);
+      backBar.translate(backX, 0.52, 0);
+      goalParts.push(backBar);
+
+      for (const sz of [-0.72, -0.24, 0.24, 0.72]) {
+        const slat = new THREE.BoxGeometry(0.04, 0.52, 0.04);
+        slat.translate(backX, 0.26, sz);
+        goalParts.push(slat);
+      }
+    }
+
+    // Outer stadium perimeter fence railing on East, South, and West sides
+    const railParts: THREE.BufferGeometry[] = [];
+    const postParts: THREE.BufferGeometry[] = [];
+    const railSpanSegments: readonly (readonly [number, number, number, number])[] = [
+      [-10.6, -7.8, -10.6, 8.8],
+      [-10.6, 8.8, 10.6, 8.8],
+      [10.6, 8.8, 10.6, -7.8],
+    ];
+    for (const [x1, z1, x2, z2] of railSpanSegments) {
+      railParts.push(makeSegmentQuad(x1, z1, x2, z2, 0.08, 0.86, 0.08));
+      railParts.push(makeSegmentQuad(x1, z1, x2, z2, 0.06, 0.46, 0.06));
+      const len = Math.hypot(x2 - x1, z2 - z1);
+      const count = Math.max(2, Math.round(len / 3.0));
+      for (let i = 0; i <= count; i += 1) {
+        const t = i / count;
+        const p = new THREE.BoxGeometry(0.1, 0.92, 0.1);
+        p.translate(x1 + (x2 - x1) * t, 0.46, z1 + (z2 - z1) * t);
+        postParts.push(p);
+      }
+    }
 
     // Multi-tier terraced grandstand along NW touchline (+42 deg parallel to Le Thanh Nghi)
     const tier1 = new THREE.BoxGeometry(15.2, 0.44, 2.8);
@@ -1646,7 +2629,7 @@ function LandmarkMesh({
     const canopyGeo = new THREE.BoxGeometry(15.6, 0.22, 1.95);
     canopyGeo.translate(0, 1.58, -10.1);
 
-    const turfColor = envPalette.isDark ? rgbColor(38, 102, 62) : rgbColor(64, 146, 82);
+    const turfColor = envPalette.stadiumTurf;
     const standTierColor = envPalette.waterBankLimestone;
     const standStepColor = envPalette.waterBankInner;
 
@@ -1658,6 +2641,9 @@ function LandmarkMesh({
       tintGeometryWithColor(tier3, standTierColor),
       tintGeometryWithColor(canopyGeo, palette.brandPrimary),
       ...lineParts.map((part) => tintGeometryWithColor(part, lineColor)),
+      ...goalParts.map((part) => tintGeometryWithColor(part, envPalette.stadiumGoalpost)),
+      ...railParts.map((part) => tintGeometryWithColor(part, envPalette.courtEnclosureRail)),
+      ...postParts.map((part) => tintGeometryWithColor(part, envPalette.courtEnclosurePost)),
     ];
 
     return mergeNormalizedGeometries(allParts);
@@ -1907,6 +2893,37 @@ function BuildingMesh({
       );
       if (part.material === 'glass') {
         glassParts.push(geom);
+        // Architectural 3D curtain-wall mullions on modern glass towers (C7, D8, B1, TQB)
+        if (
+          building.code === 'C7' ||
+          building.code === 'D8' ||
+          building.code === 'B1' ||
+          building.code === 'TQB'
+        ) {
+          const partH = Math.max(0.2, part.yEnd - part.yStart);
+          const midY = (part.yStart + part.yEnd) * 0.5;
+          const mullionColor =
+            building.powerLinkEnabled && part.kind === 'tower'
+              ? archPalette.stone
+              : archPalette.parapet;
+          for (let i = 0; i < part.polygon.length; i += 1) {
+            const [ax, az] = part.polygon[i]!;
+            const [bx, bz] = part.polygon[(i + 1) % part.polygon.length]!;
+            const edgeLen = Math.hypot(bx - ax, bz - az);
+            if (edgeLen < 2.2) {
+              continue;
+            }
+            const angleY = -Math.atan2(bz - az, bx - ax);
+            const steps = Math.min(5, Math.max(1, Math.floor(edgeLen / 2.2)));
+            for (let s = 1; s <= steps; s += 1) {
+              const t = s / (steps + 1);
+              const mullion = new THREE.BoxGeometry(0.08, partH, 0.08);
+              mullion.rotateY(angleY);
+              mullion.translate(ax + (bx - ax) * t, midY, az + (bz - az) * t);
+              trimParts.push(tintGeometryWithColor(mullion, mullionColor));
+            }
+          }
+        }
       } else if (part.material === 'cladding') {
         claddingParts.push(geom);
       } else if (part.material === 'stone') {
@@ -1960,7 +2977,7 @@ function BuildingMesh({
       glass: mergeNormalizedGeometries(glassParts),
       trim: mergeNormalizedGeometries(trimParts),
     };
-  }, [archPalette, building.code, building.roofStyle, footprintPolygon, h, isSelected, palette.focusRing, palette.isDark, parts]);
+  }, [archPalette, building.code, building.powerLinkEnabled, building.roofStyle, footprintPolygon, h, isSelected, palette.focusRing, palette.isDark, parts]);
 
   const outlineGeo = useMemo(() => {
     if (!isSelected && !hovered && !building.powerLinkEnabled) {
@@ -2150,6 +3167,7 @@ export function CampusScene3D({
   return (
     <CampusInvalidateContext.Provider value={onInvalidate}>
       <group>
+        <CampusTrianglesReporter />
         <SkyHorizonDome envPalette={envPalette} />
         <fog attach="fog" args={[envPalette.fogColor.getHex(), fogRange.near, fogRange.far]} />
 
@@ -2159,7 +3177,7 @@ export function CampusScene3D({
           <meshStandardMaterial color={envPalette.urbanGround} roughness={0.96} />
         </mesh>
 
-        {/* Surrounding Low-Mass Urban Context Blocks (castShadow={false}) */}
+        {/* Surrounding Low-Mass Urban Context Blocks & Street Ribbons (InstancedMesh, castShadow={false}) */}
         <UrbanContextBlocksMesh envPalette={envPalette} />
 
         {/* Landscaped Lawns, Plazas, Walkways, Courtyards, Parking Aprons & Sports Courts */}
@@ -2170,7 +3188,7 @@ export function CampusScene3D({
           envPalette={envPalette}
         />
 
-        {/* Extended 5 HUST Arterial Streets + Sidewalks + Kerbs + Crosswalks + Centerlines */}
+        {/* Extended 5 HUST Arterial Streets + Sidewalks + Kerbs + Kerb Ramps + Crosswalks + Centerlines */}
         <StreetNetwork
           asphaltTex={textures.asphaltTex}
           streetNames={resolvedStreetNames}
@@ -2178,8 +3196,20 @@ export function CampusScene3D({
           envPalette={envPalette}
         />
 
+        {/* Continuous OSM 4-Polygon Campus Perimeter Fence with Exact Gate Openings */}
+        <CampusPerimeterFenceMesh envPalette={envPalette} />
+
         {/* 3-Species Foliage, Hedgerow Shrubs, Benches & Lamp Posts (InstancedMesh) */}
         <CampusTreesAndFurnitureInstanced envPalette={envPalette} isDark={palette.isDark} />
+
+        {/* Sidewalk Bollards & Wayfinding Signage Poles (InstancedMesh) */}
+        <CampusBollardsAndWayfindingInstanced envPalette={envPalette} />
+
+        {/* 3 Covered Bicycle & Motorbike Parking Sheds */}
+        <ParkingShedsMesh envPalette={envPalette} />
+
+        {/* Basketball & Volleyball Court Enclosures, Hoops & Slatted Net */}
+        <SportsCourtsDetailMesh envPalette={envPalette} />
 
         {/* 3 Major Landmarks (Quang truong C1 + Fountain, Ho Tien, SVD Bach Khoa) */}
         {HUST_LANDMARKS.map((landmark) => (
@@ -2194,8 +3224,13 @@ export function CampusScene3D({
           />
         ))}
 
-        {/* 3 Campus Gates Merged (Parabol Arch castShadow + Static Piers/Lintels/Booths) */}
-        <CampusGatesMesh palette={palette} envPalette={envPalette} />
+        {/* 3 Campus Gates Merged (Parabol Arch castShadow + Booths + Barrier Arms + Signage Totems) */}
+        <CampusGatesMesh
+          palette={palette}
+          envPalette={envPalette}
+          gateNames={t.campus.gates}
+          streetNames={resolvedStreetNames}
+        />
 
         {/* 14 Authentic Extruded HUST Buildings */}
         {buildings.map((building) => (

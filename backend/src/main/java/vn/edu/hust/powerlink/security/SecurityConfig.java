@@ -1,6 +1,7 @@
 package vn.edu.hust.powerlink.security;
 
 import jakarta.servlet.DispatcherType;
+import java.time.Clock;
 import java.util.Arrays;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
@@ -26,6 +27,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import vn.edu.hust.powerlink.common.exception.ProblemResponseWriter;
 import vn.edu.hust.powerlink.config.PowerlinkRateLimitProperties;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
+import vn.edu.hust.powerlink.config.PowerlinkVisionProperties;
+import vn.edu.hust.powerlink.vision.VisionHmacAuthFilter;
 
 @Configuration(proxyBeanMethods = false)
 @EnableWebSecurity
@@ -98,7 +101,9 @@ public class SecurityConfig {
             AppUserRepository appUserRepository,
             StaffUserRepository staffUserRepository,
             PowerlinkRateLimitProperties rateLimitProperties,
-            ProblemResponseWriter problemResponseWriter
+            PowerlinkVisionProperties visionProperties,
+            ProblemResponseWriter problemResponseWriter,
+            Clock clock
     ) {
         // Instantiate servlet filters here instead of @Component so Servlet container never registers them twice.
         TraceMethodFilter traceMethodFilter = new TraceMethodFilter(problemResponseWriter);
@@ -107,6 +112,11 @@ public class SecurityConfig {
                 rateLimitProperties,
                 problemResponseWriter,
                 tokenService
+        );
+        VisionHmacAuthFilter visionHmacAuthFilter = new VisionHmacAuthFilter(
+                visionProperties,
+                problemResponseWriter,
+                clock
         );
         BearerAuthFilter bearerAuthFilter = new BearerAuthFilter(
                 tokenService,
@@ -134,6 +144,14 @@ public class SecurityConfig {
                             .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                             .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/health", "/actuator/health").permitAll()
+                            // Vision internal endpoints are guarded by VisionHmacAuthFilter before AuthorizationFilter.
+                            .requestMatchers("/internal/v1/vision/**").permitAll()
+                            .requestMatchers(
+                                    HttpMethod.GET,
+                                    "/api/v1/rooms/*/camera",
+                                    "/api/v1/rooms/*/camera/stream",
+                                    "/api/v1/rooms/*/events"
+                            ).authenticated()
                             .requestMatchers(
                                     HttpMethod.GET,
                                     "/api/v1/topology/**",
@@ -165,6 +183,7 @@ public class SecurityConfig {
                                     "/api/v1/auth/setup-password",
                                     "/api/v1/auth/change-password"
                             ).authenticated()
+                            .requestMatchers(HttpMethod.POST, "/api/v1/admin/cameras/**").hasRole(ROLE_ADMIN)
                             .requestMatchers("/api/v1/admin/**").hasRole(ROLE_ADMIN)
                             .requestMatchers("/api/v1/staff/**").hasAnyRole(ROLE_STAFF, ROLE_ADMIN)
                             .requestMatchers(
@@ -204,7 +223,8 @@ public class SecurityConfig {
                     .addFilterBefore(noStoreHeaderFilter, UsernamePasswordAuthenticationFilter.class)
                     .addFilterBefore(traceMethodFilter, NoStoreHeaderFilter.class)
                     .addFilterAfter(rateLimitFilter, NoStoreHeaderFilter.class)
-                    .addFilterAfter(bearerAuthFilter, RateLimitFilter.class)
+                    .addFilterAfter(visionHmacAuthFilter, RateLimitFilter.class)
+                    .addFilterAfter(bearerAuthFilter, VisionHmacAuthFilter.class)
                     .build();
         } catch (Exception ex) {
             throw new IllegalStateException("Failed to build Spring Security filter chain", ex);

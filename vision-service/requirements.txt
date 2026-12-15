@@ -1,0 +1,15 @@
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pyyaml==6.0.4
+fastapi==0.165.0
+# Transitive pin for fastapi==0.165.0: 1.46.0 breaks fastapi.telemetry._asgi (_logs.get_logger signature change)
+opentelemetry-api==1.45.3
+uvicorn==0.55.0
+uvloop==0.23.0
+httptools==0.9.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+httpx==0.29.0
+PyJWT==2.15.1
+python-dotenv==1.2.4

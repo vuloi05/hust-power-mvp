@@ -11,6 +11,8 @@ export interface SpatialExtraCopy {
     readonly batteriesRatio: (avail: number, total: number) => string;
     readonly cordsRatio: (avail: number, total: number) => string;
     readonly floorBadgeActive: string;
+    readonly enterFloorHint: string;
+    readonly roomCountBadge: (count: number) => string;
   };
   readonly level3: {
     readonly podiumLabel: string;
@@ -75,6 +77,8 @@ const SPATIAL_COPY: Record<LanguageCode, SpatialExtraCopy> = {
       batteriesRatio: (avail, total) => `Pin 100W: ${avail}/${total}`,
       cordsRatio: (avail, total) => `Dây nối: ${avail}/${total}`,
       floorBadgeActive: 'Đang chọn',
+      enterFloorHint: 'Chạm tầng để xem mặt bằng tầng',
+      roomCountBadge: (count) => `${count} phòng`,
     },
     level3: {
       podiumLabel: 'Bục giảng',
@@ -134,6 +138,8 @@ const SPATIAL_COPY: Record<LanguageCode, SpatialExtraCopy> = {
       batteriesRatio: (avail, total) => `100W Banks: ${avail}/${total}`,
       cordsRatio: (avail, total) => `Cords: ${avail}/${total}`,
       floorBadgeActive: 'Selected',
+      enterFloorHint: 'Select a floor to open floor plan',
+      roomCountBadge: (count) => `${count} rooms`,
     },
     level3: {
       podiumLabel: 'Lecture Podium',
@@ -193,6 +199,8 @@ const SPATIAL_COPY: Record<LanguageCode, SpatialExtraCopy> = {
       batteriesRatio: (avail, total) => `100W本体: ${avail}/${total}`,
       cordsRatio: (avail, total) => `延長コード: ${avail}/${total}`,
       floorBadgeActive: '選択中',
+      enterFloorHint: '階を選択してフロア図を開く',
+      roomCountBadge: (count) => `${count}教室`,
     },
     level3: {
       podiumLabel: '教壇',

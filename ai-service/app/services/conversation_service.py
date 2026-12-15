@@ -13,6 +13,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
+from app.agent.cards import is_safe_ai_link, sanitize_cards_for_principal
 from app.config import settings
 from app.core.db import get_db_dict_cursor
 from app.core.errors import ApiProblemError, localized_error_text
@@ -231,6 +232,7 @@ class ConversationService:
         pending_action: dict[str, Any] | None = None,
         state_changed: list[str] | None = None,
         links: list[dict[str, str]] | None = None,
+        cards: list[dict[str, Any]] | None = None,
         provider: str | None = None,
         model: str | None = None,
         prompt_tokens: int = 0,
@@ -247,10 +249,10 @@ class ConversationService:
                     """
                     INSERT INTO ai_messages (
                         conversation_id, role, content,
-                        tools_used, pending_action, state_changed, links,
+                        tools_used, pending_action, state_changed, links, cards,
                         provider, model, prompt_tokens, completion_tokens, latency_ms
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -261,6 +263,7 @@ class ConversationService:
                         Jsonb(pending_action) if pending_action is not None else None,
                         Jsonb(state_changed or []),
                         Jsonb(links or []),
+                        Jsonb(cards or []),
                         provider,
                         model,
                         max(0, int(prompt_tokens)),
@@ -366,7 +369,7 @@ class ConversationService:
 
                 await cur.execute(
                     """
-                    SELECT id, role, content, tools_used, pending_action, state_changed, links,
+                    SELECT id, role, content, tools_used, pending_action, state_changed, links, cards,
                            provider, model, prompt_tokens, completion_tokens, latency_ms, created_at
                     FROM ai_messages
                     WHERE conversation_id = %s
@@ -384,7 +387,14 @@ class ConversationService:
                         "toolsUsed": m["tools_used"] or [],
                         "pendingAction": public_pending_action_view(m["pending_action"]),
                         "stateChanged": m["state_changed"] or [],
-                        "links": m["links"] or [],
+                        "links": [
+                            lk
+                            for lk in (m["links"] or [])
+                            if isinstance(lk, dict) and is_safe_ai_link(str(lk.get("to") or ""))
+                        ],
+                        "cards": sanitize_cards_for_principal(
+                            m.get("cards"), principal=principal, language=lang
+                        ),
                         "provider": m["provider"],
                         "model": m["model"],
                         "promptTokens": int(m["prompt_tokens"]),

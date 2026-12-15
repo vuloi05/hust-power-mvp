@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../../api';
@@ -8,14 +8,24 @@ import { BrandIntroSplash, SPLASH_STORAGE_KEY } from '../../components/BrandSpla
 import { MotionShell } from '../../components/Layout';
 import { ClockProvider } from '../../config/clock';
 import { I18nProvider } from '../../i18n';
+import { en } from '../../i18n/en';
+import { ja } from '../../i18n/ja';
+import { vi as viLocale } from '../../i18n/vi';
 import { RouterProvider } from '../../router';
 import { AuthProvider } from '../auth';
 import type { WorkspaceController } from '../workspace';
-import { AiAssistantDrawer, isSafeAiLink } from './index';
+import {
+  AiAssistantDrawer,
+  isSafeAiLink,
+  resolveAiActionTitle,
+  resolveAiToolLabel,
+  resolveSafeDisplayName,
+} from './index';
 
 afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -1861,4 +1871,643 @@ describe('AiAssistantDrawer & safe AiLink routing', () => {
       assertNoUsageMetaInDrawer();
     },
   );
+
+  it('R27 T5: omits G_ raw guest IDs from greeting, maps all 28 tools + AiActionCard to localized labels, and renders collapsed-by-default source disclosure without snake_case in DOM', async () => {
+    expect(resolveSafeDisplayName('G_9a4793bd90', 'G_9a4793bd90')).toBe('');
+    expect(resolveSafeDisplayName('  G_ABCDEF01 ', '20235768')).toBe('');
+    expect(resolveSafeDisplayName('', '20235768')).toBe('');
+    expect(resolveSafeDisplayName('20235768', '20235768')).toBe('');
+    expect(resolveSafeDisplayName('Nguyen Minh Anh', '20235768')).toBe('Nguyen Minh Anh');
+
+    const all28Tools = [
+      'get_current_shift',
+      'list_buildings',
+      'search_rooms',
+      'get_floor_map',
+      'get_room_map',
+      'list_counters',
+      'get_my_active_desk',
+      'get_my_lending_status',
+      'create_hold_5m',
+      'cancel_hold',
+      'check_in_desk',
+      'leave_desk',
+      'extend_loan',
+      'report_desk_issue',
+      'list_counter_loans',
+      'list_counter_holds',
+      'lookup_student_lending',
+      'staff_checkout',
+      'staff_return',
+      'staff_swap',
+      'staff_restock',
+      'get_admin_overview',
+      'list_admin_buildings',
+      'list_admin_reports',
+      'get_ai_router_status',
+      'get_ai_usage_summary',
+      'triage_admin_report',
+      'toggle_admin_building',
+    ] as const;
+
+    for (const dict of [viLocale, en, ja]) {
+      for (const toolName of all28Tools) {
+        const label = resolveAiToolLabel(dict, toolName);
+        expect(label).not.toContain('_');
+        expect(label).not.toBe(toolName);
+      }
+      expect(resolveAiToolLabel(dict, 'unknown_future_tool')).toBe(dict.ai.toolLabelFallback);
+      expect(resolveAiActionTitle(dict, 'create_hold_5m')).not.toContain('create_hold_5m');
+      expect(dict.ai.welcomeGreeting('G_9a4793bd90', 'ROLE_STUDENT')).not.toContain('G_9a4793bd90');
+    }
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            canRefresh: true,
+            user: {
+              id: 55,
+              username: 'G_9a4793bd90',
+              role: 'STUDENT',
+              displayName: 'G_9a4793bd90',
+              studentCode: '20235768',
+              counterCode: null,
+              mustSetPassword: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return emptyHistoryResponse();
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        return new Response(
+          sseStream([
+            'event: meta\ndata: {"conversationId":"conv-t5","role":"ROLE_STUDENT"}\n\n',
+            'event: done\ndata: {"conversationId":"conv-t5","role":"ROLE_STUDENT","reply":"Hiện bạn chưa giữ pin 100W nào.","toolsUsed":["get_my_lending_status","list_counters"],"pendingAction":{"actionId":"act-t5","conversationId":"conv-t5","tool":"create_hold_5m","summary":"Giữ 1 pin 100W tại quầy D9-T1","params":{"counterCode":"D9-T1"},"requiresConfirm":true,"status":"PENDING"},"stateChanged":[],"links":[],"usage":null}\n\n',
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const workspace = makeWorkspaceStub();
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={vi.fn()}
+                  workspace={workspace}
+                  uiContext={{ currentRoute: '/map' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    expect(await screen.findByText('Xin chào! Cần tìm ổ điện hay giữ pin 100W?')).toBeTruthy();
+    const drawer = screen.getByRole('dialog');
+    expect(drawer.textContent).not.toContain('G_9a4793bd90');
+
+    const input = screen.getByLabelText('Nội dung hỏi trợ lý HustPower AI');
+    fireEvent.change(input, { target: { value: 'Tôi đang giữ chỗ hay mượn pin nào không?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi' }));
+
+    expect(await screen.findByText('Hiện bạn chưa giữ pin 100W nào.')).toBeTruthy();
+    expect(drawer.textContent).not.toContain('get_my_lending_status');
+    expect(drawer.textContent).not.toContain('list_counters');
+    expect(drawer.textContent).not.toContain('create_hold_5m');
+
+    const detailsEl = drawer.querySelector('details.pl-ai-sources-disclosure') as HTMLDetailsElement | null;
+    expect(detailsEl).not.toBeNull();
+    expect(detailsEl?.open).toBe(false);
+    expect(detailsEl?.querySelector('summary')?.textContent).toContain('Đã kiểm tra (2)');
+    expect(drawer.textContent).toContain('Giữ pin dự phòng 100W (5 phút)');
+  });
+
+  it('R27 T6: renders HOLD_QR card with fake-timer countdown, opens reused HoldQrModal without closing AI drawer, reconciles expiry, and enforces zero QR secrets', async () => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse('2026-12-10T08:00:00Z');
+    vi.setSystemTime(baseMs);
+
+    const onCloseDrawer = vi.fn();
+    let refreshedCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
+        return authenticatedStudentMeResponse();
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return emptyHistoryResponse();
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        return new Response(
+          sseStream([
+            'event: meta\ndata: {"conversationId":"conv-t6","role":"ROLE_STUDENT"}\n\n',
+            `event: done\ndata: ${JSON.stringify({
+              conversationId: 'conv-t6',
+              role: 'ROLE_STUDENT',
+              reply: 'Phiếu giữ pin 5 phút tại D9-T1 đã sẵn sàng.',
+              toolsUsed: ['get_my_lending_status'],
+              pendingAction: null,
+              stateChanged: ['lending'],
+              links: [],
+              cards: [
+                {
+                  type: 'HOLD_QR',
+                  holdId: 77,
+                  pickupCode: 'PL-0077',
+                  counterCode: 'D9-T1',
+                  counterName: 'Quầy tầng 1 tòa D9',
+                  status: 'HELD',
+                  needExtensionCord: false,
+                  requestedLoanMinutes: 120,
+                  heldAt: '2026-12-10T08:00:00Z',
+                  expiresAt: '2026-12-10T08:05:00Z',
+                  qrPayload: 'INJECTED_SECRET_MUST_NEVER_APPEAR',
+                },
+              ],
+              usage: null,
+            })}\n\n`,
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const activeHold = {
+      holdId: 77,
+      pickupCode: 'PL-0077',
+      qrPayload: 'powerlink://hold/PL-0077/20235768',
+      counterCode: 'D9-T1',
+      status: 'HELD' as const,
+      needExtensionCord: false,
+      requestedLoanMinutes: 120,
+      heldAt: '2026-12-10T08:00:00Z',
+      expiresAt: '2026-12-10T08:05:00Z',
+    };
+
+    const workspace = makeWorkspaceStub({
+      tickNowMs: baseMs,
+      lendingStatus: { activeHold: null, activeLoan: null, history: [] },
+      refreshStudentState: vi.fn(async () => {
+        refreshedCount += 1;
+      }),
+    });
+
+    const view = render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={onCloseDrawer}
+                  workspace={workspace}
+                  uiContext={{ currentRoute: '/map' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const input = screen.getByLabelText('Nội dung hỏi trợ lý HustPower AI');
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Giữ giúp tôi pin ở D9-T1' } });
+      fireEvent.submit(input.closest('form')!);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const holdCard = screen.getByTestId('ai-hold-card-77');
+    expect(holdCard.textContent).toContain('D9-T1');
+    expect(holdCard.textContent).toContain('Quầy tầng 1 tòa D9');
+    expect(holdCard.textContent).toContain('PL-0077');
+    expect(screen.getByTestId('ai-hold-countdown-77').textContent).toContain('05:00');
+    expect(screen.getByRole('dialog').textContent).not.toContain('INJECTED_SECRET_MUST_NEVER_APPEAR');
+
+    // Follow-up quick-reply chips render after assistant reply
+    expect(screen.getByTestId('ai-followup-chips')).toBeTruthy();
+
+    // Advance 90 seconds using fake timers (zero sleeps!)
+    await act(async () => {
+      vi.advanceTimersByTime(90_000);
+    });
+    expect(screen.getByTestId('ai-hold-countdown-77').textContent).toContain('03:30');
+
+    // Click Open QR -> triggers refreshStudentState because activeHold wasn't hydrated yet
+    const openQrBtn = screen.getByTestId('ai-open-qr-btn-77');
+    await act(async () => {
+      fireEvent.click(openQrBtn);
+    });
+    expect(refreshedCount).toBe(1);
+
+    // Hydrate workspace.lendingStatus.activeHold with authenticated QR payload -> modal shows QR matrix
+    const hydratedWorkspace = makeWorkspaceStub({
+      tickNowMs: Date.now(),
+      lendingStatus: { activeHold, activeLoan: null, history: [] },
+      refreshStudentState: workspace.refreshStudentState,
+    });
+    view.rerender(
+      <ClockProvider nowMs={() => Date.now()}>
+        <I18nProvider initialLanguage="vi">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={onCloseDrawer}
+                  workspace={hydratedWorkspace}
+                  uiContext={{ currentRoute: '/map' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    const qrModal = screen.getByTestId('hold-qr-modal');
+    expect(qrModal.querySelector('svg.pl-qr-matrix')).not.toBeNull();
+    expect(screen.getByTestId('hold-qr-modal-countdown').textContent).toContain('03:30');
+
+    // Pointerdown inside HoldQrModal must NOT close AiAssistantDrawer behind it!
+    fireEvent.pointerDown(screen.getByTestId('hold-save-qr-btn'));
+    expect(onCloseDrawer).not.toHaveBeenCalled();
+
+    // Advance past 5:00 expiry -> modal switches cleanly to EXPIRED terminal state (zero QR matrix)
+    await act(async () => {
+      vi.advanceTimersByTime(210_000);
+    });
+    expect(screen.getByTestId('hold-qr-terminal-state').getAttribute('data-hold-terminal-status')).toBe(
+      'EXPIRED',
+    );
+    expect(screen.getByTestId('hold-qr-modal').querySelector('svg.pl-qr-matrix')).toBeNull();
+    expect(screen.getByTestId('ai-hold-card-77').getAttribute('data-card-status')).toBe('EXPIRED');
+
+    // Close modal -> returns cleanly to AI drawer and restores focus to Open QR button
+    fireEvent.click(screen.getByTestId('hold-qr-close-btn'));
+    expect(screen.queryByTestId('hold-qr-modal')).toBeNull();
+    expect(onCloseDrawer).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByTestId('ai-open-qr-btn-77'));
+  });
+
+  it('R27 T6: renders LOAN_TIMER card with 10m pre-expiry reminder, confirm-gated +30m/+60m extension, and reconciles HOLD_QR to CONVERTED on SSE checkout', async () => {
+    vi.useFakeTimers();
+    const baseMs = Date.parse('2026-12-10T09:56:00Z');
+    vi.setSystemTime(baseMs);
+
+    let extendCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
+        return authenticatedStudentMeResponse();
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return emptyHistoryResponse();
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        return new Response(
+          sseStream([
+            'event: meta\ndata: {"conversationId":"conv-loan","role":"ROLE_STUDENT"}\n\n',
+            `event: done\ndata: ${JSON.stringify({
+              conversationId: 'conv-loan',
+              role: 'ROLE_STUDENT',
+              reply: 'Bạn đang giữ chỗ và đang mượn 1 viên pin 100W.',
+              toolsUsed: ['get_my_lending_status'],
+              pendingAction: null,
+              stateChanged: [],
+              links: [],
+              cards: [
+                {
+                  type: 'HOLD_QR',
+                  holdId: 91,
+                  pickupCode: 'PL-0091',
+                  counterCode: 'D9-T1',
+                  counterName: 'D9 Floor 1 Counter',
+                  status: 'HELD',
+                  heldAt: '2026-12-10T09:55:00Z',
+                  expiresAt: '2026-12-10T10:00:00Z',
+                },
+                {
+                  type: 'LOAN_TIMER',
+                  loanId: 501,
+                  counterCode: 'TQB-T3',
+                  counterName: 'TQB Library Floor 3 Counter',
+                  batterySerial: 'PB-100W-05',
+                  batteryChargePercent: 88,
+                  hasExtensionCord: true,
+                  status: 'ACTIVE',
+                  checkedOutAt: '2026-12-10T08:00:00Z',
+                  dueAt: '2026-12-10T10:00:00Z',
+                  extensionCount: 0,
+                  maxExtensions: 2,
+                },
+              ],
+              usage: null,
+            })}\n\n`,
+          ]),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      if (url.endsWith('/api/v1/loans/501/extend')) {
+        extendCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { extendMinutes?: number };
+        expect(body.extendMinutes).toBe(30);
+        return new Response(
+          JSON.stringify({
+            loanId: 501,
+            studentCode: '20235768',
+            counterCode: 'TQB-T3',
+            batterySerial: 'PB-100W-05',
+            batteryChargePercent: 88,
+            hasExtensionCord: true,
+            status: 'ACTIVE',
+            checkedOutAt: '2026-12-10T08:00:00Z',
+            dueAt: '2026-12-10T10:30:00Z',
+            extensionCount: 1,
+            maxExtensions: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const setLendingStatus = vi.fn();
+    const initialWorkspace = makeWorkspaceStub({
+      tickNowMs: baseMs,
+      setLendingStatus,
+      lendingStatus: {
+        activeHold: {
+          holdId: 91,
+          pickupCode: 'PL-0091',
+          qrPayload: 'powerlink://hold/PL-0091/20235768',
+          counterCode: 'D9-T1',
+          status: 'HELD',
+          needExtensionCord: false,
+          heldAt: '2026-12-10T09:55:00Z',
+          expiresAt: '2026-12-10T10:00:00Z',
+        },
+        activeLoan: {
+          loanId: 501,
+          studentCode: '20235768',
+          counterCode: 'TQB-T3',
+          batterySerial: 'PB-100W-05',
+          batteryChargePercent: 88,
+          hasExtensionCord: true,
+          status: 'ACTIVE',
+          checkedOutAt: '2026-12-10T08:00:00Z',
+          dueAt: '2026-12-10T10:00:00Z',
+          extensionCount: 0,
+          maxExtensions: 2,
+        },
+        history: [],
+      },
+    });
+
+    const view = render(
+      <ClockProvider nowMs={() => Date.now()}>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={vi.fn()}
+                  workspace={initialWorkspace}
+                  uiContext={{ currentRoute: '/lending' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const input = screen.getByLabelText('Ask HustPower AI Assistant');
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Check my loan' } });
+      fireEvent.submit(input.closest('form')!);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('ai-loan-countdown-501').textContent).toContain('00:04:00');
+    expect(screen.getByTestId('ai-loan-reminder-501')).toBeTruthy();
+
+    // Confirm-gated +30m extend: first click opens confirm prompt (zero API calls yet!)
+    fireEvent.click(screen.getByTestId('ai-loan-extend-30-501'));
+    expect(extendCalls).toBe(0);
+    expect(screen.getByTestId('ai-loan-extend-confirm-501')).toBeTruthy();
+
+    // Second click explicitly confirms -> calls /api/v1/loans/501/extend
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('ai-loan-extend-confirm-btn-501'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(extendCalls).toBe(1);
+    expect(setLendingStatus).toHaveBeenCalledTimes(1);
+
+    // Simulate SSE LOAN_CHECKED_OUT clearing activeHold 91 and adding new loan at D9-T1 -> HOLD_QR card reconciles to CONVERTED
+    view.rerender(
+      <ClockProvider nowMs={() => Date.now()}>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={vi.fn()}
+                  workspace={makeWorkspaceStub({
+                    tickNowMs: baseMs,
+                    lendingStatus: {
+                      activeHold: null,
+                      activeLoan: {
+                        loanId: 502,
+                        studentCode: '20235768',
+                        counterCode: 'D9-T1',
+                        batterySerial: 'PB-100W-09',
+                        batteryChargePercent: 100,
+                        hasExtensionCord: false,
+                        status: 'ACTIVE',
+                        checkedOutAt: '2026-12-10T09:57:00Z',
+                        dueAt: '2026-12-10T11:57:00Z',
+                        extensionCount: 0,
+                        maxExtensions: 2,
+                      },
+                      history: [],
+                    },
+                  })}
+                  uiContext={{ currentRoute: '/lending' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    expect(screen.getByTestId('ai-hold-card-91').getAttribute('data-card-status')).toBe('CONVERTED');
+  });
+
+  it('R27 T6 role-gating: never renders student HOLD_QR or LOAN_TIMER cards for STAFF or ADMIN, and preserves draft on error', async () => {
+    for (const role of ['STAFF', 'ADMIN'] as const) {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
+          return new Response(
+            JSON.stringify({
+              authenticated: true,
+              canRefresh: true,
+              user: {
+                id: 80,
+                username: role.toLowerCase(),
+                role,
+                displayName: `Test ${role}`,
+                studentCode: null,
+                counterCode: role === 'STAFF' ? 'D9-T1' : null,
+                mustSetPassword: false,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/ai/history')) {
+          return emptyHistoryResponse();
+        }
+        if (url.endsWith('/api/v1/ai/chat')) {
+          return new Response(
+            sseStream([
+              `event: meta\ndata: {"conversationId":"conv-${role}","role":"ROLE_${role}"}\n\n`,
+              `event: done\ndata: ${JSON.stringify({
+                conversationId: `conv-${role}`,
+                role: `ROLE_${role}`,
+                reply: 'Counter summary ready.',
+                toolsUsed: ['list_counters'],
+                pendingAction: null,
+                stateChanged: [],
+                links: [],
+                cards: [
+                  {
+                    type: 'HOLD_QR',
+                    holdId: 999,
+                    pickupCode: 'PL-0999',
+                    counterCode: 'D9-T1',
+                    counterName: 'D9 Counter',
+                    status: 'HELD',
+                    expiresAt: '2026-12-10T09:00:00Z',
+                  },
+                ],
+                usage: null,
+              })}\n\n`,
+            ]),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+
+      const view = render(
+        <ClockProvider>
+          <I18nProvider initialLanguage="en">
+            <RouterProvider>
+              <AuthProvider>
+                <MotionShell>
+                  <AiAssistantDrawer
+                    isOpen
+                    onClose={vi.fn()}
+                    workspace={makeWorkspaceStub()}
+                    uiContext={{ currentRoute: role === 'STAFF' ? '/staff' : '/admin' }}
+                  />
+                </MotionShell>
+              </AuthProvider>
+            </RouterProvider>
+          </I18nProvider>
+        </ClockProvider>,
+      );
+
+      expect(await screen.findByText(role === 'STAFF' ? 'Staff' : 'Admin')).toBeTruthy();
+      const input = screen.getByLabelText('Ask HustPower AI Assistant');
+      fireEvent.change(input, { target: { value: 'Check counters' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+      expect(await screen.findByText('Counter summary ready.')).toBeTruthy();
+      expect(screen.queryByTestId('ai-hold-card-999')).toBeNull();
+      view.unmount();
+      vi.restoreAllMocks();
+    }
+
+    // Draft-preserving error recovery check
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/session') || url.endsWith('/api/v1/auth/me')) {
+        return authenticatedStudentMeResponse();
+      }
+      if (url.includes('/api/v1/ai/history')) {
+        return emptyHistoryResponse();
+      }
+      if (url.endsWith('/api/v1/ai/chat')) {
+        return new Response(
+          JSON.stringify({ status: 503, code: 'PROVIDER_UNAVAILABLE', detail: 'Busy' }),
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <ClockProvider>
+        <I18nProvider initialLanguage="en">
+          <RouterProvider>
+            <AuthProvider>
+              <MotionShell>
+                <AiAssistantDrawer
+                  isOpen
+                  onClose={vi.fn()}
+                  workspace={makeWorkspaceStub()}
+                  uiContext={{ currentRoute: '/map' }}
+                />
+              </MotionShell>
+            </AuthProvider>
+          </RouterProvider>
+        </I18nProvider>
+      </ClockProvider>,
+    );
+
+    await screen.findByText('Student');
+    const textarea = screen.getByLabelText('Ask HustPower AI Assistant') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Hold battery at D9-T1 please' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(textarea.value).toBe('Hold battery at D9-T1 please');
+  });
 });

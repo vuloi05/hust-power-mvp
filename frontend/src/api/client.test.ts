@@ -53,6 +53,7 @@ describe('API client & defensive guards D1-D10', () => {
           rooms: [],
           resolvedShiftCode: 'CA_1',
           previewNextShift: true,
+          excludedViewOnlyCount: 7,
           contextualGuidance: {
             queriedCode: 'D3,5-201',
             buildingCode: 'D3-5',
@@ -68,6 +69,7 @@ describe('API client & defensive guards D1-D10', () => {
     const envResult = await getRooms({ query: 'D3,5-201' }, client2);
     expect(envResult.previewNextShift).toBe(true);
     expect(envResult.resolvedShiftCode).toBe('CA_1');
+    expect(envResult.excludedViewOnlyCount).toBe(7);
     expect(envResult.contextualGuidance?.nearestActiveBuildingCode).toBe('D9');
   });
 

@@ -88,11 +88,25 @@ class TopologyApiIT {
         assertThat(d9.get("totalDesks").asLong()).isGreaterThan(0L);
         assertThat(d9.get("availablePortsCount").asLong()).isGreaterThan(0L);
         assertThat(d9.get("nearbyCountersCount").asLong()).isEqualTo(1L);
+        assertThat(d9.get("viewOnly").asBoolean()).isFalse();
+        assertThat(d9.get("floorFunctions").size()).isEqualTo(5);
+        JsonNode d6 = StreamSupport.stream(buildings.spliterator(), false)
+                .filter(b -> "D6".equals(b.get("code").asString()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(d6.get("floors").asInt()).isEqualTo(4);
+        assertThat(d6.get("viewOnly").asBoolean()).isTrue();
+        int totalFloorMetadataCount = 0;
         for (JsonNode building : buildings) {
             assertThat(building.get("architecturalCueKeys").isArray()).isTrue();
             assertThat(building.get("architecturalCueKeys").size()).isGreaterThanOrEqualTo(2);
             assertThat(building.get("architecturalCues").asString()).isNotBlank();
+            assertThat(building.has("viewOnly")).isTrue();
+            assertThat(building.get("floorFunctions").isArray()).isTrue();
+            assertThat(building.get("floorFunctions").size()).isEqualTo(building.get("floors").asInt());
+            totalFloorMetadataCount += building.get("floorFunctions").size();
         }
+        assertThat(totalFloorMetadataCount).isEqualTo(86);
 
         String etag = result.getResponseHeaders().getETag();
         assertThat(etag).isNotBlank().startsWith("W/\"");
@@ -115,7 +129,8 @@ class TopologyApiIT {
                         .doesNotContain("public")
                         .doesNotContain("no-store"))
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(127)
+                .jsonPath("$.rooms.length()").isEqualTo(310)
+                .jsonPath("$.excludedViewOnlyCount").isEqualTo(0)
                 .jsonPath("$.resolvedShiftCode").isNotEmpty()
                 .jsonPath("$.contextualGuidance").doesNotExist()
                 .returnResult();
@@ -174,12 +189,39 @@ class TopologyApiIT {
                 .jsonPath("$.rooms.length()").isEqualTo(1)
                 .jsonPath("$.rooms[0].code").isEqualTo("D9-306");
 
+        restTestClient.get().uri("/api/v1/rooms?onlyAvailable=true")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.excludedViewOnlyCount").isEqualTo(183);
+
+        restTestClient.get().uri("/api/v1/rooms?buildingCode=C1&onlyAvailable=true")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.rooms.length()").isEqualTo(0)
+                .jsonPath("$.excludedViewOnlyCount").isEqualTo(32)
+                .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("D4");
+
+        restTestClient.get().uri("/api/v1/rooms?buildingCode=C7")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.rooms.length()").isEqualTo(6)
+                .jsonPath("$.rooms[0].buildingCode").isEqualTo("C7")
+                .jsonPath("$.rooms[0].viewOnly").isEqualTo(true)
+                .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("D9");
+
         restTestClient.get().uri("/api/v1/rooms?query=D3,5-201")
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(37)
-                .jsonPath("$.rooms[0].buildingCode").isEqualTo("D9")
+                .jsonPath("$.rooms.length()").isEqualTo(1)
+                .jsonPath("$.rooms[0].code").isEqualTo("D3-5-201")
+                .jsonPath("$.rooms[0].buildingCode").isEqualTo("D3-5")
+                .jsonPath("$.rooms[0].capacitySeats").isEqualTo(192)
+                .jsonPath("$.rooms[0].viewOnly").isEqualTo(true)
+                .jsonPath("$.rooms[0].sourceRef").isEqualTo("S1,S2")
                 .jsonPath("$.contextualGuidance.requestedQuery").isEqualTo("D3,5-201")
                 .jsonPath("$.contextualGuidance.normalizedCode").isEqualTo("D3-5-201")
                 .jsonPath("$.contextualGuidance.buildingCode").isEqualTo("D3-5")
@@ -199,18 +241,37 @@ class TopologyApiIT {
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(37)
+                .jsonPath("$.rooms.length()").isEqualTo(0)
                 .jsonPath("$.contextualGuidance.landmarkBuildingCode").isEqualTo("C7")
                 .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("D9");
+
+        restTestClient.get().uri("/api/v1/rooms?query=C7-614M")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.rooms.length()").isEqualTo(1)
+                .jsonPath("$.rooms[0].code").isEqualTo("C7-614M")
+                .jsonPath("$.rooms[0].capacitySeats").doesNotExist()
+                .jsonPath("$.rooms[0].viewOnly").isEqualTo(true);
 
         restTestClient.get().uri("/api/v1/rooms?query=B1-301a")
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.rooms.length()").isEqualTo(19)
-                .jsonPath("$.rooms[0].buildingCode").isEqualTo("TQB")
+                .jsonPath("$.rooms.length()").isEqualTo(1)
+                .jsonPath("$.rooms[0].code").isEqualTo("B1-301a")
+                .jsonPath("$.rooms[0].capacitySeats").isEqualTo(48)
                 .jsonPath("$.contextualGuidance.landmarkBuildingCode").isEqualTo("B1")
                 .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("TQB");
+
+        restTestClient.get().uri("/api/v1/rooms?query=B1-HOI-TRUONG")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.rooms.length()").isEqualTo(1)
+                .jsonPath("$.rooms[0].code").isEqualTo("B1-HOI-TRUONG")
+                .jsonPath("$.rooms[0].roomProfile").isEqualTo("AUDITORIUM")
+                .jsonPath("$.rooms[0].capacitySeats").isEqualTo(350);
 
         restTestClient.get().uri("/api/v1/rooms?minFreePorts=99")
                 .exchange()
@@ -256,6 +317,9 @@ class TopologyApiIT {
                 .expectBody()
                 .jsonPath("$.buildingCode").isEqualTo("D9")
                 .jsonPath("$.floorNumber").isEqualTo(3)
+                .jsonPath("$.viewOnly").isEqualTo(false)
+                .jsonPath("$.floorMeta.functionCode").isEqualTo("LECTURE")
+                .jsonPath("$.floorMeta.hasVerifiedRooms").isEqualTo(true)
                 .jsonPath("$.resolvedShiftCode").isNotEmpty()
                 .jsonPath("$.rooms.length()").isEqualTo(7)
                 .jsonPath("$.rooms[0].room.code").isEqualTo("D9-301")
@@ -288,6 +352,52 @@ class TopologyApiIT {
                 .jsonPath("$.rooms.length()").isEqualTo(13)
                 .jsonPath("$.rooms[0].room.code").isEqualTo("TC-501")
                 .jsonPath("$.rooms[0].room.isEstimated").isEqualTo(true);
+
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=C1&floorNumber=1")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.buildingCode").isEqualTo("C1")
+                .jsonPath("$.floorNumber").isEqualTo(1)
+                .jsonPath("$.viewOnly").isEqualTo(true)
+                .jsonPath("$.floorMeta.functionCode").isEqualTo("ADMIN_OFFICE")
+                .jsonPath("$.floorMeta.hasVerifiedRooms").isEqualTo(true)
+                .jsonPath("$.contextualGuidance.nearestActiveBuildingCode").isEqualTo("D4")
+                .jsonPath("$.rooms.length()").isEqualTo(14)
+                .jsonPath("$.rooms[0].viewOnly").isEqualTo(true)
+                .jsonPath("$.rooms[0].desks.length()").isEqualTo(0);
+
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=C1&floorNumber=4")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.viewOnly").isEqualTo(true)
+                .jsonPath("$.floorMeta.hasVerifiedRooms").isEqualTo(false)
+                .jsonPath("$.floorMeta.verificationNoteEn").isNotEmpty()
+                .jsonPath("$.rooms.length()").isEqualTo(0);
+
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=D6&floorNumber=4")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.rooms.length()").isEqualTo(3);
+
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=D6&floorNumber=5")
+                .exchange()
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("RESOURCE_NOT_FOUND");
+
+        restTestClient.get()
+                .uri("/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=0")
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
 
         restTestClient.get()
                 .uri("/api/v1/rooms/floor-map?buildingCode=D9&floorNumber=99")

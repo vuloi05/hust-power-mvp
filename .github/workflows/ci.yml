@@ -183,9 +183,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate and build production Docker images
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Validate production Docker Compose config
         env:
           POSTGRES_PASSWORD: ci_build_only_placeholder
         run: |
           docker compose -f compose.yaml -f compose.prod.yaml config -q
-          docker compose -f compose.yaml -f compose.prod.yaml build
+          docker buildx bake -f compose.yaml -f compose.prod.yaml --print >/dev/null
+
+      - name: Build production Docker images with Bake and GHA cache
+        uses: docker/bake-action@v7.5.0
+        env:
+          POSTGRES_PASSWORD: ci_build_only_placeholder
+        with:
+          files: |
+            compose.yaml
+            compose.prod.yaml
+          load: true
+          set: |
+            *.cache-from=type=gha
+            *.cache-to=type=gha,mode=max

@@ -37,7 +37,7 @@ class RaceExecutorGuardTest {
             javaFiles = walk
                     .filter(Files::isRegularFile)
                     .filter(path -> path.toString().endsWith(".java"))
-                    .sorted(Comparator.comparing(Path::toString))
+                    .sorted(Comparator.comparing((Path path) -> path.toString()))
                     .toList();
         }
         assertThat(javaFiles).isNotEmpty();

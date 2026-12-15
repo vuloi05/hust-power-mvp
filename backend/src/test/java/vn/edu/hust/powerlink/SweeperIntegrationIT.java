@@ -148,6 +148,7 @@ class SweeperIntegrationIT {
                   AND d.has_outlet = TRUE
                 """);
         TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2027%");
+        jdbcTemplate.update("DELETE FROM staff_users WHERE username = 'it_sweeper_staff'");
         jdbcTemplate.update("""
                 UPDATE outlet_ports op
                 SET status = 'AVAILABLE'

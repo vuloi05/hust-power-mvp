@@ -4,6 +4,7 @@ import { Icon } from '../../components/Icon/Icon';
 import { StatusMarker, type LegendStatus } from '../../components/Icon/StatusMarker';
 import { pickLocalizedName, useI18n } from '../../i18n';
 import type { DeskItem, RoomDetailItem } from './contracts';
+import { DataSourceNote } from './DataSourceNote';
 import { buildRoomDeskGeometry } from './hustCampusLayout';
 import { getSpatialCopy } from './spatialI18n';
 
@@ -14,6 +15,8 @@ export interface RoomBlueprint2DProps {
   readonly selectedDeskId: number | null;
   readonly activeUserDeskId: number | null;
   readonly onSelectDesk: (deskId: number) => void;
+  readonly isCameraOpen?: boolean;
+  readonly onToggleCamera?: () => void;
   readonly ariaLabel: string;
 }
 
@@ -84,13 +87,18 @@ export function RoomBlueprint2D({
   selectedDeskId,
   activeUserDeskId,
   onSelectDesk,
+  isCameraOpen = false,
+  onToggleCamera,
   ariaLabel,
 }: RoomBlueprint2DProps) {
   const { language, t } = useI18n();
   const extraCopy = getSpatialCopy(language);
   const geometry = buildRoomDeskGeometry(selectedRoom, desks);
-  const profileCopy = t.roomProfiles[selectedRoom.roomProfile];
+  const profileCopy =
+    t.roomProfiles[selectedRoom.roomProfile] ?? t.roomProfiles.CLASSROOM_COMPACT;
   const gridColumns = Math.max(2, Math.min(6, Math.round(selectedRoom.layoutWidth || 4)));
+  const isViewOnlyRoom =
+    selectedRoom.viewOnly === true || (desks.length === 0 && Boolean(selectedRoom.sourceRef));
 
   const sortedDesks = [...geometry.desks].sort((a, b) => {
     const dy = (a.desk.gridY ?? 0) - (b.desk.gridY ?? 0);
@@ -123,7 +131,7 @@ export function RoomBlueprint2D({
             </p>
           </div>
           <div className="pl-spatial-room-header-chips">
-            {selectedRoom.isEstimated === true && (
+            {selectedRoom.isEstimated === true && !isViewOnlyRoom && (
               <span
                 className="pl-bp-estimated-badge"
                 data-testid="room-estimated-badge"
@@ -132,12 +140,62 @@ export function RoomBlueprint2D({
                 {t.outletMap.estimatedBadge}
               </span>
             )}
-            <span className="pl-chip pl-tabular">
-              {selectedRoom.capacitySeats} {t.common.seatsUnit}
-            </span>
+            {isViewOnlyRoom && (
+              <span className="pl-chip" data-testid="room-view-only-badge">
+                {t.spatial.contextualCard.viewOnlyBadge}
+              </span>
+            )}
+            {selectedRoom.capacitySeats !== null ? (
+              <span className="pl-chip pl-tabular" data-testid="room-capacity-chip">
+                {selectedRoom.capacitySeats} {t.common.seatsUnit}
+              </span>
+            ) : (
+              <span
+                className="pl-chip pl-tabular"
+                data-testid="room-capacity-unknown"
+                aria-label={t.spatial.blueprint.viewOnlyRoomCapacityUnknown}
+              >
+                —
+              </span>
+            )}
+            {selectedRoom.hasCamera === true && onToggleCamera && (
+              <button
+                type="button"
+                className="pl-btn pl-ws-compact-btn"
+                data-testid="room-camera-2d-toggle-btn"
+                aria-pressed={isCameraOpen}
+                aria-label={t.vision.cameraButtonAria(selectedRoom.code)}
+                onClick={onToggleCamera}
+              >
+                <Icon name="pl-room-camera" size={16} />
+                <span>
+                  {isCameraOpen ? t.vision.closeCameraButton : t.vision.openCameraButton}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
+        {isViewOnlyRoom ? (
+          <div className="pl-spatial-viewonly-room-card" data-testid="room-viewonly-blueprint">
+            <div className="pl-spatial-viewonly-room-tag">
+              {t.spatial.blueprint.viewOnlyRoomHeaderTag}
+            </div>
+            <p className="pl-spatial-viewonly-room-title">
+              {t.spatial.contextualCard.viewOnlyBannerTitle}
+            </p>
+            <p className="pl-spatial-viewonly-room-body">
+              {t.spatial.blueprint.viewOnlyRoomBody}
+            </p>
+            <DataSourceNote
+              sourceRef={selectedRoom.sourceRef}
+              fallbackBuildingCode={selectedRoom.buildingCode}
+              hasEstimatedCapacity={selectedRoom.capacitySeats !== null}
+              testIdPrefix="room-blueprint-source"
+            />
+          </div>
+        ) : (
+        <>
         <div
           className={`pl-spatial-room-shell pl-bp-shell ${
             geometry.hasWindowWall ? 'has-window-wall' : ''
@@ -211,6 +269,24 @@ export function RoomBlueprint2D({
                         ? t.spatial.blueprint.portsRatioFree(desk.freePorts, desk.totalPorts)
                         : t.spatial.blueprint.portsRatioFull(desk.totalPorts);
 
+                  const isCameraDetected = desk.provenance === 'CAMERA';
+                  const hasEmptyAdvisory = desk.advisoryFlag === 'CHECKED_IN_EMPTY_LONG';
+                  const baseAria = extraCopy.level3.deskAria(
+                    desk.deskCode,
+                    statusLabel,
+                    zoneLabel,
+                    desk.freePorts,
+                    desk.totalPorts,
+                    isFilteredOut,
+                  );
+                  const ariaParts = [baseAria];
+                  if (isCameraDetected) {
+                    ariaParts.push(t.outletMap.cameraDetectedBadge);
+                  }
+                  if (hasEmptyAdvisory) {
+                    ariaParts.push(t.outletMap.advisoryCheckedInEmptyLong);
+                  }
+
                   return (
                     <button
                       key={desk.id}
@@ -218,6 +294,7 @@ export function RoomBlueprint2D({
                       className={[
                         'pl-desk-tile',
                         statusClass,
+                        isCameraDetected ? 'pl-desk-tile--camera-detected' : '',
                         isSelected ? 'pl-desk-tile--selected' : '',
                         isUserActive ? 'pl-desk-tile--user-active' : '',
                         isFilteredOut ? 'pl-desk-tile--dimmed' : '',
@@ -225,15 +302,9 @@ export function RoomBlueprint2D({
                         .filter(Boolean)
                         .join(' ')}
                       aria-pressed={isSelected}
-                      aria-label={extraCopy.level3.deskAria(
-                        desk.deskCode,
-                        statusLabel,
-                        zoneLabel,
-                        desk.freePorts,
-                        desk.totalPorts,
-                        isFilteredOut,
-                      )}
+                      aria-label={ariaParts.join(', ')}
                       data-desk-status={desk.status}
+                      data-desk-provenance={desk.provenance ?? 'DEFAULT'}
                       data-filtered-match={isFilteredOut ? 'false' : 'true'}
                       data-elevation-step={item.elevationStep.toFixed(2)}
                       onClick={() => onSelectDesk(desk.id)}
@@ -291,6 +362,26 @@ export function RoomBlueprint2D({
                       {isUserActive && (
                         <span className="pl-chip">{extraCopy.level3.userActiveBadge}</span>
                       )}
+
+                      {isCameraDetected && (
+                        <span
+                          className="pl-desk-camera-badge"
+                          data-testid={`desk-camera-badge-${desk.deskCode}`}
+                        >
+                          <StatusMarker status="camera-detected" />
+                          <span>{t.outletMap.cameraDetectedBadge}</span>
+                        </span>
+                      )}
+
+                      {hasEmptyAdvisory && (
+                        <span
+                          className="pl-desk-advisory-badge"
+                          data-testid={`desk-advisory-badge-${desk.deskCode}`}
+                        >
+                          <Icon name="pl-alert" size={16} />
+                          <span>{t.outletMap.advisoryCheckedInEmptyLong}</span>
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -332,6 +423,8 @@ export function RoomBlueprint2D({
             <span>{t.spatial.blueprint.legendActiveDesk}</span>
           </span>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

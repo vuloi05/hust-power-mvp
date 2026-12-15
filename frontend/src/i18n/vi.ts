@@ -103,6 +103,9 @@ export const vi: TranslationDictionary = {
     'pl-trash': 'Xóa ảnh đại diện',
     'pl-wifi-off': 'Trạng thái ngoại tuyến',
     'pl-floorplan': 'Mặt bằng tầng và danh sách phòng',
+    'pl-room-camera': 'Camera quan sát phòng học',
+    'pl-play': 'Phát video camera',
+    'pl-pause': 'Tạm dừng video camera',
   },
   legendSectionTitle: 'Chú giải trạng thái đa kênh (An toàn mù màu)',
   legendSectionNote:
@@ -137,6 +140,13 @@ export const vi: TranslationDictionary = {
       swatchClass: 'pl-legend-swatch--powerbank',
       label: 'Pin 100W sẵn sàng',
       description: 'Thân pin đứng kèm 3 vạch mức sạc — Trạm còn pin dự phòng 100W cho mượn.',
+    },
+    {
+      status: 'camera-detected',
+      swatchClass: 'pl-legend-swatch--camera',
+      label: 'Camera phát hiện',
+      description:
+        'Khung ngắm nét đứt kèm tâm ống kính — Trạng thái bàn được suy luận tự động từ camera phòng.',
     },
   ],
   footerScope:
@@ -314,6 +324,14 @@ export const vi: TranslationDictionary = {
       label: 'Phòng học nhóm',
       hint: 'Cụm bàn 4–6 chỗ trang bị thanh chia nhiều ổ cho làm việc nhóm.',
     },
+    OFFICE_LAB: {
+      label: 'Phòng thí nghiệm / Văn phòng khoa',
+      hint: 'Khu vực chuyên môn hoặc phòng làm việc bộ môn được tham chiếu vị trí.',
+    },
+    AUDITORIUM: {
+      label: 'Hội trường lớn',
+      hint: 'Không gian hội trường tập trung sức chứa lớn theo sơ đồ chính thức.',
+    },
   },
   shifts: {
     sectionLabel: 'Ca học HUST (12 tiết)',
@@ -351,6 +369,7 @@ export const vi: TranslationDictionary = {
       zoomOut: 'Thu nhỏ',
       backToCampus: 'Về toàn khuôn viên',
       backToBuilding: 'Về mặt cắt tòa nhà',
+      backToFloor: 'Về mặt bằng tầng',
       floorSelectLabel: 'Chọn tầng',
       floorOption: (floor) => `Tầng ${floor}`,
       floorChipLabel: (floor) => `T${floor}`,
@@ -371,6 +390,10 @@ export const vi: TranslationDictionary = {
     },
     contextualCard: {
       expansionNotice: 'Chưa lắp cảm biến Hust Power (Giai đoạn mở rộng)',
+      viewOnlyBannerTitle: 'Tòa nhà này chưa có ổ cắm PowerLink',
+      viewOnlyBannerBody:
+        'Hiển thị dữ liệu vị trí và công năng tầng chỉ xem từ tài liệu chính thức HUST. Chạm bên dưới để chuyển nhanh tới tòa nhà có ổ cắm PowerLink gần nhất.',
+      viewOnlyBadge: 'Chỉ xem',
       jumpNearestButton: (buildingCode, distanceMeters) =>
         distanceMeters !== undefined
           ? `Đi tới tòa ${buildingCode} gần nhất (~${distanceMeters}m)`
@@ -410,9 +433,52 @@ export const vi: TranslationDictionary = {
       floorPlanLoading: 'Đang tải mặt bằng 3D của tầng...',
       floorPlanError: 'Không thể tải mặt bằng tầng lúc này.',
       floorPlanRoomsListAria: 'Danh sách phòng trên tầng',
+      floorPlanRoomListHeading: (floorNumber, roomCount) => `Phòng trên tầng ${floorNumber} (${roomCount})`,
       floorPlanOpenRoomHint: 'Chọn một phòng để phóng to sơ đồ từng bàn học',
+      floorPlanViewOnlyHint: 'Chọn một phòng để xem thông tin chi tiết và tòa PowerLink lân cận',
+      floorPlanUnverifiedTitle: 'Chưa có dữ liệu phòng đã xác minh',
+      floorPlanUnverifiedBody: (buildingCode, floorNumber) =>
+        `Tầng ${floorNumber} của tòa ${buildingCode} chỉ mới ghi nhận công năng tầng theo tài liệu HUST; chưa có danh sách phòng chi tiết hoặc cảm biến ổ cắm PowerLink.`,
+      floorPlanUnverifiedSideNotice: 'Tầng này chưa có dữ liệu phòng đã xác minh.',
+      floorPlanRoomViewOnlyTag: 'Chỉ xem',
+      floorPlanInspectRoomAction: 'Mở phòng',
+      viewOnlyRoomHeaderTag: 'Thông tin phòng (Chỉ xem)',
+      viewOnlyRoomSourceLabel: 'Nguồn dữ liệu HUST',
+      viewOnlyRoomCapacityUnknown: 'Chưa công bố sức chứa',
+      viewOnlyRoomBody:
+        'Phòng này thuộc tòa nhà chưa triển khai ổ cắm PowerLink, nên không có sơ đồ bàn check-in. Bạn có thể chuyển tới các phòng PowerLink còn trống gần nhất bên dưới.',
+      stageNotFoundBuildingTitle: (buildingCode) => `Không tìm thấy tòa nhà "${buildingCode}"`,
+      stageNotFoundBuildingBody:
+        'Mã tòa nhà này không nằm trong 14 công trình khuôn viên HUST được cấu hình.',
+      stageNotFoundFloorTitle: (buildingCode, floorInput) =>
+        `Tầng "${floorInput}" không tồn tại tại tòa ${buildingCode}`,
+      stageNotFoundFloorBody: (maxFloors) =>
+        `Tòa nhà này chỉ có từ tầng 1 đến tầng ${maxFloors}. Hãy chọn tầng hợp lệ trong danh sách bên dưới.`,
+      stageNotFoundRoomTitle: (roomCode) => `Không tìm thấy phòng "${roomCode}"`,
+      stageNotFoundRoomBody: (buildingCode) =>
+        `Mã phòng không tồn tại hoặc chưa được gán trong tòa ${buildingCode}. Bạn có thể quay lại mặt cắt tòa hoặc toàn khuôn viên.`,
+      stageLiveCampus: 'Đang xem cấp 1: Toàn khuôn viên Bách khoa Hà Nội.',
+      stageLiveBuilding: (buildingCode, buildingName, viewOnly) =>
+        `Đang xem cấp 2: Tòa ${buildingCode} — ${buildingName}${viewOnly ? ' (Chỉ xem, chưa có ổ cắm PowerLink)' : ''}.`,
+      stageLiveFloor: (buildingCode, floorNumber, functionLabel, roomCount) =>
+        `Đang xem cấp 3: Tòa ${buildingCode} tầng ${floorNumber}, ${functionLabel}, ${roomCount} phòng.`,
+      stageLiveFloorRoom: (buildingCode, floorNumber, roomCode, statusText) =>
+        `Đang chọn phòng ${roomCode} (${buildingCode} tầng ${floorNumber}): ${statusText}.`,
+      stageLiveRoom: (roomCode, buildingCode, viewOnly) =>
+        `Đang xem cấp 4: Phòng ${roomCode} tại tòa ${buildingCode}${viewOnly ? ' (Chế độ chỉ xem)' : ''}.`,
       floorRoomAria: (code, profile, free, total, noise) =>
         `${code} — ${profile}, ${free}/${total} ổ trống, ${noise}`,
+    },
+    dataSource: {
+      summaryWithCapacityEstimate: (yearRange) =>
+        `Nguồn: Tài liệu công khai HUST (${yearRange}), sức chứa ước tính`,
+      summaryGeneral: (yearRange) => `Nguồn: Tài liệu công khai HUST (${yearRange})`,
+      summaryFallbackNoYear: 'Nguồn: Tài liệu công khai HUST',
+      detailsToggleLabel: 'Chi tiết nguồn',
+      detailsCloseLabel: 'Ẩn chi tiết nguồn',
+      detailsHeading: 'Nhóm nguồn tham chiếu đã kiểm chứng',
+      emptyBuildingFallbackNotice:
+        'Áp dụng danh mục nguồn công khai cấp tòa nhà do tầng này chưa có danh sách phòng xác thực.',
     },
   },
   onboarding: {
@@ -465,7 +531,13 @@ export const vi: TranslationDictionary = {
     roomSearchPlaceholder: 'VD: D9-306',
     roomsHeading: (count) => `Danh sách phòng phù hợp (${count})`,
     roomCapacityMeta: (seats, freePorts, totalPorts) =>
-      `${seats} chỗ · ${freePorts}/${totalPorts} cổng trống`,
+      seats !== null
+        ? `${seats} chỗ · ${freePorts}/${totalPorts} cổng trống`
+        : `${freePorts}/${totalPorts} cổng trống`,
+    roomViewOnlyMeta: (seats) =>
+      seats !== null ? `${seats} chỗ · Chỉ xem (chưa có PowerLink)` : 'Chỉ xem (chưa có PowerLink)',
+    viewOnlyExcludedNotice: (count) =>
+      `Đã ẩn ${count} phòng chỉ xem (chưa có ổ cắm PowerLink) khỏi kết quả lọc ổ cắm trống.`,
     nearWindowBadge: 'Gần cửa sổ',
     noiseLevels: {
       QUIET: 'Yên tĩnh',
@@ -538,6 +610,66 @@ export const vi: TranslationDictionary = {
     estimatedBadge: 'Ước tính',
     estimatedNote:
       'Sơ đồ ổ cắm phòng này đang ước lượng theo mẫu chuẩn HUST trước khi khảo sát thực địa.',
+    provenances: {
+      CHECK_IN: 'Sinh viên check-in',
+      CAMERA: 'Camera phát hiện',
+      REPORT: 'Sinh viên báo cáo',
+      DEFAULT: 'Mặc định theo sơ đồ',
+    },
+    cameraDetectedBadge: 'Camera phát hiện',
+    advisoryCheckedInEmptyLong:
+      'Bàn đang được check-in nhưng camera ghi nhận trống kéo dài (> 120 giây).',
+    visionObservedLabel: 'Camera cập nhật lúc',
+  },
+  vision: {
+    openCameraButton: 'Xem camera phòng',
+    closeCameraButton: 'Đóng camera',
+    cameraButtonAria: (roomCode) => `Mở hoặc đóng camera phòng ${roomCode}`,
+    panelTitle: (roomCode) => `Camera giám sát bàn trống · ${roomCode}`,
+    demoBadge: 'Video minh họa',
+    healthBadges: {
+      ONLINE: 'Trực tuyến',
+      DEGRADED: 'Kết nối chậm',
+      OFFLINE: 'Ngoại tuyến',
+      DISABLED: 'Đã tắt',
+    },
+    liveBadge: 'TRỰC TIẾP',
+    playVideo: 'Phát',
+    pauseVideo: 'Tạm dừng',
+    showOverlay: 'Hiện khung bàn',
+    hideOverlay: 'Ẩn khung bàn',
+    resyncClock: 'Đồng bộ lại',
+    pipExpand: 'Mở rộng bảng',
+    pipCollapse: 'Thu gọn PiP',
+    sseConnected: 'Đồng bộ trực tiếp (SSE)',
+    sseReconnecting: 'Đang kết nối lại SSE...',
+    sseFallbackPolling: 'Đồng bộ dự phòng mỗi 10 giây',
+    loginRequiredTitle: 'Cần đăng nhập để xem camera',
+    loginRequiredBody:
+      'Luồng camera và trạng thái nhận diện bàn học yêu cầu tài khoản HUST đã xác thực.',
+    loginRequiredCta: 'Đăng nhập để xem',
+    unavailableTitle: 'Dịch vụ camera tạm gián đoạn (503)',
+    unavailableBody:
+      'Không thể kết nối luồng video hoặc dịch vụ thị giác máy tính. Trạng thái bàn học đã tự động lùi về dữ liệu check-in an toàn.',
+    disabledTitle: 'Camera phòng đang tắt',
+    disabledBody:
+      'Quản trị viên đã tắt camera cho phòng này. Bản đồ sử dụng trạng thái check-in và báo cáo sinh viên.',
+    offlineTitle: 'Camera đang ngoại tuyến',
+    offlineBody:
+      'Không nhận được tín hiệu nhịp tim từ camera trong 15 giây qua. Hệ thống đã lùi về trạng thái an toàn.',
+    nonDemoRefusedTitle: 'Từ chối hiển thị nguồn chưa làm mờ',
+    nonDemoRefusedBody:
+      'Nguồn camera thực bị từ chối phát pixel để bảo vệ quyền riêng tư cho tới khi cơ chế làm mờ phía máy chủ được kích hoạt.',
+    streamLoadError: 'Không thể tải luồng video minh họa (503).',
+    overlayLegendTitle: 'Trạng thái các bàn trên khung hình',
+    clockSyncMeta: (secondsText) => `Mốc vòng lặp: ${secondsText}s`,
+    noOverlayNotice: 'Chưa có vùng bàn hiệu chuẩn trên khung hình.',
+    statusLabels: {
+      OCCUPIED: 'Có người ngồi',
+      FREE: 'Bàn trống',
+      UNKNOWN: 'Chưa xác định',
+      UNMONITORED: 'Không giám sát',
+    },
   },
   lending: {
     title: 'Trạm mượn pin dự phòng 100W & Dây nối dài',
@@ -635,6 +767,17 @@ export const vi: TranslationDictionary = {
     qrExportError:
       'Không thể xuất ảnh PNG mã QR. Vui lòng thử lại hoặc đưa mã QR trên màn hình tại quầy.',
     qrCloseDialogAria: 'Đóng hộp thoại mã QR',
+    qrProgressAria: (mmss) => `Thời gian giữ chỗ còn lại ${mmss}`,
+    qrTerminalConvertedTitle: 'Đã nhận pin 100W tại quầy',
+    qrTerminalConvertedBody: (counterCode) =>
+      `Phiếu giữ chỗ tại quầy ${counterCode} đã được quét và chuyển thành lượt mượn pin đang hoạt động.`,
+    qrTerminalExpiredTitle: 'Mã QR giữ chỗ đã hết hạn',
+    qrTerminalExpiredBody: (counterCode) =>
+      `Phiếu giữ chỗ 5 phút tại quầy ${counterCode} đã hết hạn và tồn kho pin đã được hoàn lại. Bạn có thể tạo phiếu giữ mới nếu vẫn cần mượn pin.`,
+    qrTerminalCancelledTitle: 'Phiếu giữ chỗ đã hủy',
+    qrTerminalCancelledBody: (counterCode) =>
+      `Phiếu giữ chỗ tại quầy ${counterCode} đã được hủy. Hãy tạo phiếu giữ mới khi bạn sẵn sàng nhận pin.`,
+    qrTerminalOpenLendingCta: 'Mở trạm pin 100W',
     sseToastCheckedOut: (batterySerial, counterCode) =>
       `Đã nhận pin 100W (${batterySerial}) tại quầy ${counterCode}.`,
     sseToastHoldExpired: (counterCode) =>
@@ -943,6 +1086,30 @@ export const vi: TranslationDictionary = {
       emptyMessage: 'Chưa có dữ liệu tòa nhà nào.',
       updateSuccess: (code) => `Đã cập nhật cấu hình tòa nhà ${code}.`,
     },
+    cameras: {
+      heading: 'Quản lý Camera Thị giác Phòng học',
+      subtitle:
+        'Bật hoặc tắt camera phát hiện bàn trống theo phòng và ghi nhật ký kiểm toán.',
+      emptyMessage: 'Chưa có phòng nào được cấu hình camera.',
+      roomCodeCol: 'Phòng',
+      cameraCodeCol: 'Mã camera',
+      sourceCol: 'Nguồn phát',
+      statusCol: 'Trạng thái',
+      actionsCol: 'Thao tác',
+      reasonLabel: 'Lý do thay đổi (kiểm toán)',
+      reasonPlaceholder: 'Ví dụ: Bảo trì ống kính hoặc tắt theo lịch thi...',
+      enableButton: 'Bật camera',
+      disableButton: 'Tắt camera',
+      confirmAction: 'Xác nhận cập nhật',
+      demoTag: 'Video minh họa',
+      authorizedTag: 'Camera ủy quyền',
+      blurOnTag: 'Đã bật làm mờ',
+      blurOffTag: 'Chưa bật làm mờ',
+      toggleSuccess: (roomCode, enabled) =>
+        enabled
+          ? `Đã bật camera giám sát cho phòng ${roomCode}.`
+          : `Đã tắt camera giám sát cho phòng ${roomCode}.`,
+    },
     users: {
       heading: 'Quản lý tài khoản & Phân quyền RBAC',
       openCreateButton: 'Tạo tài khoản',
@@ -1130,7 +1297,8 @@ export const vi: TranslationDictionary = {
     emptyTitle: 'Bắt đầu trao đổi với HustPower AI',
     emptyBody: 'Hỏi bằng ngôn ngữ tự nhiên để tìm ổ điện gần bạn, kiểm tra tồn kho 100W hoặc thực hiện thao tác nhanh.',
     welcomeGreeting: (displayName, role) => {
-      const name = displayName.trim();
+      const trimmed = displayName.trim();
+      const name = /^G_[0-9a-f]+$/i.test(trimmed) ? '' : trimmed;
       const address = name ? ` ${name}` : '';
       switch (role) {
         case 'ROLE_STUDENT':
@@ -1173,7 +1341,62 @@ export const vi: TranslationDictionary = {
     stopButton: 'Dừng',
     streamingLabel: 'Đang phản hồi trực tiếp...',
     toolStatusPrefix: 'Đang thực thi',
-    toolsUsedLabel: 'Công cụ đã sử dụng',
+    toolsUsedLabel: 'Nguồn dữ liệu đã kiểm tra',
+    checkedSourcesSingle: (label) => `Đã kiểm tra: ${label}`,
+    checkedSourcesMultiple: (count, summary) => `Đã kiểm tra (${count}): ${summary}`,
+    checkedSourcesHeading: 'Chi tiết nguồn dữ liệu đã tra cứu',
+    toolLabels: {
+      get_current_shift: 'Ca học hiện tại',
+      list_buildings: 'Danh sách 14 tòa nhà HUST',
+      search_rooms: 'Phòng học & ổ cắm trống',
+      search_available_rooms: 'Phòng học & ổ cắm trống',
+      lookup_rooms: 'Danh sách phòng học',
+      get_floor_map: 'Mặt bằng tầng',
+      get_room_map: 'Sơ đồ bàn & ổ cắm phòng',
+      list_counters: 'Tồn kho pin 100W tại 5 quầy',
+      get_my_active_desk: 'Bàn học bạn đang ngồi',
+      get_my_lending_status: 'Trạng thái giữ chỗ & mượn pin',
+      create_hold_5m: 'Phiếu giữ pin 5 phút',
+      prepare_quick_hold: 'Chuẩn bị giữ pin 5 phút',
+      create_quick_hold: 'Phiếu giữ pin 5 phút',
+      cancel_hold: 'Hủy phiếu giữ chỗ',
+      check_in_desk: 'Nhận chỗ bàn học',
+      leave_desk: 'Rời chỗ bàn học',
+      extend_loan: 'Gia hạn lượt mượn pin',
+      report_desk_issue: 'Báo cáo sự cố ổ cắm',
+      list_counter_loans: 'Danh sách lượt mượn tại quầy',
+      list_counter_holds: 'Danh sách phiếu giữ tại quầy',
+      lookup_student_lending: 'Hồ sơ mượn pin sinh viên',
+      staff_checkout: 'Giao pin 100W tại quầy',
+      staff_return: 'Thu hồi pin 100W tại quầy',
+      staff_swap: 'Đổi pin 100W tại quầy',
+      staff_restock: 'Bổ sung tồn kho quầy',
+      restock_counter: 'Bổ sung tồn kho quầy',
+      get_admin_overview: 'Tổng quan hạ tầng toàn trường',
+      list_admin_buildings: 'Quản lý tòa nhà',
+      list_admin_reports: 'Danh sách báo cáo sự cố',
+      get_ai_router_status: 'Trạng thái 9Router & RTK',
+      get_ai_usage_summary: 'Thống kê lưu lượng AI',
+      triage_admin_report: 'Xử lý báo cáo ổ cắm',
+      toggle_admin_building: 'Cập nhật trạng thái tòa nhà',
+    },
+    toolLabelFallback: 'Dữ liệu hệ thống Hust Power',
+    actionTitles: {
+      create_hold_5m: 'Giữ pin dự phòng 100W (5 phút)',
+      create_quick_hold: 'Giữ pin dự phòng 100W (5 phút)',
+      cancel_hold: 'Hủy phiếu giữ pin 5 phút',
+      check_in_desk: 'Nhận chỗ bàn có ổ điện',
+      leave_desk: 'Rời chỗ bàn học hiện tại',
+      extend_loan: 'Gia hạn thời gian mượn pin 100W',
+      report_desk_issue: 'Gửi báo cáo tình trạng bàn học',
+      staff_checkout: 'Xác nhận giao pin 100W cho sinh viên',
+      staff_return: 'Xác nhận thu hồi pin 100W tại quầy',
+      staff_swap: 'Xác nhận đổi pin dự phòng 100W',
+      staff_restock: 'Cập nhật tồn kho pin tại quầy',
+      restock_counter: 'Cập nhật tồn kho pin tại quầy',
+      triage_admin_report: 'Xác nhận xử lý báo cáo ổ cắm',
+      toggle_admin_building: 'Cập nhật bật/tắt tòa nhà PowerLink',
+    },
     actionCardTitle: 'Xác nhận thao tác hệ thống',
     actionConfirmButton: 'Xác nhận thực hiện',
     actionConfirmingButton: 'Đang thực hiện...',
@@ -1187,6 +1410,52 @@ export const vi: TranslationDictionary = {
       EXPIRED: 'Đã hết hạn',
     },
     actionExpiresAt: (timeText) => `Hiệu lực đến ${timeText}`,
+    holdStatuses: {
+      HELD: 'Đang giữ chỗ',
+      CONVERTED: 'Đã nhận pin',
+      CANCELLED: 'Đã hủy',
+      EXPIRED: 'Hết hạn',
+    },
+    holdCardTitle: 'Phiếu giữ pin 100W',
+    holdCardOpenQrButton: 'Mở mã QR',
+    holdCardViewStatusButton: 'Xem trạng thái',
+    holdCardRemaining: (mmss) => `Còn ${mmss}`,
+    holdCardExpiredShort: 'Đã hết hạn',
+    loanCardTitle: 'Lượt mượn pin 100W',
+    loanCardRemaining: (hhmmss) => `Còn ${hhmmss}`,
+    loanCardExpiringReminder: (minutesLeft) =>
+      `Sắp đến hạn trả (còn khoảng ${minutesLeft} phút). Vui lòng chuẩn bị trả pin hoặc gia hạn khi đủ điều kiện.`,
+    loanCardExtendConfirmPrompt: (minutes, counterCode) =>
+      `Xác nhận gia hạn thêm ${minutes} phút cho lượt mượn tại quầy ${counterCode}?`,
+    loanCardExtendConfirmButton: 'Xác nhận gia hạn',
+    loanCardExtendCancelButton: 'Không gia hạn',
+    loanCardExtendSuccess: (minutes, counterCode) =>
+      `Đã gia hạn thêm ${minutes} phút cho lượt mượn pin tại quầy ${counterCode}.`,
+    loanCardExtendWindowHint: (windowMinutes) =>
+      `Gia hạn mở khi còn từ ${windowMinutes} phút trở xuống.`,
+    followUpSuggestionsTitle: 'Hỏi tiếp nhanh',
+    followUpSuggestions: {
+      ANONYMOUS: [
+        'Xem tồn kho pin 100W tại 5 quầy',
+        'Tìm phòng trống ổ cắm ở tòa D4',
+      ],
+      ROLE_STUDENT: [
+        'Giữ 1 pin 100W ở quầy gần nhất',
+        'Tìm phòng học gần đây còn ổ cắm trống',
+      ],
+      ROLE_STAFF: [
+        'Xem danh sách phiếu giữ chỗ chờ quét QR',
+        'Kiểm tra tồn kho 5 quầy hiện tại',
+      ],
+      ROLE_ADMIN: [
+        'Xem báo cáo sự cố ổ cắm đang mở',
+        'Kiểm tra lượt mượn quá hạn toàn trường',
+      ],
+    },
+    holdFollowUpSuggestions: [
+      'Tìm phòng học có ổ cắm trống gần đây',
+      'Kiểm tra bàn học tôi đang ngồi',
+    ],
     signInCta: 'Đăng nhập ngay',
     guestPromptHint: 'Đăng nhập bằng tài khoản sinh viên để lưu lịch sử và dùng bot đặt pin tự động.',
     authSecretMismatchDiagnostic:

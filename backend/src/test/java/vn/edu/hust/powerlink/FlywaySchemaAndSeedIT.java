@@ -26,6 +26,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.client.RestTestClient;
+import org.springframework.transaction.support.TransactionTemplate;
 import vn.edu.hust.powerlink.config.CacheNames;
 import vn.edu.hust.powerlink.support.PostgresTestcontainersConfig;
 
@@ -57,6 +58,9 @@ class FlywaySchemaAndSeedIT {
     @Autowired
     private DataSource dataSource;
 
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+
     @Test
     void healthAndActuatorReportUpAgainstPostgres187() {
         restTestClient.get().uri("/api/health")
@@ -85,12 +89,21 @@ class FlywaySchemaAndSeedIT {
                 String.class
         );
         assertThat(tables).contains(
-                "app_users", "buildings", "rooms", "desks", "outlet_ports", "class_shifts",
+                "app_users", "buildings", "building_floors", "rooms", "desks", "outlet_ports", "class_shifts",
                 "desk_sessions", "desk_reports", "lending_counters", "battery_units",
                 "power_holds", "power_loans", "password_reset_tokens", "email_verification_tokens",
                 "staff_users", "user_refresh_tokens", "ai_config", "ai_conversations",
-                "ai_messages", "ai_usage_logs", "rtk_stats"
+                "ai_messages", "ai_usage_logs", "rtk_stats",
+                "room_cameras", "vision_desk_states", "vision_audit_events"
         ).doesNotContain(LEGACY_PENDING_TABLE);
+
+        List<String> aiMessageColumns = jdbcTemplate.queryForList(
+                "SELECT column_name FROM information_schema.columns "
+                        + "WHERE table_schema = 'public' AND table_name = 'ai_messages' "
+                        + "ORDER BY ordinal_position",
+                String.class
+        );
+        assertThat(aiMessageColumns).contains("cards");
 
         List<String> appUserColumns = jdbcTemplate.queryForList(
                 "SELECT column_name FROM information_schema.columns "
@@ -144,28 +157,66 @@ class FlywaySchemaAndSeedIT {
         assertThat(buildingCount).isEqualTo(14);
         assertThat(enabledBuildingCount).isEqualTo(4);
         assertThat(shiftCount).isEqualTo(5);
-        assertThat(roomCount).isEqualTo(127);
+        assertThat(roomCount).isEqualTo(310);
         assertThat(counterCount).isEqualTo(5);
 
         Integer originalRooms = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM rooms WHERE is_estimated = FALSE", Integer.class);
         Integer estimatedRooms = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM rooms WHERE is_estimated = TRUE", Integer.class);
+        Integer viewOnlyRooms = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms WHERE view_only = TRUE", Integer.class);
+        Integer buildingFloorsCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM building_floors", Integer.class);
+        Integer d6Floors = jdbcTemplate.queryForObject(
+                "SELECT floor_count FROM buildings WHERE code = 'D6'", Integer.class);
         assertThat(originalRooms).isEqualTo(17);
-        assertThat(estimatedRooms).isEqualTo(110);
+        assertThat(estimatedRooms).isEqualTo(293);
+        assertThat(viewOnlyRooms).isEqualTo(183);
+        assertThat(buildingFloorsCount).isEqualTo(86);
+        assertThat(d6Floors).isEqualTo(4);
+
+        Map<String, Integer> expectedRoomsByBuilding = Map.ofEntries(
+                Map.entry("D9", 37),
+                Map.entry("D4", 28),
+                Map.entry("TC", 43),
+                Map.entry("TQB", 19),
+                Map.entry("C1", 32),
+                Map.entry("C2", 5),
+                Map.entry("C7", 6),
+                Map.entry("D3", 14),
+                Map.entry("D3-5", 8),
+                Map.entry("D5", 18),
+                Map.entry("D6", 20),
+                Map.entry("D7", 26),
+                Map.entry("D8", 32),
+                Map.entry("B1", 22)
+        );
+        expectedRoomsByBuilding.forEach((bCode, expected) -> assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = ?",
+                Integer.class,
+                bCode
+        )).isEqualTo(expected));
 
         assertThat(jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'D9'",
-                Integer.class)).isEqualTo(37);
+                "SELECT COUNT(*) FROM rooms WHERE code = 'C7-E301'", Integer.class
+        )).isZero();
         assertThat(jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'D4'",
-                Integer.class)).isEqualTo(28);
+                "SELECT COUNT(*) FROM desks d JOIN rooms r ON r.id = d.room_id WHERE r.view_only = TRUE",
+                Integer.class
+        )).isZero();
         assertThat(jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'TC'",
-                Integer.class)).isEqualTo(43);
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM rooms r JOIN buildings b ON b.id = r.building_id WHERE b.code = 'TQB'",
-                Integer.class)).isEqualTo(19);
+                """
+                SELECT COUNT(*)
+                FROM building_floors bf
+                WHERE bf.has_verified_rooms <> EXISTS (
+                    SELECT 1 FROM rooms r
+                    WHERE r.building_id = bf.building_id
+                      AND r.floor_number = bf.floor_number
+                )
+                """,
+                Integer.class
+        )).isZero();
 
         String d9Zone = jdbcTemplate.queryForObject(
                 "SELECT zone FROM buildings WHERE code = 'D9'", String.class);
@@ -265,117 +316,189 @@ class FlywaySchemaAndSeedIT {
     }
 
     @Test
-    void flywayTwoFolderHistoryAndConsolidatedDeltasMatchContract() {
-        List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
-                "SELECT version, script, checksum, success FROM flyway_schema_history ORDER BY installed_rank"
-        );
-        assertThat(historyRows).hasSize(17);
-        assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
-                .containsExactly(
-                        "1", "2", "3", "5", "6", "7", "9", "10", "11",
-                        "13", "14", "15", "17", "18", "19", "21", "22"
-                );
-        assertThat(historyRows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
-        assertThat(String.valueOf(historyRows.get(8).get("script")))
-                .endsWith("V11__r19_profile_and_lending_duration.sql");
-        assertThat(String.valueOf(historyRows.get(9).get("script")))
-                .endsWith("V13__email_verification_and_" + LEGACY_OIDC_SLUG + "_oidc.sql");
-        assertThat(String.valueOf(historyRows.get(10).get("script")))
-                .endsWith("V14__backfill_verified_and_migrate_google_users.sql");
-        assertThat(String.valueOf(historyRows.get(11).get("script")))
-                .endsWith("V15__validate_constraint_and_" + LEGACY_OIDC_SLUG + "_pending.sql");
-        assertThat(String.valueOf(historyRows.get(12).get("script")))
-                .endsWith("V17__" + LEGACY_OIDC_SLUG + "_pending_challenge_state.sql");
-        assertThat(String.valueOf(historyRows.get(13).get("script")))
-                .endsWith("V18__cleanup_" + LEGACY_OIDC_SLUG + "_auth_data.sql");
-        assertThat(String.valueOf(historyRows.get(14).get("script")))
-                .endsWith("V19__drop_" + LEGACY_OIDC_SLUG + "_auth_schema.sql");
-        assertThat(String.valueOf(historyRows.get(15).get("script")))
-                .endsWith("V21__add_room_estimated_flag.sql");
-        assertThat(String.valueOf(historyRows.get(16).get("script")))
-                .endsWith("V22__complete_hust_rooms_d9_d4_tc_tqb.sql");
-        assertThat(historyRows.get(8).get("checksum")).isNotNull();
-        log.info("V11_FLYWAY_CHECKSUM={}", historyRows.get(8).get("checksum"));
+    void flywayTwoFolderHistoryAndConsolidatedDeltasMatchContract() throws SQLException {
+        // Verify pure Flyway two-folder DDL+seed contract in an isolated fresh schema first so
+        // this test never depends on shared-DB class order, then check public as a leak canary.
+        assertIsolatedFreshSchemaContract();
+        assertTwoFolderMigrationContract(ContractSchema.PUBLIC);
+    }
 
-        Boolean authProviderConstraintValidated = jdbcTemplate.queryForObject(
-                """
-                SELECT c.convalidated
-                FROM pg_constraint c
-                JOIN pg_class t ON t.oid = c.conrelid
-                JOIN pg_namespace n ON n.oid = t.relnamespace
-                WHERE n.nspname = 'public'
-                  AND t.relname = 'app_users'
-                  AND c.conname = 'chk_app_users_auth_provider'
-                """,
-                Boolean.class
-        );
-        assertThat(authProviderConstraintValidated).isTrue();
-        String authProviderCheckDef = jdbcTemplate.queryForObject(
-                """
-                SELECT pg_get_constraintdef(c.oid)
-                FROM pg_constraint c
-                JOIN pg_class t ON t.oid = c.conrelid
-                JOIN pg_namespace n ON n.oid = t.relnamespace
-                WHERE n.nspname = 'public'
-                  AND t.relname = 'app_users'
-                  AND c.conname = 'chk_app_users_auth_provider'
-                """,
-                String.class
-        );
-        assertThat(authProviderCheckDef).contains("'LOCAL'").doesNotContain(LEGACY_PROVIDER_UPPER);
+    private void assertIsolatedFreshSchemaContract() throws SQLException {
+        recreateFreshContractSchema();
+        try {
+            Flyway freshContractFlyway = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(ContractSchema.FRESH_ISOLATED.getSchemaName())
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .load();
+            freshContractFlyway.migrate();
+            freshContractFlyway.validate();
+            assertTwoFolderMigrationContract(ContractSchema.FRESH_ISOLATED);
+        } finally {
+            dropFreshContractSchema();
+        }
+    }
 
-        Integer unverifiedSeedUsers = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM app_users WHERE email_verified = FALSE",
-                Integer.class
-        );
-        assertThat(unverifiedSeedUsers).isZero();
+    private void assertTwoFolderMigrationContract(ContractSchema schema) {
+        transactionTemplate.executeWithoutResult(status -> {
+            if (schema == ContractSchema.FRESH_ISOLATED) {
+                jdbcTemplate.execute("SET LOCAL search_path TO r28f_fresh_contract_it");
+            } else {
+                jdbcTemplate.execute("SET LOCAL search_path TO public");
+            }
 
-        Map<String, Object> settings = jdbcTemplate.queryForMap(
-                "SELECT allow_walk_in_unregistered_checkout, max_loan_duration_minutes, "
-                        + "loan_reminder_minutes, extension_window_minutes "
-                        + "FROM lending_settings WHERE id = 1"
-        );
-        assertThat(settings.get("allow_walk_in_unregistered_checkout")).isEqualTo(Boolean.FALSE);
-        assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
-        assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
-        assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT email FROM app_users WHERE username = 'admin_hust'",
-                String.class
-        )).isEqualTo("admin@hustpower.id.vn");
+            List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
+                    "SELECT version, script, checksum, success FROM flyway_schema_history ORDER BY installed_rank"
+            );
+            assertThat(historyRows).hasSize(23);
+            assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
+                    .containsExactly(
+                            "1", "2", "3", "5", "6", "7", "9", "10", "11",
+                            "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30"
+                    );
+            assertThat(historyRows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
+            assertThat(String.valueOf(historyRows.get(8).get("script")))
+                    .endsWith("V11__r19_profile_and_lending_duration.sql");
+            assertThat(String.valueOf(historyRows.get(9).get("script")))
+                    .endsWith("V13__email_verification_and_" + LEGACY_OIDC_SLUG + "_oidc.sql");
+            assertThat(String.valueOf(historyRows.get(10).get("script")))
+                    .endsWith("V14__backfill_verified_and_migrate_google_users.sql");
+            assertThat(String.valueOf(historyRows.get(11).get("script")))
+                    .endsWith("V15__validate_constraint_and_" + LEGACY_OIDC_SLUG + "_pending.sql");
+            assertThat(String.valueOf(historyRows.get(12).get("script")))
+                    .endsWith("V17__" + LEGACY_OIDC_SLUG + "_pending_challenge_state.sql");
+            assertThat(String.valueOf(historyRows.get(13).get("script")))
+                    .endsWith("V18__cleanup_" + LEGACY_OIDC_SLUG + "_auth_data.sql");
+            assertThat(String.valueOf(historyRows.get(14).get("script")))
+                    .endsWith("V19__drop_" + LEGACY_OIDC_SLUG + "_auth_schema.sql");
+            assertThat(String.valueOf(historyRows.get(15).get("script")))
+                    .endsWith("V21__add_room_estimated_flag.sql");
+            assertThat(String.valueOf(historyRows.get(16).get("script")))
+                    .endsWith("V22__complete_hust_rooms_d9_d4_tc_tqb.sql");
+            assertThat(String.valueOf(historyRows.get(17).get("script")))
+                    .endsWith("V23__r27_building_floors_and_ai_cards.sql");
+            assertThat(String.valueOf(historyRows.get(18).get("script")))
+                    .endsWith("V24__r27_contextual_building_floors.sql");
+            assertThat(String.valueOf(historyRows.get(19).get("script")))
+                    .endsWith("V25__r28_vision_cameras_and_desk_state.sql");
+            assertThat(String.valueOf(historyRows.get(20).get("script")))
+                    .endsWith("V26__r28_demo_camera_seed.sql");
+            assertThat(String.valueOf(historyRows.get(21).get("script")))
+                    .endsWith("V28__r28b_airc004_demo_notice.sql");
+            assertThat(String.valueOf(historyRows.get(22).get("script")))
+                    .endsWith("V30__r28c_airc029_demo_notice.sql");
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM room_cameras rc JOIN rooms r ON r.id = rc.room_id "
+                            + "WHERE r.code = 'D4-201' AND rc.source_kind = 'DEMO' AND rc.enabled = TRUE",
+                    Integer.class
+            )).isEqualTo(1);
+            Map<String, Object> d4201Cam = jdbcTemplate.queryForMap(
+                    "SELECT loop_duration_ms, notice_text_vi, notice_text_en, notice_text_ja "
+                            + "FROM room_cameras WHERE camera_code = 'CAM-D4-201'"
+            );
+            assertThat(d4201Cam.get("loop_duration_ms")).isEqualTo(116000L);
+            assertThat(String.valueOf(d4201Cam.get("notice_text_vi")))
+                    .startsWith("Video minh họa")
+                    .contains("AIRC-SMARTCLASS, CC BY 4.0");
+            assertThat(String.valueOf(d4201Cam.get("notice_text_en")))
+                    .contains("NOT a HUST camera")
+                    .contains("AIRC-SMARTCLASS, CC BY 4.0");
+            assertThat(String.valueOf(d4201Cam.get("notice_text_ja")))
+                    .contains("HUSTのカメラではありません")
+                    .contains("AIRC-SMARTCLASS, CC BY 4.0");
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM vision_desk_states",
+                    Integer.class
+            )).isEqualTo(10);
+            assertThat(historyRows.get(8).get("checksum")).isNotNull();
+            log.info(
+                    "V11_FLYWAY_CHECKSUM_SCHEMA={} VALUE={}",
+                    schema.getSchemaName(),
+                    historyRows.get(8).get("checksum")
+            );
 
-        Boolean guestChatEnabled = jdbcTemplate.queryForObject(
-                "SELECT guest_chat_enabled FROM ai_config WHERE id = 1",
-                Boolean.class
-        );
-        assertThat(guestChatEnabled).isFalse();
+            Boolean authProviderConstraintValidated = jdbcTemplate.queryForObject(
+                    """
+                    SELECT c.convalidated
+                    FROM pg_constraint c
+                    JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    WHERE n.nspname = ?
+                      AND t.relname = 'app_users'
+                      AND c.conname = 'chk_app_users_auth_provider'
+                    """,
+                    Boolean.class,
+                    schema.getSchemaName()
+            );
+            assertThat(authProviderConstraintValidated).isTrue();
+            String authProviderCheckDef = jdbcTemplate.queryForObject(
+                    """
+                    SELECT pg_get_constraintdef(c.oid)
+                    FROM pg_constraint c
+                    JOIN pg_class t ON t.oid = c.conrelid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    WHERE n.nspname = ?
+                      AND t.relname = 'app_users'
+                      AND c.conname = 'chk_app_users_auth_provider'
+                    """,
+                    String.class,
+                    schema.getSchemaName()
+            );
+            assertThat(authProviderCheckDef).contains("'LOCAL'").doesNotContain(LEGACY_PROVIDER_UPPER);
 
-        Integer missingCordRecommendations = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM desks "
-                        + "WHERE zone = 'CENTER_NO_OUTLET' AND extension_cord_recommended = FALSE",
-                Integer.class
-        );
-        assertThat(missingCordRecommendations).isZero();
+            Integer unverifiedSeedUsers = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM app_users WHERE email_verified = FALSE",
+                    Integer.class
+            );
+            assertThat(unverifiedSeedUsers).isZero();
 
-        Integer unchargedAvailableBatteries = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM battery_units "
-                        + "WHERE status = 'AVAILABLE' AND charge_percent <> 100",
-                Integer.class
-        );
-        assertThat(unchargedAvailableBatteries).isZero();
+            Map<String, Object> settings = jdbcTemplate.queryForMap(
+                    "SELECT allow_walk_in_unregistered_checkout, max_loan_duration_minutes, "
+                            + "loan_reminder_minutes, extension_window_minutes "
+                            + "FROM lending_settings WHERE id = 1"
+            );
+            assertThat(settings.get("allow_walk_in_unregistered_checkout")).isEqualTo(Boolean.FALSE);
+            assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
+            assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
+            assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT email FROM app_users WHERE username = 'admin_hust'",
+                    String.class
+            )).isEqualTo("admin@hustpower.id.vn");
 
-        Integer tqbT4AvailableBatteries = jdbcTemplate.queryForObject(
-                "SELECT available_batteries FROM lending_counters WHERE code = 'TQB-T4'",
-                Integer.class
-        );
-        assertThat(tqbT4AvailableBatteries).isZero();
+            Boolean guestChatEnabled = jdbcTemplate.queryForObject(
+                    "SELECT guest_chat_enabled FROM ai_config WHERE id = 1",
+                    Boolean.class
+            );
+            assertThat(guestChatEnabled).isFalse();
 
-        Integer holdCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_holds", Integer.class);
-        Integer loanCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_loans", Integer.class);
-        Integer reportCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM desk_reports", Integer.class);
-        assertThat(holdCount).isEqualTo(3);
-        assertThat(loanCount).isEqualTo(4);
-        assertThat(reportCount).isEqualTo(4);
+            Integer missingCordRecommendations = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM desks "
+                            + "WHERE zone = 'CENTER_NO_OUTLET' AND extension_cord_recommended = FALSE",
+                    Integer.class
+            );
+            assertThat(missingCordRecommendations).isZero();
+
+            Integer unchargedAvailableBatteries = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM battery_units "
+                            + "WHERE status = 'AVAILABLE' AND charge_percent <> 100",
+                    Integer.class
+            );
+            assertThat(unchargedAvailableBatteries).isZero();
+
+            Integer tqbT4AvailableBatteries = jdbcTemplate.queryForObject(
+                    "SELECT available_batteries FROM lending_counters WHERE code = 'TQB-T4'",
+                    Integer.class
+            );
+            assertThat(tqbT4AvailableBatteries).isZero();
+
+            Integer holdCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_holds", Integer.class);
+            Integer loanCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_loans", Integer.class);
+            Integer reportCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM desk_reports", Integer.class);
+            assertThat(holdCount).isEqualTo(3);
+            assertThat(loanCount).isEqualTo(4);
+            assertThat(reportCount).isEqualTo(4);
+        });
     }
 
     @AfterEach
@@ -632,6 +755,71 @@ class FlywaySchemaAndSeedIT {
     @Test
     void upgradedV17ToV19MigratesExternalUsersToLocalAndDropsLegacySchema() throws SQLException {
         verifyUpgradedV17ToV19();
+    }
+
+    @Test
+    void upgradedV22ToV24MigratesBuildingFloorsContextualRoomsAndAiCardsCleanly() throws SQLException {
+        verifyUpgradedV22ToV24();
+    }
+
+    private void verifyUpgradedV22ToV24() throws SQLException {
+        final String upgradeSchema = "r27_v22_upgrade_it";
+        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            stmt.execute("CREATE SCHEMA " + upgradeSchema);
+        }
+        try {
+            Flyway preR27 = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .target("22")
+                    .load();
+            preR27.migrate();
+
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM " + upgradeSchema + ".rooms", Integer.class
+            )).isEqualTo(127);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT floor_count FROM " + upgradeSchema + ".buildings WHERE code = 'D6'", Integer.class
+            )).isEqualTo(5);
+
+            Flyway r27Upgrade = Flyway.configure()
+                    .dataSource(dataSource)
+                    .schemas(upgradeSchema)
+                    .locations("classpath:db/migration/schema", "classpath:db/migration/seed")
+                    .load();
+            r27Upgrade.migrate();
+            r27Upgrade.validate();
+
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM " + upgradeSchema + ".rooms", Integer.class
+            )).isEqualTo(310);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM " + upgradeSchema + ".rooms WHERE view_only = TRUE", Integer.class
+            )).isEqualTo(183);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM " + upgradeSchema + ".building_floors", Integer.class
+            )).isEqualTo(86);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT floor_count FROM " + upgradeSchema + ".buildings WHERE code = 'D6'", Integer.class
+            )).isEqualTo(4);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM " + upgradeSchema
+                            + ".rooms WHERE code = 'C7-614M' AND capacity_seats IS NULL",
+                    Integer.class
+            )).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForList(
+                    "SELECT column_name FROM information_schema.columns "
+                            + "WHERE table_schema = ? AND table_name = 'ai_messages'",
+                    String.class,
+                    upgradeSchema
+            )).contains("cards");
+        } finally {
+            try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+            }
+        }
     }
 
     private void verifyUpgradedV17ToV19() throws SQLException {
@@ -993,6 +1181,19 @@ class FlywaySchemaAndSeedIT {
         }
     }
 
+    private void recreateFreshContractSchema() throws SQLException {
+        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS r28f_fresh_contract_it CASCADE");
+            stmt.execute("CREATE SCHEMA r28f_fresh_contract_it");
+        }
+    }
+
+    private void dropFreshContractSchema() throws SQLException {
+        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS r28f_fresh_contract_it CASCADE");
+        }
+    }
+
     private void recreateV7UpgradeSchema() throws SQLException {
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute("DROP SCHEMA IF EXISTS r14_v7_upgrade_it CASCADE");
@@ -1015,14 +1216,37 @@ class FlywaySchemaAndSeedIT {
                 CacheNames.COUNTERS
         );
 
-        String first = cacheSmokeBean.loadValue("D9");
-        String second = cacheSmokeBean.loadValue("D9");
-        assertThat(first).isEqualTo("D9-1");
-        assertThat(second).isEqualTo("D9-1");
+        verifyCaffeineCacheableAndEvictRoundTrip();
+    }
 
-        cacheSmokeBean.evictValue("D9");
-        String third = cacheSmokeBean.loadValue("D9");
-        assertThat(third).isEqualTo("D9-2");
+    private void verifyCaffeineCacheableAndEvictRoundTrip() {
+        try {
+            String first = cacheSmokeBean.loadValue("D9");
+            String second = cacheSmokeBean.loadValue("D9");
+            assertThat(first).isEqualTo("D9-1");
+            assertThat(second).isEqualTo("D9-1");
+
+            cacheSmokeBean.evictValue("D9");
+            String third = cacheSmokeBean.loadValue("D9");
+            assertThat(third).isEqualTo("D9-2");
+        } finally {
+            cacheSmokeBean.evictValue("D9");
+        }
+    }
+
+    private enum ContractSchema {
+        PUBLIC("public"),
+        FRESH_ISOLATED("r28f_fresh_contract_it");
+
+        private final String schemaName;
+
+        ContractSchema(String schemaName) {
+            this.schemaName = schemaName;
+        }
+
+        String getSchemaName() {
+            return schemaName;
+        }
     }
 
     @TestConfiguration(proxyBeanMethods = false)

@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -22,6 +23,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import vn.edu.hust.powerlink.common.exception.ProblemResponseWriter;
 import vn.edu.hust.powerlink.common.validation.StudentCodeValidator;
 import vn.edu.hust.powerlink.config.PowerlinkRateLimitProperties;
+import vn.edu.hust.powerlink.vision.VisionHmacAuthFilter;
+import vn.edu.hust.powerlink.vision.VisionPaths;
 
 public class RateLimitFilter extends OncePerRequestFilter {
 
@@ -45,6 +48,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final String KEY_IP_SEP = ":ip:";
     private static final String KEY_STU_SEP = ":stu:";
     private static final String KEY_USR_SEP = ":usr:";
+    private static final String KEY_CAM_SEP = ":cam:";
+    private static final Pattern SAFE_CAMERA_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,32}$");
     private static final String UNKNOWN_IP = "unknown";
 
     private final PowerlinkRateLimitProperties properties;
@@ -84,6 +89,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
             // SSE stream capacity and abuse bounds are enforced per student by StudentLendingEventBroker.
             return true;
         }
+        if (VisionPaths.isRoomEventsPath(uri) && HttpMethod.GET.matches(request.getMethod())) {
+            // Room SSE stream capacity is enforced by RoomVisionEventBroker.
+            return true;
+        }
         return uri == null
                 || "/api/health".equals(uri)
                 || "/actuator/health".equals(uri)
@@ -99,6 +108,21 @@ public class RateLimitFilter extends OncePerRequestFilter {
         String clientIp = request.getRemoteAddr() == null ? UNKNOWN_IP : request.getRemoteAddr();
         String uri = request.getRequestURI();
         String method = request.getMethod();
+
+        if (VisionPaths.isInternalVisionPath(uri)) {
+            String rawCam = request.getHeader(VisionHmacAuthFilter.HEADER_CAMERA_CODE);
+            String visionKey = (rawCam != null && SAFE_CAMERA_KEY_PATTERN.matcher(rawCam.trim()).matches())
+                    ? BucketGroup.VISION_INTERNAL.name() + KEY_CAM_SEP + rawCam.trim()
+                    : BucketGroup.VISION_INTERNAL.name() + KEY_IP_SEP + clientIp;
+            ConsumptionProbe visionProbe = consume(visionKey, BucketGroup.VISION_INTERNAL);
+            if (!visionProbe.isConsumed()) {
+                rejectRateLimited(response, request, visionProbe);
+                return;
+            }
+            response.setHeader(HEADER_RATE_LIMIT_REMAINING, Long.toString(visionProbe.getRemainingTokens()));
+            filterChain.doFilter(request, response);
+            return;
+        }
 
         if (uri != null && uri.startsWith(AUTH_PREFIX)
                 && !(AUTH_ME_PATH.equals(uri) && HttpMethod.GET.matches(method))
@@ -298,6 +322,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
                     properties.readRefillTokens(),
                     properties.readRefillSeconds()
             );
+            case VISION_INTERNAL -> buildConfig(
+                    properties.effectiveVisionInternalCapacity(),
+                    properties.effectiveVisionInternalRefillTokens(),
+                    properties.effectiveVisionInternalRefillSeconds()
+            );
         };
     }
 
@@ -338,6 +367,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         WRITE_IP,
         STAFF_WRITE,
         STAFF_LOOKUP,
-        READ
+        READ,
+        VISION_INTERNAL
     }
 }

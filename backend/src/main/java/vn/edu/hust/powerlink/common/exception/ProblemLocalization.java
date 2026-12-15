@@ -288,6 +288,14 @@ final class ProblemLocalization {
                     "The uploaded avatar file must not exceed 2 MB.",
                     "アップロードするアバター画像は2MB以下にしてください。"
             )),
+            Map.entry("VISION_STREAM_UNAVAILABLE", new LocalizedCopy(
+                    "Luồng camera phòng tạm thời không khả dụng",
+                    "Room camera stream unavailable",
+                    "教室カメラストリームは利用できません",
+                    "Camera mô phỏng đang tắt, ngoại tuyến hoặc nguồn không phải chế độ thử nghiệm.",
+                    "The room camera stream is disabled, offline, or refused by fail-closed policy.",
+                    "教室カメラストリームは無効・オフライン、またはフェイルクローズにより停止中です。"
+            )),
             Map.entry("INTERNAL_ERROR", DEFAULT_COPY)
     );
 

@@ -9,6 +9,7 @@ import {
   createSpatialTextureBundle,
   createStreetBannerTexture,
   mountCanvasTextureWithFontRefresh,
+  truncateCanvasTextWithEllipsis,
 } from './spatialTextures';
 
 afterEach(() => {
@@ -401,7 +402,7 @@ describe('spatialTextures', () => {
     }
   });
 
-  it('R24 S5: creates 512x256 non-mipmapped floor sign textures with 132px bold font and crisp pill stroke', () => {
+  it('R24 S5 / R27b T1: creates 512x256 non-mipmapped floor sign textures with 170px bold font and crisp pill stroke', () => {
     const fonts: string[] = [];
     const fillTextCalls: Array<{ text: string; x: number; y: number; maxWidth?: number }> = [];
     const mockCtx = {
@@ -421,7 +422,7 @@ describe('spatialTextures', () => {
     expect(FLOOR_SIGN_WIDTH).toBe(512);
     expect(FLOOR_SIGN_HEIGHT).toBe(256);
 
-    for (const label of ['T1', 'F1', '1F'] as const) {
+    for (const label of ['T1', 'F1', '1F', 'T11'] as const) {
       const tex = createFloorSignTexture(
         label,
         'rgb(255,255,255)',
@@ -440,11 +441,46 @@ describe('spatialTextures', () => {
       tex?.dispose();
     }
 
-    expect(fonts.every((f) => /800 132px/.test(f))).toBe(true);
+    expect(fonts.every((f) => /800 196px/.test(f))).toBe(true);
     expect(fillTextCalls).toEqual([
       { text: 'T1', x: 256, y: 128, maxWidth: 440 },
       { text: 'F1', x: 256, y: 128, maxWidth: 440 },
       { text: '1F', x: 256, y: 128, maxWidth: 440 },
+      { text: 'T11', x: 256, y: 128, maxWidth: 440 },
     ]);
+  });
+
+  it('R27b T1: truncateCanvasTextWithEllipsis handles vi diacritics, en, and ja CJK cleanly', () => {
+    const mockCtx = {
+      measureText: vi.fn((text: string) => ({
+        width: Array.from(text).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e00 ? 24 : 14), 0),
+      })),
+    } as unknown as CanvasRenderingContext2D;
+
+    expect(truncateCanvasTextWithEllipsis(mockCtx, '  D9-306  ', 200)).toBe('D9-306');
+
+    const viTrunc = truncateCanvasTextWithEllipsis(
+      mockCtx,
+      'Giảng đường & Phòng học tầng 3 khu vực trung tâm',
+      220,
+    );
+    expect(viTrunc.endsWith('…')).toBe(true);
+    expect(mockCtx.measureText(viTrunc).width).toBeLessThanOrEqual(220);
+
+    const enTrunc = truncateCanvasTextWithEllipsis(
+      mockCtx,
+      'Floor 3 Lecture Halls & Classrooms Central Wing',
+      220,
+    );
+    expect(enTrunc.endsWith('…')).toBe(true);
+    expect(mockCtx.measureText(enTrunc).width).toBeLessThanOrEqual(220);
+
+    const jaTrunc = truncateCanvasTextWithEllipsis(
+      mockCtx,
+      '電気電子(SEEE)・機械(SME)学部事務室および実験室',
+      240,
+    );
+    expect(jaTrunc.endsWith('…')).toBe(true);
+    expect(mockCtx.measureText(jaTrunc).width).toBeLessThanOrEqual(240);
   });
 });

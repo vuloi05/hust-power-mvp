@@ -12,6 +12,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.web.filter.ShallowEtagHeaderFilter;
+import vn.edu.hust.powerlink.vision.VisionPaths;
 
 @Configuration(proxyBeanMethods = false)
 public class WebConfig {
@@ -37,7 +38,10 @@ public class WebConfig {
         @Override
         protected boolean shouldNotFilter(HttpServletRequest request) throws ServletException {
             String uri = request.getRequestURI();
-            return STUDENT_LENDING_EVENTS_PATH.equals(uri) || super.shouldNotFilter(request);
+            return STUDENT_LENDING_EVENTS_PATH.equals(uri)
+                    || VisionPaths.isRoomEventsPath(uri)
+                    || VisionPaths.isRoomCameraStreamPath(uri)
+                    || super.shouldNotFilter(request);
         }
     }
 

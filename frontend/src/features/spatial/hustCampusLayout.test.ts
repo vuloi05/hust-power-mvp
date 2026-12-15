@@ -5,6 +5,7 @@ import { ja } from '../../i18n/ja';
 import type { DeskItem, RoomDetailItem } from './contracts';
 import {
   HUST_CAMPUS_BENCHES,
+  HUST_CAMPUS_BOUNDARY_POLYGONS,
   HUST_CAMPUS_BOUNDS,
   HUST_CAMPUS_LAMPS,
   HUST_CAMPUS_SHRUBS,
@@ -12,11 +13,15 @@ import {
   HUST_CAMPUS_ZONES,
   HUST_DEFAULT_BUILDINGS,
   HUST_GATES,
+  HUST_GATE_OPENINGS,
   HUST_LANDMARKS,
   HUST_PARKING_ZONES,
+  HUST_PERIMETER_FENCE_SEGMENTS,
+  HUST_SIDEWALK_BOLLARDS,
   HUST_SPORTS_COURTS,
   HUST_STREETS,
   HUST_URBAN_CONTEXT_BLOCKS,
+  HUST_WAYFINDING_POLES,
   buildRoomDeskGeometry,
   distancePointToSegment,
   findNearestPowerLinkBuilding,
@@ -561,5 +566,135 @@ describe('hustCampusLayout', () => {
       isContextualBuilding: true,
     });
     expect(c7Res.deskCode).toBeUndefined();
+
+    expect(normalizeRoomSearchQuery('B1-HOI-TRUONG')).toMatchObject({
+      canonicalRoomCode: 'B1-HOI-TRUONG',
+      buildingCode: 'B1',
+      floorNumber: 3,
+      isContextualBuilding: true,
+    });
+    expect(normalizeRoomSearchQuery('Hội trường B1')).toMatchObject({
+      canonicalRoomCode: 'B1-HOI-TRUONG',
+      buildingCode: 'B1',
+      floorNumber: 3,
+      isContextualBuilding: true,
+    });
+  });
+
+  it('T3 perimeter integrity: encloses all 14 buildings inside OSM boundaries, aligns gate openings with fence segments, and avoids overlaps', () => {
+    expect(HUST_CAMPUS_BOUNDARY_POLYGONS).toHaveLength(4);
+    expect(HUST_PERIMETER_FENCE_SEGMENTS.length).toBeGreaterThanOrEqual(30);
+    expect(HUST_GATE_OPENINGS.length).toBeGreaterThanOrEqual(3);
+
+    const d6 = HUST_DEFAULT_BUILDINGS.find((b) => b.code === 'D6')!;
+    expect(d6.floors).toBe(4);
+
+    // Every vertex of all 14 building footprints sits inside one of the 4 campus boundary polygons
+    for (const building of HUST_DEFAULT_BUILDINGS) {
+      const worldPoly = (building.footprintPolygon ?? []).map(
+        ([dx, dz]) => [building.mapX + dx, building.mapZ + dz] as const,
+      );
+      expect(worldPoly.length).toBeGreaterThanOrEqual(4);
+      const enclosingZone = HUST_CAMPUS_BOUNDARY_POLYGONS.find((zone) =>
+        worldPoly.every(([vx, vz]) => isPointInPolygon(vx, vz, zone.polygon)),
+      );
+      expect(enclosingZone, `${building.code} footprint must lie inside a campus boundary`).toBeDefined();
+    }
+
+    const minSegToSegDist = (
+      a: readonly [number, number],
+      b: readonly [number, number],
+      c: readonly [number, number],
+      d: readonly [number, number],
+    ): number => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let i = 0; i <= 12; i += 1) {
+        const t = i / 12;
+        best = Math.min(
+          best,
+          distancePointToSegment(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, c[0], c[1], d[0], d[1]),
+          distancePointToSegment(c[0] + (d[0] - c[0]) * t, c[1] + (d[1] - c[1]) * t, a[0], a[1], b[0], b[1]),
+        );
+      }
+      return best;
+    };
+
+    // Zero fence segment overlaps any of the 14 buildings or 5 street roadways
+    for (const seg of HUST_PERIMETER_FENCE_SEGMENTS) {
+      expect(seg.length).toBeGreaterThan(0.2);
+      for (const building of HUST_DEFAULT_BUILDINGS) {
+        const poly = (building.footprintPolygon ?? []).map(
+          ([dx, dz]) => [building.mapX + dx, building.mapZ + dz] as const,
+        );
+        for (let i = 0; i < poly.length; i += 1) {
+          const p0 = poly[i]!;
+          const p1 = poly[(i + 1) % poly.length]!;
+          expect(
+            minSegToSegDist(seg.start, seg.end, p0, p1),
+            `Fence ${seg.id} overlaps ${building.code}`,
+          ).toBeGreaterThanOrEqual(0.24);
+        }
+      }
+      for (const street of HUST_STREETS) {
+        for (let i = 0; i < street.points.length - 1; i += 1) {
+          const s0 = street.points[i]!;
+          const s1 = street.points[i + 1]!;
+          expect(
+            minSegToSegDist(seg.start, seg.end, s0, s1),
+            `Fence ${seg.id} overlaps street ${street.id}`,
+          ).toBeGreaterThanOrEqual(street.width * 0.5);
+        }
+      }
+    }
+
+    // Gate openings align with adjacent fence segment endpoints within 0.05 units
+    const endpointsMatch = (a: readonly [number, number], b: readonly [number, number]): boolean =>
+      Math.hypot(a[0] - b[0], a[1] - b[1]) <= 0.05;
+
+    for (const opening of HUST_GATE_OPENINGS) {
+      const zoneSegs = HUST_PERIMETER_FENCE_SEGMENTS.filter((s) => s.zoneId === opening.zoneId);
+      const touchesStart = zoneSegs.some(
+        (s) => endpointsMatch(s.start, opening.start) || endpointsMatch(s.end, opening.start),
+      );
+      const touchesEnd = zoneSegs.some(
+        (s) => endpointsMatch(s.start, opening.end) || endpointsMatch(s.end, opening.end),
+      );
+      expect(touchesStart, `Gate opening ${opening.id} start must align with fence`).toBe(true);
+      expect(touchesEnd, `Gate opening ${opening.id} end must align with fence`).toBe(true);
+    }
+
+    // Main 3 HUST gates sit right inside their corresponding fence openings
+    for (const gate of HUST_GATES) {
+      const opening = HUST_GATE_OPENINGS.find((o) => o.gateId === gate.id);
+      expect(opening, `Missing fence opening for ${gate.id}`).toBeDefined();
+      const dist = distancePointToSegment(
+        gate.position[0],
+        gate.position[1],
+        opening!.start[0],
+        opening!.start[1],
+        opening!.end[0],
+        opening!.end[1],
+      );
+      expect(dist, `Gate ${gate.id} misaligned from fence opening`).toBeLessThanOrEqual(1.6);
+    }
+
+    // Sidewalk bollards and wayfinding poles stay clear of buildings and street roadways
+    for (const item of [...HUST_SIDEWALK_BOLLARDS, ...HUST_WAYFINDING_POLES]) {
+      for (const b of HUST_DEFAULT_BUILDINGS) {
+        const poly = (b.footprintPolygon ?? []).map(
+          ([dx, dz]) => [b.mapX + dx, b.mapZ + dz] as const,
+        );
+        expect(isPointInPolygon(item.x, item.z, poly)).toBe(false);
+      }
+      for (const street of HUST_STREETS) {
+        for (let i = 0; i < street.points.length - 1; i += 1) {
+          const a = street.points[i]!;
+          const b = street.points[i + 1]!;
+          expect(distancePointToSegment(item.x, item.z, a[0], a[1], b[0], b[1])).toBeGreaterThanOrEqual(
+            street.width * 0.5,
+          );
+        }
+      }
+    }
   });
 });

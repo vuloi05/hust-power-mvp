@@ -3,6 +3,8 @@ import type {
   AiRole,
   BatteryUnitStatus,
   BuildingZone,
+  CameraHealthStatus,
+  DeskProvenance,
   DeskStatus,
   DeskStatusAction,
   DeskZone,
@@ -13,6 +15,7 @@ import type {
   ResolvedOrSyntheticShiftCode,
   RoomProfile,
   UserRole,
+  VisionStatus,
 } from '../api/types';
 import type { IconName, LegendStatus } from '../components/Icon';
 import type { SpatialLevel, SpatialViewMode } from '../features/spatial/contracts';
@@ -205,6 +208,7 @@ export interface TranslationDictionary {
       readonly zoomOut: string;
       readonly backToCampus: string;
       readonly backToBuilding: string;
+      readonly backToFloor: string;
       readonly floorSelectLabel: string;
       readonly floorOption: (floor: number) => string;
       readonly floorChipLabel: (floor: number) => string;
@@ -221,6 +225,9 @@ export interface TranslationDictionary {
     };
     readonly contextualCard: {
       readonly expansionNotice: string;
+      readonly viewOnlyBannerTitle: string;
+      readonly viewOnlyBannerBody: string;
+      readonly viewOnlyBadge: string;
       readonly jumpNearestButton: (buildingCode: string, distanceMeters?: number) => string;
       readonly normalizedMatchBanner: (rawQuery: string, canonicalCode: string) => string;
     };
@@ -258,7 +265,29 @@ export interface TranslationDictionary {
       readonly floorPlanLoading: string;
       readonly floorPlanError: string;
       readonly floorPlanRoomsListAria: string;
+      readonly floorPlanRoomListHeading: (floorNumber: number, roomCount: number) => string;
       readonly floorPlanOpenRoomHint: string;
+      readonly floorPlanViewOnlyHint: string;
+      readonly floorPlanUnverifiedTitle: string;
+      readonly floorPlanUnverifiedBody: (buildingCode: string, floorNumber: number) => string;
+      readonly floorPlanUnverifiedSideNotice: string;
+      readonly floorPlanRoomViewOnlyTag: string;
+      readonly floorPlanInspectRoomAction: string;
+      readonly viewOnlyRoomHeaderTag: string;
+      readonly viewOnlyRoomSourceLabel: string;
+      readonly viewOnlyRoomCapacityUnknown: string;
+      readonly viewOnlyRoomBody: string;
+      readonly stageNotFoundBuildingTitle: (buildingCode: string) => string;
+      readonly stageNotFoundBuildingBody: string;
+      readonly stageNotFoundFloorTitle: (buildingCode: string, floorInput: string) => string;
+      readonly stageNotFoundFloorBody: (maxFloors: number) => string;
+      readonly stageNotFoundRoomTitle: (roomCode: string) => string;
+      readonly stageNotFoundRoomBody: (buildingCode: string) => string;
+      readonly stageLiveCampus: string;
+      readonly stageLiveBuilding: (buildingCode: string, buildingName: string, viewOnly: boolean) => string;
+      readonly stageLiveFloor: (buildingCode: string, floorNumber: number, functionLabel: string, roomCount: number) => string;
+      readonly stageLiveFloorRoom: (buildingCode: string, floorNumber: number, roomCode: string, statusText: string) => string;
+      readonly stageLiveRoom: (roomCode: string, buildingCode: string, viewOnly: boolean) => string;
       readonly floorRoomAria: (
         code: string,
         profile: string,
@@ -266,6 +295,15 @@ export interface TranslationDictionary {
         total: number,
         noise: string,
       ) => string;
+    };
+    readonly dataSource: {
+      readonly summaryWithCapacityEstimate: (yearRange: string) => string;
+      readonly summaryGeneral: (yearRange: string) => string;
+      readonly summaryFallbackNoYear: string;
+      readonly detailsToggleLabel: string;
+      readonly detailsCloseLabel: string;
+      readonly detailsHeading: string;
+      readonly emptyBuildingFallbackNotice: string;
     };
   };
   readonly onboarding: {
@@ -291,7 +329,9 @@ export interface TranslationDictionary {
     readonly roomSearchLabel: string;
     readonly roomSearchPlaceholder: string;
     readonly roomsHeading: (count: number) => string;
-    readonly roomCapacityMeta: (seats: number, freePorts: number, totalPorts: number) => string;
+    readonly roomCapacityMeta: (seats: number | null, freePorts: number, totalPorts: number) => string;
+    readonly roomViewOnlyMeta: (seats: number | null) => string;
+    readonly viewOnlyExcludedNotice: (count: number) => string;
     readonly nearWindowBadge: string;
     readonly noiseLevels: Record<NoiseLevel, string>;
     readonly deskZones: Record<DeskZone, string>;
@@ -343,6 +383,45 @@ export interface TranslationDictionary {
     readonly guestReportPrompt: string;
     readonly estimatedBadge: string;
     readonly estimatedNote: string;
+    readonly provenances: Record<DeskProvenance, string>;
+    readonly cameraDetectedBadge: string;
+    readonly advisoryCheckedInEmptyLong: string;
+    readonly visionObservedLabel: string;
+  };
+  readonly vision: {
+    readonly openCameraButton: string;
+    readonly closeCameraButton: string;
+    readonly cameraButtonAria: (roomCode: string) => string;
+    readonly panelTitle: (roomCode: string) => string;
+    readonly demoBadge: string;
+    readonly healthBadges: Record<CameraHealthStatus, string>;
+    readonly liveBadge: string;
+    readonly playVideo: string;
+    readonly pauseVideo: string;
+    readonly showOverlay: string;
+    readonly hideOverlay: string;
+    readonly resyncClock: string;
+    readonly pipExpand: string;
+    readonly pipCollapse: string;
+    readonly sseConnected: string;
+    readonly sseReconnecting: string;
+    readonly sseFallbackPolling: string;
+    readonly loginRequiredTitle: string;
+    readonly loginRequiredBody: string;
+    readonly loginRequiredCta: string;
+    readonly unavailableTitle: string;
+    readonly unavailableBody: string;
+    readonly disabledTitle: string;
+    readonly disabledBody: string;
+    readonly offlineTitle: string;
+    readonly offlineBody: string;
+    readonly nonDemoRefusedTitle: string;
+    readonly nonDemoRefusedBody: string;
+    readonly streamLoadError: string;
+    readonly overlayLegendTitle: string;
+    readonly clockSyncMeta: (secondsText: string) => string;
+    readonly noOverlayNotice: string;
+    readonly statusLabels: Record<VisionStatus, string>;
   };
   readonly lending: {
     readonly title: string;
@@ -422,6 +501,14 @@ export interface TranslationDictionary {
     readonly qrExportSuccess: (filename: string) => string;
     readonly qrExportError: string;
     readonly qrCloseDialogAria: string;
+    readonly qrProgressAria: (mmss: string) => string;
+    readonly qrTerminalConvertedTitle: string;
+    readonly qrTerminalConvertedBody: (counterCode: string) => string;
+    readonly qrTerminalExpiredTitle: string;
+    readonly qrTerminalExpiredBody: (counterCode: string) => string;
+    readonly qrTerminalCancelledTitle: string;
+    readonly qrTerminalCancelledBody: (counterCode: string) => string;
+    readonly qrTerminalOpenLendingCta: string;
     readonly sseToastCheckedOut: (batterySerial: string, counterCode: string) => string;
     readonly sseToastHoldExpired: (counterCode: string) => string;
     readonly sseToastHoldCancelled: (counterCode: string) => string;
@@ -693,6 +780,26 @@ export interface TranslationDictionary {
       readonly emptyMessage: string;
       readonly updateSuccess: (code: string) => string;
     };
+    readonly cameras: {
+      readonly heading: string;
+      readonly subtitle: string;
+      readonly emptyMessage: string;
+      readonly roomCodeCol: string;
+      readonly cameraCodeCol: string;
+      readonly sourceCol: string;
+      readonly statusCol: string;
+      readonly actionsCol: string;
+      readonly reasonLabel: string;
+      readonly reasonPlaceholder: string;
+      readonly enableButton: string;
+      readonly disableButton: string;
+      readonly confirmAction: string;
+      readonly demoTag: string;
+      readonly authorizedTag: string;
+      readonly blurOnTag: string;
+      readonly blurOffTag: string;
+      readonly toggleSuccess: (roomCode: string, enabled: boolean) => string;
+    };
     readonly users: {
       readonly heading: string;
       readonly openCreateButton: string;
@@ -878,6 +985,12 @@ export interface TranslationDictionary {
     readonly streamingLabel: string;
     readonly toolStatusPrefix: string;
     readonly toolsUsedLabel: string;
+    readonly checkedSourcesSingle: (label: string) => string;
+    readonly checkedSourcesMultiple: (count: number, summary: string) => string;
+    readonly checkedSourcesHeading: string;
+    readonly toolLabels: Readonly<Record<string, string>>;
+    readonly toolLabelFallback: string;
+    readonly actionTitles: Readonly<Record<string, string>>;
     readonly actionCardTitle: string;
     readonly actionConfirmButton: string;
     readonly actionConfirmingButton: string;
@@ -891,6 +1004,33 @@ export interface TranslationDictionary {
       readonly EXPIRED: string;
     };
     readonly actionExpiresAt: (timeText: string) => string;
+    readonly holdStatuses: {
+      readonly HELD: string;
+      readonly CONVERTED: string;
+      readonly CANCELLED: string;
+      readonly EXPIRED: string;
+    };
+    readonly holdCardTitle: string;
+    readonly holdCardOpenQrButton: string;
+    readonly holdCardViewStatusButton: string;
+    readonly holdCardRemaining: (mmss: string) => string;
+    readonly holdCardExpiredShort: string;
+    readonly loanCardTitle: string;
+    readonly loanCardRemaining: (hhmmss: string) => string;
+    readonly loanCardExpiringReminder: (minutesLeft: number) => string;
+    readonly loanCardExtendConfirmPrompt: (minutes: 30 | 60, counterCode: string) => string;
+    readonly loanCardExtendConfirmButton: string;
+    readonly loanCardExtendCancelButton: string;
+    readonly loanCardExtendSuccess: (minutes: 30 | 60, counterCode: string) => string;
+    readonly loanCardExtendWindowHint: (windowMinutes: number) => string;
+    readonly followUpSuggestionsTitle: string;
+    readonly followUpSuggestions: {
+      readonly ANONYMOUS: readonly string[];
+      readonly ROLE_STUDENT: readonly string[];
+      readonly ROLE_STAFF: readonly string[];
+      readonly ROLE_ADMIN: readonly string[];
+    };
+    readonly holdFollowUpSuggestions: readonly string[];
     readonly signInCta: string;
     readonly guestPromptHint: string;
     readonly authSecretMismatchDiagnostic: string;

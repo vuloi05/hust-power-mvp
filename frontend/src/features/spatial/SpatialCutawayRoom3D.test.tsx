@@ -662,4 +662,48 @@ describe('Round 18 Level 2 BuildingCutaway3D & Level 3 RoomBlueprint3D Parity', 
 
     unmount();
   });
+
+  it('R27b T1: mounts D8 11F BuildingCutaway3D under StrictMode with merged static meshes, safe useFrame scaling, and deterministic disposal', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installMockCanvasContext();
+    const geomDisposeSpy = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    const matDisposeSpy = vi.spyOn(THREE.Material.prototype, 'dispose');
+
+    const palette = readSpatialThemePalette();
+    const d8Building = HUST_DEFAULT_BUILDINGS.find((b) => b.code === 'D8')!;
+    const { container, unmount } = render(
+      <StrictMode>
+        <BuildingCutaway3D
+          building={d8Building}
+          selectedFloorNumber={1}
+          onSelectFloor={vi.fn()}
+          buildingRooms={TQB_ROOMS.map((r) => ({ ...r, buildingCode: 'D8', floorNumber: 2, viewOnly: true }))}
+          buildingCounters={[]}
+          onSelectRoom={vi.fn()}
+          palette={palette}
+        />
+      </StrictMode>,
+    );
+
+    expect(container.querySelectorAll('group[name^="floor-"]')).toHaveLength(11);
+    expect(container.querySelector('mesh[name="cutaway-merged-walls"]')).not.toBeNull();
+    expect(container.querySelector('mesh[name="cutaway-merged-parapet"]')).not.toBeNull();
+    expect(container.querySelector('mesh[name="cutaway-merged-balustrades"]')).not.toBeNull();
+
+    for (const cb of frameState.callbacks) {
+      expect(() =>
+        cb(
+          {
+            clock: { elapsedTime: 0 },
+            camera: { quaternion: new THREE.Quaternion() },
+          },
+          0.016,
+        ),
+      ).not.toThrow();
+    }
+
+    unmount();
+    expect(geomDisposeSpy).toHaveBeenCalled();
+    expect(matDisposeSpy).toHaveBeenCalled();
+  });
 });

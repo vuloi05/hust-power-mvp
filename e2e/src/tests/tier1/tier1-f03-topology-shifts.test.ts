@@ -37,6 +37,7 @@ await describe("Tier 1 Feature #03 — Campus Topology & Shift-Aware Scheduling"
     assert.equal(res.status, 200);
     assert.ok(res.json);
 
+    let totalFloorMeta = 0;
     for (const building of res.json) {
       assert.ok(building.floors > 0);
       assert.ok(building.footprintW > 0);
@@ -47,6 +48,11 @@ await describe("Tier 1 Feature #03 — Campus Topology & Shift-Aware Scheduling"
       assert.ok(building.silhouetteType.trim().length > 0);
       assert.ok(building.architecturalCues.trim().length > 0);
       assertValidCueKeys(building.architecturalCueKeys, building.code);
+      assert.equal(building.viewOnly, !building.powerLinkEnabled);
+      if (building.floorFunctions) {
+        assert.equal(building.floorFunctions.length, building.floors);
+        totalFloorMeta += building.floorFunctions.length;
+      }
 
       if (building.powerLinkEnabled) {
         assert.ok(building.totalDesks > 0, `Expected totalDesks > 0 on ${building.code}`);
@@ -55,9 +61,12 @@ await describe("Tier 1 Feature #03 — Campus Topology & Shift-Aware Scheduling"
         assert.equal(building.nearbyCountersCount, 0);
       }
     }
+    const d6 = res.json.find((b) => b.code === "D6");
+    assert.equal(d6?.floors, 4);
+    assert.equal(totalFloorMeta, 86);
   });
 
-  await it("resolves buildingCode=C7 to D9 contextual guidance and clears guidance when buildingCode=D9", async () => {
+  await it("returns viewOnly rooms + D9 contextual guidance for buildingCode=C7 and clears guidance on buildingCode=D9", async () => {
     const c7Rooms = await client.getRooms({ buildingCode: "C7" });
     assert.equal(c7Rooms.status, 200);
     assert.ok(c7Rooms.json);
@@ -66,14 +75,20 @@ await describe("Tier 1 Feature #03 — Campus Topology & Shift-Aware Scheduling"
     assert.equal(c7Norm.contextualGuidance?.buildingCode, "C7");
     assert.equal(c7Norm.contextualGuidance?.nearestActiveBuildingCode, "D9");
     assert.ok(c7Norm.rooms.length >= 1);
-    assert.ok(c7Norm.rooms.every((r) => r.buildingCode === "D9"));
+    assert.ok(c7Norm.rooms.every((r) => r.buildingCode === "C7" && r.viewOnly === true));
+
+    const c7Available = await client.getRooms({ buildingCode: "C7", onlyAvailable: true });
+    assert.equal(c7Available.status, 200);
+    const c7AvailNorm = normalizeRoomsResponse(c7Available.json ?? []);
+    assert.equal(c7AvailNorm.rooms.length, 0);
+    assert.ok((c7AvailNorm.excludedViewOnlyCount ?? 0) >= 6);
 
     const d9Rooms = await client.getRooms({ buildingCode: "D9" });
     assert.equal(d9Rooms.status, 200);
     assert.ok(d9Rooms.json);
     const d9Norm = normalizeRoomsResponse(d9Rooms.json);
     assert.equal(d9Norm.contextualGuidance ?? null, null);
-    assert.ok(d9Norm.rooms.every((r) => r.buildingCode === "D9"));
+    assert.ok(d9Norm.rooms.every((r) => r.buildingCode === "D9" && r.viewOnly !== true));
   });
 
   await it("returns all 5 HUST shifts CA_1..CA_4 and SELF_STUDY in shifts/current", async () => {

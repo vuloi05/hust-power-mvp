@@ -41,9 +41,10 @@ await describe("Tier 1 Feature #12 — Final Gate Readiness & Traceability", asy
     assert.equal(roomsRes.status, 200);
     assert.ok(roomsRes.json);
     const rooms = extractRooms(roomsRes.json);
+    const activeRooms = rooms.filter((r) => r.viewOnly !== true);
     assert.ok(
-      rooms.length >= 17,
-      `Expected >= 17 seeded HUST rooms in Round R4, got ${rooms.length}`,
+      activeRooms.length >= 17,
+      `Expected >= 17 seeded PowerLink rooms in Round R4, got ${activeRooms.length}`,
     );
 
     const expectedCoreRooms = [
@@ -65,13 +66,13 @@ await describe("Tier 1 Feature #12 — Final Gate Readiness & Traceability", asy
       "D9-201",
       "TQB-302",
     ];
-    const codes = new Set(rooms.map((r) => r.code));
+    const codes = new Set(activeRooms.map((r) => r.code));
     for (const expectedCode of expectedCoreRooms) {
       assert.ok(codes.has(expectedCode), `Expected core seeded room ${expectedCode}`);
     }
 
     const countsByBuilding = new Map<string, number>();
-    for (const room of rooms) {
+    for (const room of activeRooms) {
       assert.ok(["D9", "TC", "D4", "TQB"].includes(room.buildingCode));
       countsByBuilding.set(room.buildingCode, (countsByBuilding.get(room.buildingCode) ?? 0) + 1);
       assert.ok((room.totalDesks ?? 0) >= 3);

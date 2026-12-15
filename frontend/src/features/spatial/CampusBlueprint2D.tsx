@@ -4,7 +4,11 @@ import type { CampusBuildingItem, CampusPolygon } from './contracts';
 import {
   HUST_CAMPUS_BOUNDS,
   HUST_GATES,
+  HUST_GATE_OPENINGS,
   HUST_LANDMARKS,
+  HUST_PARKING_ZONES,
+  HUST_PERIMETER_FENCE_SEGMENTS,
+  HUST_SPORTS_COURTS,
   HUST_STREETS,
   HUST_TQB_PLAZA_CENTER,
   HUST_TQB_PLAZA_POLYGON,
@@ -574,6 +578,23 @@ export function CampusBlueprint2D({
                     stroke="var(--pl-status-outlet-available-border)"
                     strokeWidth={1}
                   />
+                  {/* Football goalposts at both ends */}
+                  {[-1, 1].map((endSign) => {
+                    const goalX =
+                      stCx + endSign * toSvgSpanX(stadium.footprint[0] - 8.6) * 0.5;
+                    return (
+                      <line
+                        key={`goal-${endSign}`}
+                        x1={goalX}
+                        y1={stCy - 8}
+                        x2={goalX}
+                        y2={stCy + 8}
+                        stroke="var(--pl-text-primary)"
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                    );
+                  })}
                   <text
                     x={stCx}
                     y={stCy + 4}
@@ -585,6 +606,140 @@ export function CampusBlueprint2D({
                 </g>
               );
             })()}
+
+            {/* 3 Covered Parking Sheds */}
+            <g data-testid="campus-2d-parking-sheds">
+              {HUST_PARKING_ZONES.map((parking) => {
+                const px = toSvgX(parking.x);
+                const py = toSvgY(parking.z);
+                const pw = toSvgSpanX(parking.width);
+                const pd = toSvgSpanZ(parking.depth);
+                const rotDeg = -((parking.rotationY * 180) / Math.PI);
+                const transform =
+                  Math.abs(rotDeg) > 0.5
+                    ? `rotate(${rotDeg.toFixed(1)} ${px.toFixed(1)} ${py.toFixed(1)})`
+                    : undefined;
+                return (
+                  <g key={parking.id} data-parking-id={parking.id} transform={transform}>
+                    <rect
+                      x={px - pw * 0.5}
+                      y={py - pd * 0.5}
+                      width={pw}
+                      height={pd}
+                      rx={3}
+                      fill="var(--pl-bg-subtle)"
+                      stroke="var(--pl-border-strong)"
+                      strokeWidth={1.4}
+                    />
+                    <rect
+                      x={px - pw * 0.44}
+                      y={py - pd * 0.42}
+                      width={pw * 0.88}
+                      height={pd * 0.84}
+                      rx={2}
+                      fill="var(--pl-status-powerbank-ready-bg)"
+                      fillOpacity={0.55}
+                      stroke="var(--pl-status-powerbank-ready-border)"
+                      strokeWidth={1}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+
+            {/* 2 Sports Courts with Perimeter Enclosures */}
+            <g data-testid="campus-2d-sports-courts">
+              {HUST_SPORTS_COURTS.map((court) => {
+                const cx = toSvgX(court.x);
+                const cy = toSvgY(court.z);
+                const cw = toSvgSpanX(court.width);
+                const cd = toSvgSpanZ(court.depth);
+                const rotDeg = -((court.rotationY * 180) / Math.PI);
+                const transform =
+                  Math.abs(rotDeg) > 0.5
+                    ? `rotate(${rotDeg.toFixed(1)} ${cx.toFixed(1)} ${cy.toFixed(1)})`
+                    : undefined;
+                return (
+                  <g
+                    key={court.id}
+                    data-court-id={court.id}
+                    data-court-kind={court.kind}
+                    transform={transform}
+                  >
+                    <rect
+                      x={cx - cw * 0.5 - 2}
+                      y={cy - cd * 0.5 - 2}
+                      width={cw + 4}
+                      height={cd + 4}
+                      rx={3}
+                      fill="none"
+                      stroke="var(--pl-border-strong)"
+                      strokeWidth={1.5}
+                    />
+                    <rect
+                      x={cx - cw * 0.5}
+                      y={cy - cd * 0.5}
+                      width={cw}
+                      height={cd}
+                      rx={2}
+                      fill="var(--pl-status-powerbank-ready-bg)"
+                      stroke="var(--pl-status-powerbank-ready-border)"
+                      strokeWidth={1.2}
+                    />
+                    <line
+                      x1={cx}
+                      y1={cy - cd * 0.45}
+                      x2={cx}
+                      y2={cy + cd * 0.45}
+                      stroke="var(--pl-bg-surface)"
+                      strokeWidth={1.2}
+                    />
+                    {court.kind === 'basketball' && (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={5}
+                        fill="none"
+                        stroke="var(--pl-bg-surface)"
+                        strokeWidth={1}
+                      />
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+
+            {/* Continuous Campus Perimeter Fence & Gate Openings */}
+            <g data-testid="campus-2d-perimeter-fence">
+              {HUST_PERIMETER_FENCE_SEGMENTS.map((seg) => (
+                <line
+                  key={seg.id}
+                  data-fence-segment-id={seg.id}
+                  data-fence-zone={seg.zoneId}
+                  x1={toSvgX(seg.start[0])}
+                  y1={toSvgY(seg.start[1])}
+                  x2={toSvgX(seg.end[0])}
+                  y2={toSvgY(seg.end[1])}
+                  stroke="var(--pl-border-strong)"
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                />
+              ))}
+              {HUST_GATE_OPENINGS.map((opening) => (
+                <line
+                  key={opening.id}
+                  data-gate-opening-id={opening.id}
+                  x1={toSvgX(opening.start[0])}
+                  y1={toSvgY(opening.start[1])}
+                  x2={toSvgX(opening.end[0])}
+                  y2={toSvgY(opening.end[1])}
+                  stroke="var(--pl-brand-primary)"
+                  strokeWidth={2}
+                  strokeDasharray="4 3"
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
 
             {/* 3 Campus Gates */}
             {HUST_GATES.map((gate) => {

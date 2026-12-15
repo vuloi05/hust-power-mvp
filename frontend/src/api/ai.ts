@@ -19,7 +19,11 @@ import type {
   AiChatResponse,
   AiHealthResponse,
   AiHistoryResponse,
+  AiHoldQrCard,
+  AiLink,
+  AiLoanTimerCard,
   AiPendingAction,
+  AiRichCard,
   AiRouterStatusResponse,
   AiSseDeltaEvent,
   AiSseMetaEvent,
@@ -27,6 +31,264 @@ import type {
   AiUsageAnalyticsResponse,
   AiUsageRange,
 } from './types';
+
+const SAFE_AI_ORIGIN = 'https://powerlink.local';
+const SAFE_AI_ROUTE_PREFIXES = ['/map', '/lending', '/staff', '/admin'] as const;
+const AI_DOT_SEGMENT_PATTERN = /(^|\/)\.\.?(\/|$)/;
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 31 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isSafeAiLink(to: string): boolean {
+  const trimmed = to.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    hasControlChars(trimmed) ||
+    /%5c|%00/i.test(trimmed)
+  ) {
+    return false;
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (
+    !decoded.startsWith('/') ||
+    decoded.startsWith('//') ||
+    decoded.includes('\\') ||
+    hasControlChars(decoded)
+  ) {
+    return false;
+  }
+
+  // Reject raw, single-encoded (%2e), and double/multi-encoded (%252e) dot-segment traversal.
+  const rawPath = trimmed.split(/[?#]/, 1)[0] ?? '';
+  const decodedPath = decoded.split(/[?#]/, 1)[0] ?? '';
+  if (
+    AI_DOT_SEGMENT_PATTERN.test(rawPath) ||
+    AI_DOT_SEGMENT_PATTERN.test(decodedPath) ||
+    /%2e/i.test(rawPath) ||
+    /%2e/i.test(decodedPath)
+  ) {
+    return false;
+  }
+
+  let probePath = decodedPath;
+  for (let pass = 0; pass < 2 && /%[0-9a-f]{2}/i.test(probePath); pass += 1) {
+    try {
+      const next = decodeURIComponent(probePath);
+      if (next === probePath) {
+        break;
+      }
+      probePath = next;
+    } catch {
+      return false;
+    }
+    if (
+      AI_DOT_SEGMENT_PATTERN.test(probePath) ||
+      /%2e/i.test(probePath) ||
+      probePath.includes('\\')
+    ) {
+      return false;
+    }
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, SAFE_AI_ORIGIN);
+  } catch {
+    return false;
+  }
+
+  if (parsed.origin !== SAFE_AI_ORIGIN) {
+    return false;
+  }
+
+  const normalizedPath = parsed.pathname;
+  if (AI_DOT_SEGMENT_PATTERN.test(normalizedPath) || /%2e/i.test(normalizedPath)) {
+    return false;
+  }
+
+  return SAFE_AI_ROUTE_PREFIXES.some(
+    (prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`),
+  );
+}
+
+function readOptionalTrimmedString(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readPositiveInt(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 10);
+      return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+  }
+  return null;
+}
+
+function readNonNegativeInt(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 10);
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whitelist card fields exclusively at the client boundary so QR secrets or tokens
+ * are never retained or forwarded even if an upstream response injects extra properties.
+ */
+export function sanitizeAiRichCards(rawCards: unknown): readonly AiRichCard[] {
+  if (!Array.isArray(rawCards)) {
+    return [];
+  }
+
+  const out: AiRichCard[] = [];
+  for (const item of rawCards) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      continue;
+    }
+    const obj = item as Record<string, unknown>;
+    const cardType = typeof obj.type === 'string' ? obj.type.trim().toUpperCase() : '';
+
+    if (cardType === 'HOLD_QR') {
+      const holdId = readPositiveInt(obj.holdId);
+      if (holdId === null) {
+        continue;
+      }
+      const counterCode = (readOptionalTrimmedString(obj.counterCode) ?? '').toUpperCase();
+      const counterName = readOptionalTrimmedString(obj.counterName) ?? counterCode;
+      const pickupCode = readOptionalTrimmedString(obj.pickupCode) ?? '';
+      const status = (readOptionalTrimmedString(obj.status) ?? 'HELD').toUpperCase();
+      const requestedLoanMinutes = readPositiveInt(obj.requestedLoanMinutes);
+      const card: AiHoldQrCard = {
+        type: 'HOLD_QR',
+        holdId,
+        pickupCode,
+        counterCode,
+        counterName,
+        status,
+        needExtensionCord: Boolean(obj.needExtensionCord),
+        ...(requestedLoanMinutes !== null ? { requestedLoanMinutes } : {}),
+        heldAt: readOptionalTrimmedString(obj.heldAt),
+        expiresAt: readOptionalTrimmedString(obj.expiresAt),
+      };
+      out.push(card);
+      continue;
+    }
+
+    if (cardType === 'LOAN_TIMER') {
+      const loanId = readPositiveInt(obj.loanId);
+      if (loanId === null) {
+        continue;
+      }
+      const counterCode = (readOptionalTrimmedString(obj.counterCode) ?? '').toUpperCase();
+      const counterName = readOptionalTrimmedString(obj.counterName) ?? counterCode;
+      const status = (readOptionalTrimmedString(obj.status) ?? 'ACTIVE').toUpperCase();
+      const batteryChargePercent = readNonNegativeInt(obj.batteryChargePercent);
+      const extensionCount = readNonNegativeInt(obj.extensionCount) ?? 0;
+      const maxExtensions = readNonNegativeInt(obj.maxExtensions) ?? 2;
+      const card: AiLoanTimerCard = {
+        type: 'LOAN_TIMER',
+        loanId,
+        counterCode,
+        counterName,
+        batterySerial: readOptionalTrimmedString(obj.batterySerial),
+        batteryChargePercent,
+        hasExtensionCord: Boolean(obj.hasExtensionCord),
+        status,
+        checkedOutAt: readOptionalTrimmedString(obj.checkedOutAt),
+        dueAt: readOptionalTrimmedString(obj.dueAt),
+        extensionCount,
+        maxExtensions,
+      };
+      out.push(card);
+    }
+  }
+
+  return out;
+}
+
+function sanitizeAiLinks(rawLinks: unknown): readonly AiLink[] {
+  if (!Array.isArray(rawLinks)) {
+    return [];
+  }
+  const out: AiLink[] = [];
+  for (const item of rawLinks) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.label === 'string' && typeof obj.to === 'string' && isSafeAiLink(obj.to)) {
+      out.push({ label: obj.label, to: obj.to.trim() });
+    }
+  }
+  return out;
+}
+
+function sanitizeAiChatResponse(response: AiChatResponse): AiChatResponse {
+  return {
+    ...response,
+    links: sanitizeAiLinks(response.links),
+    cards: sanitizeAiRichCards(response.cards),
+  };
+}
+
+function sanitizeAiHistoryResponse(response: AiHistoryResponse): AiHistoryResponse {
+  if (!Array.isArray(response.messages)) {
+    return response;
+  }
+  return {
+    ...response,
+    messages: response.messages.map((msg) => ({
+      ...msg,
+      links: sanitizeAiLinks(msg.links),
+      cards: sanitizeAiRichCards(msg.cards),
+    })),
+  };
+}
+
+function sanitizeAiActionConfirmResponse(
+  response: AiActionConfirmResponse,
+): AiActionConfirmResponse {
+  if (!response || typeof response !== 'object') {
+    return response;
+  }
+  return {
+    ...response,
+    ...(Array.isArray(response.links) ? { links: sanitizeAiLinks(response.links) } : {}),
+    cards: sanitizeAiRichCards(response.cards),
+  };
+}
 
 export interface StreamAiChatOptions {
   readonly request: AiChatRequest;
@@ -117,39 +379,42 @@ export function getAiHealth(
   return client.request<AiHealthResponse>('/v1/ai/health', { signal });
 }
 
-export function sendAiChat(
+export async function sendAiChat(
   payload: AiChatRequest,
   client: ApiClient = apiClient,
   signal?: AbortSignal,
 ): Promise<AiChatResponse> {
-  return client.request<AiChatResponse>('/v1/ai/chat', {
+  const response = await client.request<AiChatResponse>('/v1/ai/chat', {
     method: 'POST',
     body: { ...payload, stream: false },
     signal,
   });
+  return sanitizeAiChatResponse(response);
 }
 
-export function getAiHistory(
+export async function getAiHistory(
   conversationId?: string,
   client: ApiClient = apiClient,
   signal?: AbortSignal,
 ): Promise<AiHistoryResponse> {
-  return client.request<AiHistoryResponse>('/v1/ai/history', {
+  const response = await client.request<AiHistoryResponse>('/v1/ai/history', {
     query: conversationId ? { conversationId } : undefined,
     signal,
   });
+  return sanitizeAiHistoryResponse(response);
 }
 
-export function confirmAiAction(
+export async function confirmAiAction(
   payload: AiActionConfirmRequest,
   client: ApiClient = apiClient,
   signal?: AbortSignal,
 ): Promise<AiActionConfirmResponse> {
-  return client.request<AiActionConfirmResponse>('/v1/ai/actions/confirm', {
+  const response = await client.request<AiActionConfirmResponse>('/v1/ai/actions/confirm', {
     method: 'POST',
     body: payload,
     signal,
   });
+  return sanitizeAiActionConfirmResponse(response);
 }
 
 export function getAiAdminConfig(
@@ -399,7 +664,7 @@ export async function streamAiChat(
     if (isJsonContentType(contentType)) {
       let data: AiChatResponse;
       try {
-        data = (await response.json()) as AiChatResponse;
+        data = sanitizeAiChatResponse((await response.json()) as AiChatResponse);
       } catch (error) {
         if (isAbortError(error) || options.signal?.aborted) {
           throw isAbortError(error) ? error : new DOMException('Aborted', 'AbortError');
@@ -456,7 +721,7 @@ export async function streamAiChat(
           break;
         case 'done':
           if (typeof parsedData === 'object' && parsedData !== null) {
-            finalResponse = parsedData as AiChatResponse;
+            finalResponse = sanitizeAiChatResponse(parsedData as AiChatResponse);
             options.onDone?.(finalResponse);
           }
           break;

@@ -133,7 +133,7 @@ await describe("Tier 2 Feature #03 — Shift Time Boundaries & Campus Topology E
     assert.ok(p2.violations?.some((v) => v.field === "shiftCode"));
   });
 
-  await it("enforces C7 -> D9 landmark query consistency (Bug #3) across buildingCode and query combinations", async () => {
+  await it("enforces C7 view-only rooms + D9 landmark guidance consistency across buildingCode and query combinations", async () => {
     const [c7ByCode, c7ByQuery, d9WithStaleC7Query, d9Clean] = await Promise.all([
       client.getRooms({ buildingCode: "C7" }),
       client.getRooms({ query: "C7-E301" }),
@@ -146,12 +146,13 @@ await describe("Tier 2 Feature #03 — Shift Time Boundaries & Campus Topology E
     assert.equal(normByCode.contextualGuidance?.landmarkBuildingCode, "C7");
     assert.equal(normByCode.contextualGuidance?.nearestActiveBuildingCode, "D9");
     assert.ok(normByCode.rooms.length >= 1);
-    assert.ok(normByCode.rooms.every((r) => r.buildingCode === "D9"));
+    assert.ok(normByCode.rooms.every((r) => r.buildingCode === "C7" && r.viewOnly === true));
 
     assert.equal(c7ByQuery.status, 200);
     const normByQuery = normalizeRoomsResponse(c7ByQuery.json ?? []);
     assert.equal(normByQuery.contextualGuidance?.landmarkBuildingCode, "C7");
     assert.equal(normByQuery.contextualGuidance?.nearestActiveBuildingCode, "D9");
+    assert.equal(normByQuery.rooms.length, 0);
 
     assert.equal(d9WithStaleC7Query.status, 200);
     const normMismatch = normalizeRoomsResponse(d9WithStaleC7Query.json ?? []);
@@ -162,7 +163,7 @@ await describe("Tier 2 Feature #03 — Shift Time Boundaries & Campus Topology E
     const normD9 = normalizeRoomsResponse(d9Clean.json ?? []);
     assert.equal(normD9.contextualGuidance ?? null, null);
     assert.ok(normD9.rooms.length >= 1);
-    assert.ok(normD9.rooms.every((r) => r.buildingCode === "D9"));
+    assert.ok(normD9.rooms.every((r) => r.buildingCode === "D9" && r.viewOnly !== true));
   });
 
   await it("keeps 10 contextual landmarks at zero inventory with architecturalCueKeys and returns empty for Z99", async () => {

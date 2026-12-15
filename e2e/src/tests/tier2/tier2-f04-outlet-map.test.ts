@@ -42,28 +42,41 @@ await describe("Tier 2 Feature #04 — Outlet Map Filter Boundaries, Conflicts &
     assert.ok(extractRooms(fourPorts.json ?? []).some((r) => r.code === "TQB-501"));
   });
 
-  await it("returns contextual guidance for landmark room queries and 404 for unknown/landmark room maps", async () => {
-    const [d35, c7, b1, tqbNorm, unknownMap, landmarkMap] = await Promise.all([
+  await it("returns contextual guidance + viewOnly maps for verified landmark rooms and 404 for unverified/unknown rooms", async () => {
+    const [d35, c7, b1, tqbNorm, unknownMap, d35Map, unverifiedC7Map] = await Promise.all([
       client.getRooms({ query: "D3,5-201" }),
       client.getRooms({ query: "C7-E301" }),
       client.getRooms({ query: "B1-301a" }),
       client.getRoomMap("TQB-P301"),
       client.getRoomMap("D9-999"),
       client.getRoomMap("D3,5-201"),
+      client.getRoomMap("C7-E301"),
     ]);
 
     assert.equal(d35.status, 200);
-    assert.equal(normalizeRoomsResponse(d35.json ?? []).contextualGuidance?.landmarkBuildingCode, "D3-5");
+    const d35Norm = normalizeRoomsResponse(d35.json ?? []);
+    assert.equal(d35Norm.contextualGuidance?.landmarkBuildingCode, "D3-5");
+    assert.equal(d35Norm.rooms[0]?.code, "D3-5-201");
+    assert.equal(d35Norm.rooms[0]?.viewOnly, true);
     assert.equal(c7.status, 200);
     assert.equal(normalizeRoomsResponse(c7.json ?? []).contextualGuidance?.landmarkBuildingCode, "C7");
     assert.equal(b1.status, 200);
-    assert.equal(normalizeRoomsResponse(b1.json ?? []).contextualGuidance?.landmarkBuildingCode, "B1");
+    const b1Norm = normalizeRoomsResponse(b1.json ?? []);
+    assert.equal(b1Norm.contextualGuidance?.landmarkBuildingCode, "B1");
+    assert.equal(b1Norm.rooms[0]?.code, "B1-301a");
 
     assert.equal(tqbNorm.status, 200);
     assert.equal(tqbNorm.json?.room.code, "TQB-301");
 
+    assert.equal(d35Map.status, 200);
+    assert.equal(d35Map.json?.room.code, "D3-5-201");
+    assert.equal(d35Map.json?.viewOnly, true);
+    assert.equal(d35Map.json?.desks.length, 0);
+    assert.equal(d35Map.json?.contextualGuidance?.nearestActiveBuildingCode, "D9");
+    assert.ok((d35Map.json?.nearbyAvailableRooms.length ?? 0) >= 1);
+
     assertProblemDetailSchema(unknownMap, 404, "RESOURCE_NOT_FOUND", "D9-999/map");
-    assertProblemDetailSchema(landmarkMap, 404, "RESOURCE_NOT_FOUND", "D3,5-201/map");
+    assertProblemDetailSchema(unverifiedC7Map, 404, "RESOURCE_NOT_FOUND", "C7-E301/map");
   });
 
   await it("rejects check-in on NO_OUTLET and MAINTENANCE desks (409) and invalid portCount (400)", async () => {

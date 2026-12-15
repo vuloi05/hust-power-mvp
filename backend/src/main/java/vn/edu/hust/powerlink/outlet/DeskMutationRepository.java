@@ -3,16 +3,19 @@ package vn.edu.hust.powerlink.outlet;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.SqlTypeValue;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import vn.edu.hust.powerlink.common.util.JdbcTimeConverters;
+import vn.edu.hust.powerlink.config.PowerlinkVisionProperties;
 import vn.edu.hust.powerlink.topology.OutletType;
 import vn.edu.hust.powerlink.topology.RoomSummaryResponse;
 import vn.edu.hust.powerlink.topology.TopologyQueryRepository;
@@ -31,6 +34,8 @@ public class DeskMutationRepository {
     private static final String PARAM_STATUS = "status";
     private static final String PARAM_SESSION_ID = "sessionId";
     private static final String PARAM_ROOM_CODE_KEY = "roomCode";
+    private static final String PARAM_VISION_ENABLED = "visionEnabled";
+    private static final String PARAM_STALE_CUTOFF = "staleCutoff";
     private static final long DEFAULT_REPORT_TTL_SECONDS = 3600L;
 
     private static final String COL_ID = "id";
@@ -50,6 +55,7 @@ public class DeskMutationRepository {
                    r.name_en,
                    r.name_ja,
                    b.code AS building_code,
+                   b.powerlink_enabled,
                    r.floor_number,
                    r.room_profile,
                    r.capacity_seats,
@@ -58,11 +64,15 @@ public class DeskMutationRepository {
                    r.noise_level,
                    r.has_near_window,
                    r.is_estimated,
+                   r.view_only,
+                   r.source_ref,
+                   (:visionEnabled = TRUE AND rc.id IS NOT NULL) AS has_camera,
                    b.map_x,
                    b.map_z
             FROM rooms r
             JOIN buildings b ON b.id = r.building_id
-            WHERE r.code = :roomCode
+            LEFT JOIN room_cameras rc ON rc.room_id = r.id
+            WHERE UPPER(r.code) = UPPER(:roomCode)
             """;
 
     private static final String FIND_FLOOR_ROOM_CONTEXTS_SQL = """
@@ -72,6 +82,7 @@ public class DeskMutationRepository {
                    r.name_en,
                    r.name_ja,
                    b.code AS building_code,
+                   b.powerlink_enabled,
                    r.floor_number,
                    r.room_profile,
                    r.capacity_seats,
@@ -80,10 +91,14 @@ public class DeskMutationRepository {
                    r.noise_level,
                    r.has_near_window,
                    r.is_estimated,
+                   r.view_only,
+                   r.source_ref,
+                   (:visionEnabled = TRUE AND rc.id IS NOT NULL) AS has_camera,
                    b.map_x,
                    b.map_z
             FROM rooms r
             JOIN buildings b ON b.id = r.building_id
+            LEFT JOIN room_cameras rc ON rc.room_id = r.id
             WHERE r.building_id = :buildingId
               AND r.floor_number = :floorNumber
             ORDER BY r.code ASC
@@ -103,6 +118,7 @@ public class DeskMutationRepository {
                    d.free_ports,
                    d.extension_cord_recommended,
                    d.last_verified_at,
+                   d.crowd_override_status,
                    holder.student_code AS active_holder_code
             FROM desks d
             LEFT JOIN LATERAL (
@@ -131,6 +147,7 @@ public class DeskMutationRepository {
                    d.free_ports,
                    d.extension_cord_recommended,
                    d.last_verified_at,
+                   d.crowd_override_status,
                    holder.student_code AS active_holder_code
             FROM desks d
             LEFT JOIN LATERAL (
@@ -248,6 +265,7 @@ public class DeskMutationRepository {
                    r.name_en,
                    r.name_ja,
                    b.code AS building_code,
+                   b.powerlink_enabled,
                    r.floor_number,
                    r.room_profile,
                    r.capacity_seats,
@@ -256,6 +274,9 @@ public class DeskMutationRepository {
                    r.noise_level,
                    r.has_near_window,
                    r.is_estimated,
+                   r.view_only,
+                   r.source_ref,
+                   (:visionEnabled = TRUE AND rcam.id IS NOT NULL) AS has_camera,
                    b.map_x,
                    b.map_z,
                    COALESCE(ds.total_desks, 0) AS total_desks,
@@ -265,11 +286,25 @@ public class DeskMutationRepository {
                    ot.outlet_types
             FROM rooms r
             JOIN buildings b ON b.id = r.building_id
+            LEFT JOIN room_cameras rcam ON rcam.room_id = r.id
             JOIN (
                 SELECT d.room_id,
                        COUNT(*) AS total_desks,
                        COALESCE(SUM(CASE
-                           WHEN d.has_outlet = TRUE AND d.status IN ('AVAILABLE', 'IN_USE')
+                           WHEN d.has_outlet = TRUE
+                            AND d.status IN ('AVAILABLE', 'IN_USE')
+                            AND NOT (
+                                :visionEnabled = TRUE
+                                AND COALESCE(rc.enabled, FALSE) = TRUE
+                                AND COALESCE(rc.health_status, '') = 'ONLINE'
+                                AND COALESCE(rc.last_heartbeat_at >= :staleCutoff, FALSE)
+                                AND COALESCE(vds.monitored, FALSE) = TRUE
+                                AND COALESCE(vds.vision_status, '') = 'OCCUPIED'
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM desk_sessions dss
+                                    WHERE dss.desk_id = d.id AND dss.status = 'ACTIVE'
+                                )
+                            )
                            THEN d.free_ports
                            ELSE 0
                        END), 0) AS free_ports,
@@ -278,9 +313,23 @@ public class DeskMutationRepository {
                            WHERE d.has_outlet = TRUE
                              AND d.status IN ('AVAILABLE', 'IN_USE')
                              AND d.free_ports >= 1
+                             AND NOT (
+                                 :visionEnabled = TRUE
+                                 AND COALESCE(rc.enabled, FALSE) = TRUE
+                                 AND COALESCE(rc.health_status, '') = 'ONLINE'
+                                 AND COALESCE(rc.last_heartbeat_at >= :staleCutoff, FALSE)
+                                 AND COALESCE(vds.monitored, FALSE) = TRUE
+                                 AND COALESCE(vds.vision_status, '') = 'OCCUPIED'
+                                 AND NOT EXISTS (
+                                     SELECT 1 FROM desk_sessions dss
+                                     WHERE dss.desk_id = d.id AND dss.status = 'ACTIVE'
+                                 )
+                             )
                        ) AS available_desks_count
                 FROM desks d
                 JOIN target_rooms tr ON tr.id = d.room_id
+                LEFT JOIN room_cameras rc ON rc.room_id = d.room_id
+                LEFT JOIN vision_desk_states vds ON vds.desk_id = d.id
                 GROUP BY d.room_id
             ) ds ON ds.room_id = r.id
             LEFT JOIN (
@@ -292,6 +341,7 @@ public class DeskMutationRepository {
                 GROUP BY d.room_id
             ) ot ON ot.room_id = r.id
             WHERE b.powerlink_enabled = TRUE
+              AND r.view_only = FALSE
               AND ds.free_ports > 0
             """;
 
@@ -392,15 +442,29 @@ public class DeskMutationRepository {
             """;
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final PowerlinkVisionProperties visionProperties;
+    private final Clock clock;
 
     public DeskMutationRepository(NamedParameterJdbcTemplate jdbcTemplate) {
+        this(jdbcTemplate, new PowerlinkVisionProperties(), Clock.systemUTC());
+    }
+
+    @Autowired
+    public DeskMutationRepository(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            PowerlinkVisionProperties visionProperties,
+            Clock clock
+    ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.visionProperties = visionProperties != null ? visionProperties : new PowerlinkVisionProperties();
+        this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     public Optional<RoomContext> findRoomContextByCode(String normalizedRoomCode) {
         List<RoomContext> rows = jdbcTemplate.query(
                 FIND_ROOM_CONTEXT_SQL,
-                new MapSqlParameterSource(PARAM_ROOM_CODE_KEY, normalizedRoomCode),
+                new MapSqlParameterSource(PARAM_ROOM_CODE_KEY, normalizedRoomCode)
+                        .addValue(PARAM_VISION_ENABLED, visionProperties.enabled()),
                 (rs, rowNum) -> mapRoomContext(rs)
         );
         return rows.stream().findFirst();
@@ -411,7 +475,8 @@ public class DeskMutationRepository {
                 FIND_FLOOR_ROOM_CONTEXTS_SQL,
                 new MapSqlParameterSource()
                         .addValue(PARAM_BUILDING_ID, buildingId)
-                        .addValue(PARAM_FLOOR_NUMBER, floorNumber),
+                        .addValue(PARAM_FLOOR_NUMBER, floorNumber)
+                        .addValue(PARAM_VISION_ENABLED, visionProperties.enabled()),
                 (rs, _) -> mapRoomContext(rs)
         );
     }
@@ -422,7 +487,8 @@ public class DeskMutationRepository {
                 new MapSqlParameterSource(PARAM_ROOM_ID, roomId),
                 (rs, _) -> new DeskWithHolderRow(
                         mapDeskRow(rs),
-                        rs.getString("active_holder_code")
+                        rs.getString("active_holder_code"),
+                        rs.getString("crowd_override_status")
                 )
         );
     }
@@ -437,7 +503,11 @@ public class DeskMutationRepository {
                 new MapSqlParameterSource(PARAM_ROOM_IDS, roomIds),
                 (rs, _) -> {
                     DeskRow desk = mapDeskRow(rs);
-                    DeskWithHolderRow row = new DeskWithHolderRow(desk, rs.getString("active_holder_code"));
+                    DeskWithHolderRow row = new DeskWithHolderRow(
+                            desk,
+                            rs.getString("active_holder_code"),
+                            rs.getString("crowd_override_status")
+                    );
                     byRoom.computeIfAbsent(desk.roomId(), ignored -> new java.util.ArrayList<>()).add(row);
                     return row;
                 }
@@ -524,11 +594,16 @@ public class DeskMutationRepository {
     }
 
     public List<NearbyRoomCandidate> findNearbyAvailableRooms(long excludedRoomId) {
+        Instant staleCutoff = Instant.now(clock).minusSeconds(visionProperties.heartbeatStaleSeconds());
+        MapSqlParameterSource params = new MapSqlParameterSource(PARAM_ROOM_ID, excludedRoomId)
+                .addValue(PARAM_VISION_ENABLED, visionProperties.enabled())
+                .addValue(PARAM_STALE_CUTOFF, JdbcTimeConverters.toOffsetDateTime(staleCutoff));
         return jdbcTemplate.query(
                 FIND_NEARBY_AVAILABLE_ROOMS_SQL,
-                new MapSqlParameterSource(PARAM_ROOM_ID, excludedRoomId),
+                params,
                 (rs, rowNum) -> {
                     int availableDesks = rs.getInt("available_desks_count");
+                    boolean viewOnly = rs.getBoolean("view_only") || !rs.getBoolean("powerlink_enabled");
                     return new NearbyRoomCandidate(
                             new RoomSummaryResponse(
                                     rs.getString("code"),
@@ -538,7 +613,7 @@ public class DeskMutationRepository {
                                     rs.getString("building_code"),
                                     rs.getInt("floor_number"),
                                     rs.getString("room_profile"),
-                                    rs.getInt("capacity_seats"),
+                                    rs.getObject("capacity_seats", Integer.class),
                                     rs.getDouble("layout_width"),
                                     rs.getDouble("layout_height"),
                                     rs.getString("noise_level"),
@@ -549,7 +624,10 @@ public class DeskMutationRepository {
                                     rs.getInt("total_desks"),
                                     availableDesks,
                                     TopologyQueryRepository.mapOutletTypes(rs),
-                                    rs.getBoolean("is_estimated")
+                                    rs.getBoolean("is_estimated"),
+                                    viewOnly,
+                                    rs.getString("source_ref"),
+                                    rs.getBoolean("has_camera")
                             ),
                             rs.getDouble("map_x"),
                             rs.getDouble("map_z")
@@ -1134,6 +1212,7 @@ public class DeskMutationRepository {
     }
 
     private static RoomContext mapRoomContext(ResultSet rs) throws SQLException {
+        boolean viewOnly = rs.getBoolean("view_only") || !rs.getBoolean("powerlink_enabled");
         return new RoomContext(
                 rs.getLong("room_id"),
                 new RoomDetailDto(
@@ -1144,12 +1223,15 @@ public class DeskMutationRepository {
                         rs.getString("building_code"),
                         rs.getInt("floor_number"),
                         rs.getString("room_profile"),
-                        rs.getInt("capacity_seats"),
+                        rs.getObject("capacity_seats", Integer.class),
                         rs.getDouble("layout_width"),
                         rs.getDouble("layout_height"),
                         rs.getString("noise_level"),
                         rs.getBoolean("has_near_window"),
-                        rs.getBoolean("is_estimated")
+                        rs.getBoolean("is_estimated"),
+                        viewOnly,
+                        rs.getString("source_ref"),
+                        rs.getBoolean("has_camera")
                 ),
                 rs.getDouble("map_x"),
                 rs.getDouble("map_z")
@@ -1205,8 +1287,12 @@ public class DeskMutationRepository {
 
     public record DeskWithHolderRow(
             DeskRow desk,
-            String activeHolderCode
+            String activeHolderCode,
+            String crowdOverrideStatus
     ) {
+        public DeskWithHolderRow(DeskRow desk, String activeHolderCode) {
+            this(desk, activeHolderCode, null);
+        }
     }
 
     public record DeskRow(

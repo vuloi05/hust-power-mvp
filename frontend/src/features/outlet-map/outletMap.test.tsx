@@ -1002,4 +1002,127 @@ describe('Outlet Map components', () => {
     expect(windowEl?.textContent).toContain('09:20');
     betweenView.unmount();
   });
+
+  it('R27b T3: renders trilingual DataSourceNote in DeskInspectorDrawer view-only room inspector without URLs or emoji', () => {
+    const expectedByLang = {
+      vi: {
+        officeSummary: 'Nguồn: Tài liệu công khai HUST (2024–2026)',
+        hallSummary: 'Nguồn: Tài liệu công khai HUST (2019), sức chứa ước tính',
+        s1Detail: 'Bảng kiểm kê phòng học & giảng đường HUST',
+      },
+      en: {
+        officeSummary: 'Source: HUST public documents (2024–2026)',
+        hallSummary: 'Source: HUST public documents (2019), capacity estimated',
+        s1Detail: 'HUST Official Classroom & Lecture Hall Inventory',
+      },
+      ja: {
+        officeSummary: '出典: HUST公開資料 (2024–2026)',
+        hallSummary: '出典: HUST公開資料 (2019)・収容人数は推定',
+        s1Detail: 'HUST 教室・講義室公式集計表',
+      },
+    } as const;
+
+    for (const lang of ['vi', 'en', 'ja'] as const) {
+      const expected = expectedByLang[lang];
+      const { container, rerender, unmount } = render(
+        <I18nProvider initialLanguage={lang}>
+          <MotionShell>
+            <DeskInspectorDrawer
+              desk={null}
+              roomCode="C7-E605"
+              activeUserDeskId={null}
+              onClose={vi.fn()}
+              onCheckIn={vi.fn().mockResolvedValue(undefined)}
+              onLeaveDesk={vi.fn().mockResolvedValue(undefined)}
+              onReport={vi.fn().mockResolvedValue(undefined)}
+              onJumpToLending={vi.fn()}
+              isCheckingIn={false}
+              isLeaving={false}
+              isReporting={false}
+              reportSuccess={false}
+              rateLimitRemainingSeconds={0}
+              viewOnlyRoom={{
+                code: 'C7-E605',
+                nameVi: 'Phòng C7-E605 (Văn phòng Trường SEEE)',
+                nameEn: 'Room C7-E605 (SEEE School Office)',
+                nameJa: 'C7-E605電気電子学部(SEEE)事務室',
+                buildingCode: 'C7',
+                floorNumber: 6,
+                roomProfile: 'OFFICE_LAB',
+                capacitySeats: null,
+                layoutWidth: 2,
+                layoutHeight: 3,
+                noiseLevel: 'QUIET',
+                hasNearWindow: true,
+                viewOnly: true,
+                sourceRef: 'S6,S9',
+              }}
+              nearestActiveBuildingCode="TQB"
+              nearestActiveDistanceMeters={158}
+              onJumpToNearestPowerLink={vi.fn()}
+            />
+          </MotionShell>
+        </I18nProvider>,
+      );
+
+      const inspector = screen.getByTestId('viewonly-room-inspector');
+      expect(within(inspector).getByTestId('viewonly-room-source-summary').textContent).toBe(
+        expected.officeSummary,
+      );
+      expect(container.querySelectorAll('a')).toHaveLength(0);
+      expect(container.textContent).not.toMatch(/https?:\/\//i);
+      expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
+
+      rerender(
+        <I18nProvider initialLanguage={lang}>
+          <MotionShell>
+            <DeskInspectorDrawer
+              desk={null}
+              roomCode="C1-302"
+              activeUserDeskId={null}
+              onClose={vi.fn()}
+              onCheckIn={vi.fn().mockResolvedValue(undefined)}
+              onLeaveDesk={vi.fn().mockResolvedValue(undefined)}
+              onReport={vi.fn().mockResolvedValue(undefined)}
+              onJumpToLending={vi.fn()}
+              isCheckingIn={false}
+              isLeaving={false}
+              isReporting={false}
+              reportSuccess={false}
+              rateLimitRemainingSeconds={0}
+              viewOnlyRoom={{
+                code: 'C1-302',
+                nameVi: 'Giảng đường C1-302',
+                nameEn: 'Hall C1-302',
+                nameJa: 'C1-302講義室',
+                buildingCode: 'C1',
+                floorNumber: 3,
+                roomProfile: 'LECTURE_TIERED',
+                capacitySeats: 225,
+                layoutWidth: 4,
+                layoutHeight: 7,
+                noiseLevel: 'MODERATE',
+                hasNearWindow: true,
+                viewOnly: true,
+                sourceRef: 'S1',
+              }}
+              nearestActiveBuildingCode="D9"
+              nearestActiveDistanceMeters={310}
+              onJumpToNearestPowerLink={vi.fn()}
+            />
+          </MotionShell>
+        </I18nProvider>,
+      );
+
+      const updatedInspector = screen.getByTestId('viewonly-room-inspector');
+      expect(within(updatedInspector).getByTestId('viewonly-room-source-summary').textContent).toBe(
+        expected.hallSummary,
+      );
+      fireEvent.click(within(updatedInspector).getByTestId('viewonly-room-source-toggle'));
+      expect(
+        within(updatedInspector).getByTestId('viewonly-room-source-details').textContent,
+      ).toContain(expected.s1Detail);
+      unmount();
+    }
+  });
 });

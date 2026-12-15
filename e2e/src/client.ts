@@ -5,6 +5,8 @@ import type {
   AdminBuildingPatchRequest,
   AdminBuildingView,
   AdminBuildingsResponse,
+  AdminCameraToggleRequest,
+  AdminCameraToggleResponse,
   AdminLendingSettingsPatchRequest,
   AdminLendingSettingsView,
   AdminOverviewResponse,
@@ -60,6 +62,7 @@ import type {
   ResendVerificationResponse,
   ResetPasswordRequest,
   ResetPasswordResponse,
+  RoomCameraInfoResponse,
   RoomMapDetail,
   RoomQueryParams,
   RoomsApiPayload,
@@ -591,6 +594,45 @@ export class HttpClient {
       shiftCode: params.shiftCode,
     });
     return this.request<FloorMapResponse>("GET", `/api/v1/rooms/floor-map${qs}`, options);
+  }
+
+  getRoomCamera(
+    roomCode: string,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<RoomCameraInfoResponse>> {
+    return this.request<RoomCameraInfoResponse>(
+      "GET",
+      `/api/v1/rooms/${encodeURIComponent(roomCode)}/camera`,
+      options,
+    );
+  }
+
+  getRoomCameraStream(
+    roomCode: string,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<never>> {
+    return this.request<never>(
+      "GET",
+      `/api/v1/rooms/${encodeURIComponent(roomCode)}/camera/stream`,
+      options,
+    );
+  }
+
+  adminToggleCamera(
+    adminToken: string,
+    roomCode: string,
+    payload: AdminCameraToggleRequest,
+    options: RequestOptions = {},
+  ): Promise<HttpResult<AdminCameraToggleResponse>> {
+    return this.request<AdminCameraToggleResponse>(
+      "POST",
+      `/api/v1/admin/cameras/${encodeURIComponent(roomCode)}/toggle`,
+      {
+        ...(adminToken ? { bearerToken: adminToken } : {}),
+        ...options,
+        body: payload,
+      },
+    );
   }
 
   checkInDesk(

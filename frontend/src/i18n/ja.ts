@@ -103,6 +103,9 @@ export const ja: TranslationDictionary = {
     'pl-trash': 'アバター画像を削除',
     'pl-wifi-off': 'オフライン状態',
     'pl-floorplan': '教室一覧とフロア図',
+    'pl-room-camera': '教室カメラ',
+    'pl-play': 'カメラ映像を再生',
+    'pl-pause': 'カメラ映像を一時停止',
   },
   legendSectionTitle: '4チャネル色覚バリアフリー凡例',
   legendSectionNote:
@@ -137,6 +140,12 @@ export const ja: TranslationDictionary = {
       swatchClass: 'pl-legend-swatch--powerbank',
       label: '100W貸出可',
       description: '3段階残量バー付きバッテリー — 窓口で 100W 貸出が可能です。',
+    },
+    {
+      status: 'camera-detected',
+      swatchClass: 'pl-legend-swatch--camera',
+      label: 'カメラ検知',
+      description: '破線ファインダーとレンズ中心 — 教室カメラにより自動判定された座席状態です。',
     },
   ],
   footerScope: 'Hust Power 学内ユーティリティ — HUST 電源マップ & 100W バッテリー貸出',
@@ -313,6 +322,14 @@ export const ja: TranslationDictionary = {
       label: 'グループ学習室',
       hint: '4〜6名席ごとに複数口タップを設置しています。',
     },
+    OFFICE_LAB: {
+      label: '研究室・事務室',
+      hint: '公式データに基づく学科研究室・事務スペースです。',
+    },
+    AUDITORIUM: {
+      label: '大講堂',
+      hint: '大人数収容のキャンパス講堂施設です。',
+    },
   },
   shifts: {
     sectionLabel: 'HUST 時限シフト (全12時限)',
@@ -350,6 +367,7 @@ export const ja: TranslationDictionary = {
       zoomOut: '縮小',
       backToCampus: 'キャンパスへ戻る',
       backToBuilding: '建物ビューへ戻る',
+      backToFloor: 'フロア図へ戻る',
       floorSelectLabel: '階数',
       floorOption: (floor) => `${floor}階`,
       floorChipLabel: (floor) => `${floor}F`,
@@ -370,6 +388,10 @@ export const ja: TranslationDictionary = {
     },
     contextualCard: {
       expansionNotice: 'Hust Power センサー未設置（拡張予定フェーズ）',
+      viewOnlyBannerTitle: 'この建物にはまだPowerLinkコンセントがありません',
+      viewOnlyBannerBody:
+        '閲覧専用の建物・階用途情報と検証済み教室情報を表示しています。最寄りの PowerLink 稼働棟へすぐ移動できます。',
+      viewOnlyBadge: '閲覧専用',
       jumpNearestButton: (buildingCode, distanceMeters) =>
         distanceMeters !== undefined
           ? `最寄りの稼働棟 ${buildingCode} へ移動 (約${distanceMeters}m)`
@@ -409,9 +431,52 @@ export const ja: TranslationDictionary = {
       floorPlanLoading: '3Dフロア図を読み込み中...',
       floorPlanError: 'フロア図を読み込めませんでした。',
       floorPlanRoomsListAria: 'この階の教室一覧',
+      floorPlanRoomListHeading: (floorNumber, roomCount) => `${floorNumber}階の教室 (${roomCount}室)`,
       floorPlanOpenRoomHint: '教室を選択すると座席詳細図に拡大します',
+      floorPlanViewOnlyHint: '教室を選択すると公式案内情報と最寄りのPowerLink棟を確認できます',
+      floorPlanUnverifiedTitle: '検証済みの部屋データはまだありません',
+      floorPlanUnverifiedBody: (buildingCode, floorNumber) =>
+        `${buildingCode}棟の${floorNumber}階は公式フロア用途のみ登録されており、検証済み教室データとPowerLinkセンサーはまだありません。`,
+      floorPlanUnverifiedSideNotice: 'この階には検証済みの部屋データがまだありません。',
+      floorPlanRoomViewOnlyTag: '閲覧専用',
+      floorPlanInspectRoomAction: '教室を見る',
+      viewOnlyRoomHeaderTag: '教室案内（閲覧専用）',
+      viewOnlyRoomSourceLabel: 'HUST 公式参照元',
+      viewOnlyRoomCapacityUnknown: '定員情報なし',
+      viewOnlyRoomBody:
+        'この教室はPowerLinkコンセント未導入棟のため座席チェックインはできません。下の最寄りPowerLink空き教室をご利用ください。',
+      stageNotFoundBuildingTitle: (buildingCode) => `建物 "${buildingCode}" が見つかりません`,
+      stageNotFoundBuildingBody:
+        '指定された建物コードは HUST キャンパス内の14棟に含まれていません。',
+      stageNotFoundFloorTitle: (buildingCode, floorInput) =>
+        `${buildingCode}棟の "${floorInput}" 階は存在しません`,
+      stageNotFoundFloorBody: (maxFloors) =>
+        `この建物の有効な階数は 1〜${maxFloors} 階です。下から有効な階を選択してください。`,
+      stageNotFoundRoomTitle: (roomCode) => `教室 "${roomCode}" が見つかりません`,
+      stageNotFoundRoomBody: (buildingCode) =>
+        `${buildingCode}棟内に該当する教室コードが見つかりません。建物断面図またはキャンパスへ戻ってください。`,
+      stageLiveCampus: '第1層表示中: ハノイ工科大学キャンパス全体。',
+      stageLiveBuilding: (buildingCode, buildingName, viewOnly) =>
+        `第2層表示中: ${buildingCode}棟 — ${buildingName}${viewOnly ? '（閲覧専用・PowerLink未設置）' : ''}。`,
+      stageLiveFloor: (buildingCode, floorNumber, functionLabel, roomCount) =>
+        `第3層表示中: ${buildingCode}棟 ${floorNumber}階、${functionLabel}、${roomCount}教室。`,
+      stageLiveFloorRoom: (buildingCode, floorNumber, roomCode, statusText) =>
+        `${buildingCode}棟 ${floorNumber}階 ${roomCode} を選択中: ${statusText}。`,
+      stageLiveRoom: (roomCode, buildingCode, viewOnly) =>
+        `第4層表示中: ${buildingCode}棟 ${roomCode}${viewOnly ? '（閲覧専用情報）' : ''}。`,
       floorRoomAria: (code, profile, free, total, noise) =>
         `${code} — ${profile}、空き ${free}/${total} 口、${noise}`,
+    },
+    dataSource: {
+      summaryWithCapacityEstimate: (yearRange) =>
+        `出典: HUST公開資料 (${yearRange})・収容人数は推定`,
+      summaryGeneral: (yearRange) => `出典: HUST公開資料 (${yearRange})`,
+      summaryFallbackNoYear: '出典: HUST公開資料',
+      detailsToggleLabel: '出典の詳細',
+      detailsCloseLabel: '出典を閉じる',
+      detailsHeading: '検証済み参照資料グループ',
+      emptyBuildingFallbackNotice:
+        'この階には公開済み教室一覧がないため、建物単位の検証済み出典を表示しています。',
     },
   },
   onboarding: {
@@ -464,7 +529,13 @@ export const ja: TranslationDictionary = {
     roomSearchPlaceholder: '例: D9-306',
     roomsHeading: (count) => `該当教室 (${count}件)`,
     roomCapacityMeta: (seats, freePorts, totalPorts) =>
-      `${seats}席 · 空き ${freePorts}/${totalPorts}口`,
+      seats !== null
+        ? `${seats}席 · 空き ${freePorts}/${totalPorts}口`
+        : `空き ${freePorts}/${totalPorts}口`,
+    roomViewOnlyMeta: (seats) =>
+      seats !== null ? `${seats}席 · 閲覧専用（電源未対応）` : '閲覧専用（電源未対応）',
+    viewOnlyExcludedNotice: (count) =>
+      `電源条件フィルターが有効なため、PowerLink未導入の閲覧専用教室 ${count}件を除外しました。`,
     nearWindowBadge: '窓側',
     noiseLevels: {
       QUIET: '静粛',
@@ -537,6 +608,66 @@ export const ja: TranslationDictionary = {
     estimatedBadge: '推定',
     estimatedNote:
       'この室のコンセント配置は現地調査前のHUST標準テンプレートによる推定値です。',
+    provenances: {
+      CHECK_IN: '学生チェックイン',
+      CAMERA: 'カメラ検知',
+      REPORT: '学生報告',
+      DEFAULT: '基本スケジュール',
+    },
+    cameraDetectedBadge: 'カメラ検知',
+    advisoryCheckedInEmptyLong:
+      'チェックイン中ですが、カメラ上は空席の状態が続いています（120秒超）。',
+    visionObservedLabel: 'カメラ観測時刻',
+  },
+  vision: {
+    openCameraButton: '教室カメラ',
+    closeCameraButton: 'カメラを閉じる',
+    cameraButtonAria: (roomCode) => `${roomCode} のカメラ映像を切り替え`,
+    panelTitle: (roomCode) => `座席検知カメラ · ${roomCode}`,
+    demoBadge: 'デモ映像',
+    healthBadges: {
+      ONLINE: 'オンライン',
+      DEGRADED: '接続低下',
+      OFFLINE: 'オフライン',
+      DISABLED: '無効',
+    },
+    liveBadge: 'ライブ',
+    playVideo: '再生',
+    pauseVideo: '一時停止',
+    showOverlay: '枠を表示',
+    hideOverlay: '枠を非表示',
+    resyncClock: '時刻再同期',
+    pipExpand: 'パネル拡大',
+    pipCollapse: 'PiP 表示',
+    sseConnected: 'SSE リアルタイム接続中',
+    sseReconnecting: 'SSE 再接続中...',
+    sseFallbackPolling: '10秒間隔ポーリング待機中',
+    loginRequiredTitle: 'ログインが必要です (401)',
+    loginRequiredBody:
+      '教室カメラ映像と座席判定オーバーレイの閲覧には認証済み HUST アカウントが必要です。',
+    loginRequiredCta: 'ログインして閲覧',
+    unavailableTitle: 'カメラ配信を利用できません (503)',
+    unavailableBody:
+      '映像認識サービスまたは配信プロキシが停止しています。座席状態はチェックイン情報にフォールバックします。',
+    disabledTitle: 'カメラは無効化されています',
+    disabledBody:
+      '管理者によりこの教室のカメラが無効化されています。通常のチェックイン・報告データが表示されます。',
+    offlineTitle: 'カメラはオフラインです',
+    offlineBody:
+      '15秒以上ハートビートを受信できないため、安全な基本状態にフォールバックしました。',
+    nonDemoRefusedTitle: '実カメラ映像は非公開です',
+    nonDemoRefusedBody:
+      'サーバー側プライバシーぼかし機能が検証されるまで、デモ以外の実カメラ映像は拒否されます。',
+    streamLoadError: 'カメラ映像ストリームの読み込みに失敗しました (503)。',
+    overlayLegendTitle: '座席ポリゴン判定状態',
+    clockSyncMeta: (secondsText) => `同期位置: ${secondsText}s`,
+    noOverlayNotice: 'キャリブレーション済みの座席ポリゴンはありません。',
+    statusLabels: {
+      OCCUPIED: '着席中',
+      FREE: '空席',
+      UNKNOWN: '不明',
+      UNMONITORED: '対象外',
+    },
   },
   lending: {
     title: '100W モバイルバッテリー & 延長コード貸出',
@@ -634,6 +765,17 @@ export const ja: TranslationDictionary = {
     qrExportError:
       'QRコードPNGを書き出せませんでした。再試行するか画面上のQRコードを窓口でご提示ください。',
     qrCloseDialogAria: 'QRコードダイアログを閉じる',
+    qrProgressAria: (mmss) => `仮押さえ残り時間 ${mmss}`,
+    qrTerminalConvertedTitle: '100Wバッテリーを受け取り済みです',
+    qrTerminalConvertedBody: (counterCode) =>
+      `窓口 ${counterCode} の仮押さえはスキャンされ、貸出中ステータスへ切り替わりました。`,
+    qrTerminalExpiredTitle: '仮押さえQRコードの有効期限切れ',
+    qrTerminalExpiredBody: (counterCode) =>
+      `窓口 ${counterCode} の5分間仮押さえは期限切れとなり、在庫が返却されました。必要な場合は新しく仮押さえを作成してください。`,
+    qrTerminalCancelledTitle: '仮押さえはキャンセルされました',
+    qrTerminalCancelledBody: (counterCode) =>
+      `窓口 ${counterCode} の仮押さえはキャンセルされました。受取準備ができたら新しく仮押さえを作成してください。`,
+    qrTerminalOpenLendingCta: '100W貸出画面を開く',
     sseToastCheckedOut: (batterySerial, counterCode) =>
       `窓口 ${counterCode} で100Wバッテリー (${batterySerial}) を受け取りました。`,
     sseToastHoldExpired: (counterCode) =>
@@ -942,6 +1084,29 @@ export const ja: TranslationDictionary = {
       emptyMessage: '建物データがありません。',
       updateSuccess: (code) => `建物 ${code} の設定を更新しました。`,
     },
+    cameras: {
+      heading: '教室カメラ・視覚認識管理',
+      subtitle: '各教室の空席検知カメラを有効/無効にし、監査ログを記録します。',
+      emptyMessage: 'カメラが設定された教室はありません。',
+      roomCodeCol: '教室',
+      cameraCodeCol: 'カメラコード',
+      sourceCol: 'ソース',
+      statusCol: '状態',
+      actionsCol: '操作',
+      reasonLabel: '変更理由（監査ログ用・任意）',
+      reasonPlaceholder: '例: レンズ点検または試験期間のため無効化...',
+      enableButton: 'カメラを有効化',
+      disableButton: 'カメラを無効化',
+      confirmAction: '変更を確定',
+      demoTag: 'デモ映像',
+      authorizedTag: '実カメラ',
+      blurOnTag: 'ぼかし有効',
+      blurOffTag: 'ぼかし無効',
+      toggleSuccess: (roomCode, enabled) =>
+        enabled
+          ? `教室 ${roomCode} のカメラを有効化しました。`
+          : `教室 ${roomCode} のカメラを無効化しました。`,
+    },
     users: {
       heading: 'アカウント & RBAC 権限管理',
       openCreateButton: '新規作成',
@@ -1128,7 +1293,8 @@ export const ja: TranslationDictionary = {
     emptyTitle: 'HustPower AI に質問してみましょう',
     emptyBody: '近くの空き電源席の検索、100W バッテリー確認、各種操作を自然言語で依頼できます。',
     welcomeGreeting: (displayName, role) => {
-      const name = displayName.trim();
+      const trimmed = displayName.trim();
+      const name = /^G_[0-9a-f]+$/i.test(trimmed) ? '' : trimmed;
       const prefix = name ? `${name}さん、` : '';
       switch (role) {
         case 'ROLE_STUDENT':
@@ -1170,8 +1336,63 @@ export const ja: TranslationDictionary = {
     sendingButton: '処理中...',
     stopButton: '停止',
     streamingLabel: 'リアルタイム応答中...',
-    toolStatusPrefix: '実行中',
-    toolsUsedLabel: '使用したツール',
+    toolStatusPrefix: '確認中',
+    toolsUsedLabel: '確認したデータソース',
+    checkedSourcesSingle: (label) => `確認済み: ${label}`,
+    checkedSourcesMultiple: (count, summary) => `確認済み (${count}件): ${summary}`,
+    checkedSourcesHeading: '確認したデータソース一覧',
+    toolLabels: {
+      get_current_shift: '現在の時限シフト',
+      list_buildings: '学内14棟の一覧',
+      search_rooms: '空き電源教室の検索',
+      search_available_rooms: '空き電源教室の検索',
+      lookup_rooms: '教室一覧',
+      get_floor_map: 'フロア配置図',
+      get_room_map: '部屋の座席・電源図',
+      list_counters: '5窓口の100Wバッテリー在庫',
+      get_my_active_desk: '利用中の座席',
+      get_my_lending_status: '仮押さえ・貸出ステータス',
+      create_hold_5m: '5分間100Wバッテリー仮押さえ',
+      prepare_quick_hold: '5分間仮押さえの準備',
+      create_quick_hold: '5分間100Wバッテリー仮押さえ',
+      cancel_hold: '仮押さえキャンセル',
+      check_in_desk: '座席チェックイン',
+      leave_desk: '座席チェックアウト',
+      extend_loan: '貸出時間の延長',
+      report_desk_issue: '電源設備の不具合報告',
+      list_counter_loans: '窓口の貸出中一覧',
+      list_counter_holds: '窓口の仮押さえ一覧',
+      lookup_student_lending: '学生の貸出・仮押さえ照会',
+      staff_checkout: '窓口での貸出処理',
+      staff_return: '窓口での返却処理',
+      staff_swap: '窓口でのバッテリー交換',
+      staff_restock: '窓口在庫の補充',
+      restock_counter: '窓口在庫の補充',
+      get_admin_overview: '学内設備の全体概要',
+      list_admin_buildings: '管理対象の建物一覧',
+      list_admin_reports: '不具合報告一覧',
+      get_ai_router_status: '9Router・RTK 稼働状態',
+      get_ai_usage_summary: 'AI トークン使用統計',
+      triage_admin_report: '不具合報告のトリアージ',
+      toggle_admin_building: '建物PowerLink設定の切替',
+    },
+    toolLabelFallback: 'Hust Power リアルタイムデータ',
+    actionTitles: {
+      create_hold_5m: '100Wバッテリーを5分間仮押さえ',
+      create_quick_hold: '100Wバッテリーを5分間仮押さえ',
+      cancel_hold: '5分間仮押さえをキャンセル',
+      check_in_desk: '電源付き座席へチェックイン',
+      leave_desk: '現在の座席を離席',
+      extend_loan: '100Wバッテリー貸出を延長',
+      report_desk_issue: '座席の不具合報告を送信',
+      staff_checkout: '学生へのバッテリー貸出を確定',
+      staff_return: 'バッテリー返却を確定',
+      staff_swap: 'バッテリー交換を確定',
+      staff_restock: '窓口在庫の補充を確定',
+      restock_counter: '窓口在庫の補充を確定',
+      triage_admin_report: '不具合報告の対応を確定',
+      toggle_admin_building: '建物の有効化設定を確定',
+    },
     actionCardTitle: 'システム操作の確認',
     actionConfirmButton: '確定して実行',
     actionConfirmingButton: '実行中...',
@@ -1185,6 +1406,52 @@ export const ja: TranslationDictionary = {
       EXPIRED: '期限切れ',
     },
     actionExpiresAt: (timeText) => `有効期限 ${timeText}`,
+    holdStatuses: {
+      HELD: '仮押さえ中',
+      CONVERTED: '貸出済み',
+      CANCELLED: 'キャンセル済み',
+      EXPIRED: '期限切れ',
+    },
+    holdCardTitle: '100Wバッテリー仮押さえ',
+    holdCardOpenQrButton: 'QRを表示',
+    holdCardViewStatusButton: '状態を表示',
+    holdCardRemaining: (mmss) => `残り ${mmss}`,
+    holdCardExpiredShort: '期限切れ',
+    loanCardTitle: '100Wバッテリー貸出中',
+    loanCardRemaining: (hhmmss) => `残り ${hhmmss}`,
+    loanCardExpiringReminder: (minutesLeft) =>
+      `返却期限まであと約${minutesLeft}分です。返却または対象時間帯での延長をご検討ください。`,
+    loanCardExtendConfirmPrompt: (minutes, counterCode) =>
+      `窓口 ${counterCode} の貸出時間を +${minutes}分延長しますか？`,
+    loanCardExtendConfirmButton: '延長を確定',
+    loanCardExtendCancelButton: 'キャンセル',
+    loanCardExtendSuccess: (minutes, counterCode) =>
+      `窓口 ${counterCode} の貸出時間を +${minutes}分延長しました。`,
+    loanCardExtendWindowHint: (windowMinutes) =>
+      `返却期限の残り ${windowMinutes} 分以内から延長できます。`,
+    followUpSuggestionsTitle: '続けて質問',
+    followUpSuggestions: {
+      ANONYMOUS: [
+        '5窓口の100Wバッテリー在庫を確認する',
+        'D4棟の空き電源教室を探す',
+      ],
+      ROLE_STUDENT: [
+        '一番近い窓口で100Wバッテリーを仮押さえする',
+        '近くで電源が空いている教室を探す',
+      ],
+      ROLE_STAFF: [
+        'QR読み取り待ちの仮押さえ一覧を見る',
+        '全5窓口の現在在庫を確認する',
+      ],
+      ROLE_ADMIN: [
+        '未対応の電源不具合報告を確認する',
+        '延滞中の100Wバッテリー貸出を確認する',
+      ],
+    },
+    holdFollowUpSuggestions: [
+      '近くの空き電源教室を探す',
+      '現在利用中の座席を確認する',
+    ],
     signInCta: 'ログインする',
     guestPromptHint: '学生アカウントでログインすると履歴保存と自動仮押さえ機能が利用できます。',
     authSecretMismatchDiagnostic:

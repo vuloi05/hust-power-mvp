@@ -29,8 +29,13 @@ class RoomCodeNormalizerTest {
     void normalizesC7WingAndB1SuffixAndStandardLectureHalls() {
         assertThat(RoomCodeNormalizer.normalizeRoomCode("C7 E301")).isEqualTo("C7-E301");
         assertThat(RoomCodeNormalizer.normalizeRoomCode("C7E301")).isEqualTo("C7-E301");
+        assertThat(RoomCodeNormalizer.normalizeRoomCode("C7-E605")).isEqualTo("C7-E605");
+        assertThat(RoomCodeNormalizer.normalizeRoomCode("C7-614M")).isEqualTo("C7-614m");
         assertThat(RoomCodeNormalizer.normalizeRoomCode("B1-301A")).isEqualTo("B1-301a");
         assertThat(RoomCodeNormalizer.normalizeRoomCode("b1 301a")).isEqualTo("B1-301a");
+        assertThat(RoomCodeNormalizer.normalizeRoomCode("B1-HOI-TRUONG")).isEqualTo("B1-HOI-TRUONG");
+        assertThat(RoomCodeNormalizer.normalizeRoomCode("b1 hoi truong")).isEqualTo("B1-HOI-TRUONG");
+        assertThat(RoomCodeNormalizer.normalizeRoomCode("d3,5 502a")).isEqualTo("D3-5-502a");
         assertThat(RoomCodeNormalizer.normalizeRoomCode("d9 306")).isEqualTo("D9-306");
         assertThat(RoomCodeNormalizer.normalizeRoomCode("D9306")).isEqualTo("D9-306");
         assertThat(RoomCodeNormalizer.normalizeRoomCode("TC204")).isEqualTo("TC-204");

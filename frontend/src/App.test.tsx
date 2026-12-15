@@ -379,6 +379,19 @@ describe('Hust Power Workspace App', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+        return new Response(
+          JSON.stringify({
+            buildingCode: 'D9',
+            floorNumber: 3,
+            rooms: [MOCK_ROOM_MAP],
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
       if (url.includes('/api/v1/rooms/D9-306/map')) {
         return new Response(JSON.stringify(MOCK_ROOM_MAP), {
           status: 200,
@@ -389,7 +402,7 @@ describe('Hust Power Workspace App', () => {
         if (url.includes('query=D3-5-201')) {
           return new Response(
             JSON.stringify({
-              rooms: MOCK_ROOMS,
+              rooms: [],
               contextualGuidance: {
                 queriedCode: 'D3-5-201',
                 buildingCode: 'D3-5',
@@ -502,7 +515,9 @@ describe('Hust Power Workspace App', () => {
     expect(await screen.findByRole('button', { name: /Đi tới tòa D9 gần nhất/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Đi tới tòa D9 gần nhất/ }));
 
-    // Open room D9-306, select desk A1, check in, verify PinnedActiveBar, then leave desk.
+    // Jump to D9 Level 2 cutaway -> Floor-First drill-down to Floor 3 -> Open room D9-306, select desk A1, check in, verify PinnedActiveBar, then leave desk.
+    const floor3Buttons = await screen.findAllByRole('button', { name: /Tầng 3/ });
+    fireEvent.click(floor3Buttons[0]!);
     const roomButtons = await screen.findAllByRole('button', { name: /D9-306/ });
     fireEvent.click(roomButtons[0]!);
 
@@ -1810,6 +1825,19 @@ describe('Hust Power Workspace App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/api/v1/rooms/floor-map')) {
+        return new Response(
+          JSON.stringify({
+            buildingCode: 'D9',
+            floorNumber: 3,
+            rooms: [mixedRoomMap, fullRoomMap],
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
       if (url.includes('/api/v1/rooms/D9-306/map')) {
         return new Response(JSON.stringify(mixedRoomMap), {
           status: 200,
@@ -1836,9 +1864,11 @@ describe('Hust Power Workspace App', () => {
 
     const { container } = render(<App />);
 
-    // Enter building D9, open D9-306 and filter minFreePorts=2 -> A1 is dimmed in place, filter summary shows 1/2
+    // Enter building D9 cutaway -> Floor 3 focus -> open D9-306 and filter minFreePorts=2 -> A1 is dimmed in place, filter summary shows 1/2
     const d9BuildingButtons = await screen.findAllByRole('button', { name: /\bD9\b/ }, { timeout: 4000 });
     fireEvent.click(d9BuildingButtons[0]!);
+    const floor3Btns = await screen.findAllByRole('button', { name: /Tầng 3/ }, { timeout: 4000 });
+    fireEvent.click(floor3Btns[0]!);
     const d9Buttons = await screen.findAllByRole('button', { name: /D9-306/ }, { timeout: 4000 });
     fireEvent.click(d9Buttons[0]!);
     expect((await screen.findAllByRole('button', { name: /\bA1\b/ }, { timeout: 4000 })).length).toBeGreaterThan(0);
@@ -1849,8 +1879,8 @@ describe('Hust Power Workspace App', () => {
     expect(container.querySelector('[data-filtered-match="false"]')).not.toBeNull();
     expect(container.querySelector('[data-filtered-match="true"]')).not.toBeNull();
 
-    // Open full room D9-307 (0 free ports) -> smart cross-sell banner appears and jumps to Lending tab
-    fireEvent.click(screen.getByRole('button', { name: 'Về mặt cắt tòa nhà' }));
+    // Return to Floor 3 plan and open full room D9-307 (0 free ports) -> smart cross-sell banner appears and jumps to Lending tab
+    fireEvent.click(screen.getByRole('button', { name: 'Tầng 3' }));
     fireEvent.click((await screen.findAllByRole('button', { name: /D9-307/ }))[0]!);
     expect(await screen.findByText('Phòng D9-307 đã hết ổ trống trong ca này')).toBeTruthy();
 

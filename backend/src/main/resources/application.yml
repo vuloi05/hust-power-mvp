@@ -136,6 +136,9 @@ powerlink:
     read-capacity: 1200
     read-refill-tokens: 1200
     read-refill-seconds: 60
+    vision-internal-capacity: 300
+    vision-internal-refill-tokens: 300
+    vision-internal-refill-seconds: 60
   scheduler:
     enabled: ${HUST_POWER_SCHEDULER_ENABLED:${POWERLINK_SCHEDULER_ENABLED:true}}
     batch-size: 100
@@ -161,3 +164,15 @@ powerlink:
     early-check-in-grace-minutes: ${HUST_POWER_SHIFT_EARLY_CHECK_IN_GRACE_MINUTES:15}
   time:
     fixed-instant: ${HUST_POWER_FIXED_INSTANT:}
+  vision:
+    enabled: ${HUST_POWER_VISION_ENABLED:true}
+    internal-secret: ${HUST_POWER_VISION_SECRET:${HUST_POWER_VISION_HMAC_SECRET:}}
+    vision-service-url: ${HUST_POWER_VISION_URL:${HUST_POWER_VISION_BASE_URL:http://vision-service:8002}}
+    heartbeat-stale-seconds: ${HUST_POWER_VISION_HEARTBEAT_STALE_SECONDS:15}
+    advisory-empty-seconds: ${HUST_POWER_VISION_ADVISORY_EMPTY_SECONDS:120}
+    max-sse-per-room: ${HUST_POWER_VISION_MAX_SSE_PER_ROOM:60}
+    max-sse-per-user-per-room: ${HUST_POWER_VISION_MAX_SSE_PER_USER_PER_ROOM:3}
+    max-sse-total: ${HUST_POWER_VISION_MAX_SSE_TOTAL:300}
+    demo-notice-vi: ${HUST_POWER_VISION_NOTICE_VI:}
+    demo-notice-en: ${HUST_POWER_VISION_NOTICE_EN:}
+    demo-notice-ja: ${HUST_POWER_VISION_NOTICE_JA:}

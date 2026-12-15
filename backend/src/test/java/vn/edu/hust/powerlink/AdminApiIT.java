@@ -115,7 +115,9 @@ class AdminApiIT {
         jdbcTemplate.update("""
                 UPDATE desks d
                 SET status = 'MAINTENANCE',
-                    free_ports = 0
+                    free_ports = 0,
+                    crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL
                 FROM rooms r
                 WHERE d.room_id = r.id
                   AND r.code = 'D9-501'
@@ -133,6 +135,7 @@ class AdminApiIT {
         jdbcTemplate.update("""
                 UPDATE desk_reports dr
                 SET status = 'OPEN',
+                    consensus_active = TRUE,
                     resolved_at = NULL,
                     resolved_by = NULL,
                     resolution_note = NULL

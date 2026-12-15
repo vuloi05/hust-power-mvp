@@ -11,7 +11,7 @@ public record RoomSummaryResponse(
         String buildingCode,
         int floorNumber,
         String roomProfile,
-        int capacitySeats,
+        Integer capacitySeats,
         double layoutWidth,
         double layoutHeight,
         String noiseLevel,
@@ -22,7 +22,10 @@ public record RoomSummaryResponse(
         int totalDesks,
         int availableDesks,
         List<OutletType> outletTypes,
-        @JsonProperty("isEstimated") boolean isEstimated
+        @JsonProperty("isEstimated") boolean isEstimated,
+        boolean viewOnly,
+        String sourceRef,
+        boolean hasCamera
 ) {
 
     public RoomSummaryResponse {
@@ -37,7 +40,7 @@ public record RoomSummaryResponse(
             String buildingCode,
             int floorNumber,
             String roomProfile,
-            int capacitySeats,
+            Integer capacitySeats,
             double layoutWidth,
             double layoutHeight,
             String noiseLevel,
@@ -68,6 +71,105 @@ public record RoomSummaryResponse(
                 totalDesks,
                 availableDesks,
                 outletTypes,
+                false,
+                false,
+                null,
+                false
+        );
+    }
+
+    public RoomSummaryResponse(
+            String code,
+            String nameVi,
+            String nameEn,
+            String nameJa,
+            String buildingCode,
+            int floorNumber,
+            String roomProfile,
+            Integer capacitySeats,
+            double layoutWidth,
+            double layoutHeight,
+            String noiseLevel,
+            boolean hasNearWindow,
+            int freePorts,
+            int totalPorts,
+            int availableDesksCount,
+            int totalDesks,
+            int availableDesks,
+            List<OutletType> outletTypes,
+            boolean isEstimated
+    ) {
+        this(
+                code,
+                nameVi,
+                nameEn,
+                nameJa,
+                buildingCode,
+                floorNumber,
+                roomProfile,
+                capacitySeats,
+                layoutWidth,
+                layoutHeight,
+                noiseLevel,
+                hasNearWindow,
+                freePorts,
+                totalPorts,
+                availableDesksCount,
+                totalDesks,
+                availableDesks,
+                outletTypes,
+                isEstimated,
+                false,
+                null,
+                false
+        );
+    }
+
+    public RoomSummaryResponse(
+            String code,
+            String nameVi,
+            String nameEn,
+            String nameJa,
+            String buildingCode,
+            int floorNumber,
+            String roomProfile,
+            Integer capacitySeats,
+            double layoutWidth,
+            double layoutHeight,
+            String noiseLevel,
+            boolean hasNearWindow,
+            int freePorts,
+            int totalPorts,
+            int availableDesksCount,
+            int totalDesks,
+            int availableDesks,
+            List<OutletType> outletTypes,
+            boolean isEstimated,
+            boolean viewOnly,
+            String sourceRef
+    ) {
+        this(
+                code,
+                nameVi,
+                nameEn,
+                nameJa,
+                buildingCode,
+                floorNumber,
+                roomProfile,
+                capacitySeats,
+                layoutWidth,
+                layoutHeight,
+                noiseLevel,
+                hasNearWindow,
+                freePorts,
+                totalPorts,
+                availableDesksCount,
+                totalDesks,
+                availableDesks,
+                outletTypes,
+                isEstimated,
+                viewOnly,
+                sourceRef,
                 false
         );
     }

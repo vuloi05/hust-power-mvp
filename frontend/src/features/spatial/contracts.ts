@@ -1,5 +1,7 @@
 import type {
+  BuildingFloorSummaryDto,
   BuildingSummary,
+  ContextualRoomGuidance,
   DeskNode,
   NoiseLevel,
   RoomDetail,
@@ -56,12 +58,14 @@ export interface RoomFloorItem {
   readonly buildingCode: string;
   readonly floorNumber: number;
   readonly roomProfile: RoomProfile;
-  readonly capacitySeats: number;
+  readonly capacitySeats: number | null;
   readonly freePorts?: number;
   readonly totalPorts?: number;
   readonly noiseLevel: NoiseLevel;
   readonly hasNearWindow: boolean;
   readonly isEstimated?: boolean;
+  readonly viewOnly?: boolean;
+  readonly sourceRef?: string | null;
 }
 
 export interface CounterFloorItem {
@@ -78,6 +82,21 @@ export interface CounterFloorItem {
 export interface RoomDetailItem extends RoomDetail {
   readonly resolvedShiftCode?: ShiftCode;
   readonly previewNextShift?: boolean;
+  readonly contextualGuidance?: ContextualRoomGuidance | null;
+}
+
+export type SpatialStageErrorKind =
+  | 'building-not-found'
+  | 'floor-out-of-range'
+  | 'room-not-found';
+
+export interface SpatialStageErrorState {
+  readonly kind: SpatialStageErrorKind;
+  readonly buildingCode?: string;
+  readonly floorNumber?: number | null;
+  readonly rawFloorInput?: string | null;
+  readonly roomCode?: string;
+  readonly maxFloors?: number;
 }
 
 export interface DeskItem extends DeskNode {
@@ -123,8 +142,12 @@ export interface SpatialStageProps {
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
   readonly floorMapRooms?: readonly RoomMapDetail[];
+  readonly floorMapMeta?: BuildingFloorSummaryDto | null;
+  readonly floorMapViewOnly?: boolean;
+  readonly floorMapContextualGuidance?: ContextualRoomGuidance | null;
   readonly floorMapError?: string | null;
   readonly onRetryFloorMap?: () => void;
+  readonly stageError?: SpatialStageErrorState | null;
   readonly selectedRoom: RoomDetailItem | null;
   readonly desks: readonly DeskItem[];
   readonly selectedDeskId: number | null;
@@ -135,6 +158,7 @@ export interface SpatialStageProps {
   readonly onBackToCampus: () => void;
   readonly onBackToBuilding: () => void;
   readonly onBackToFloor?: () => void;
+  readonly onRetryRoom?: () => void;
   readonly onJumpToNearestActive: (targetBuildingCode: string) => void;
   readonly contextualLandmark?: CampusLandmarkGuidance | null;
   readonly hasActiveDeskFilter?: boolean;
@@ -142,6 +166,8 @@ export interface SpatialStageProps {
   readonly isLoading?: boolean;
   readonly isCollapsedMobile?: boolean;
   readonly onToggleCollapseMobile?: () => void;
+  readonly isCameraOpen?: boolean;
+  readonly onToggleCamera?: () => void;
   readonly focusStageSeq?: number;
   readonly className?: string;
 }

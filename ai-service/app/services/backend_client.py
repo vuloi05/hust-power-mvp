@@ -12,7 +12,7 @@ from app.core.http_client import http_client_manager
 
 logger = logging.getLogger("app.services.backend_client")
 
-_SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.,_-]{0,31}$")
 MAX_LOAN_QR_LENGTH = 160
 STUDENT_CODE_RE = re.compile(r"^(?:20[1-3][0-9]{5}|[A-Za-z0-9_-]{6,20})$")
 CANONICAL_HOLD_QR_RE = re.compile(
@@ -331,6 +331,37 @@ class BackendClient:
                 "minFreePorts": min_free_ports,
                 "outletType": outlet_type,
                 "query": query,
+            },
+        )
+
+    async def get_floor_map(
+        self,
+        building_code: str,
+        floor_number: int,
+        *,
+        shift_code: str | None = None,
+        language: str = "vi",
+    ) -> dict[str, Any]:
+        _encode_safe_code_segment(building_code, "buildingCode")
+        if (
+            isinstance(floor_number, bool)
+            or not isinstance(floor_number, int)
+            or not (1 <= floor_number <= 30)
+        ):
+            raise BackendApiError(
+                status_code=400,
+                code="VALIDATION_ERROR",
+                title="Validation error",
+                detail="floorNumber must be an integer between 1 and 30.",
+            )
+        return await self._request_dict(
+            "GET",
+            "/api/v1/rooms/floor-map",
+            language=language,
+            params={
+                "buildingCode": building_code.strip().upper(),
+                "floorNumber": floor_number,
+                "shiftCode": shift_code,
             },
         )
 

@@ -37,6 +37,8 @@ export interface CampusEnvironmentPalette {
   readonly urbanGround: THREE.Color;
   readonly urbanBlockLight: THREE.Color;
   readonly urbanBlockMid: THREE.Color;
+  readonly urbanRoofCap: THREE.Color;
+  readonly urbanRoadRibbon: THREE.Color;
   readonly grassLight: THREE.Color;
   readonly grassMid: THREE.Color;
   readonly grassDark: THREE.Color;
@@ -45,14 +47,35 @@ export interface CampusEnvironmentPalette {
   readonly plazaBorder: THREE.Color;
   readonly parkingApron: THREE.Color;
   readonly parkingStripe: THREE.Color;
+  readonly parkingShedRoof: THREE.Color;
+  readonly parkingShedFrame: THREE.Color;
+  readonly parkingRack: THREE.Color;
   readonly sportsCourt: THREE.Color;
   readonly sportsTrack: THREE.Color;
   readonly sportsLine: THREE.Color;
+  readonly stadiumTurf: THREE.Color;
+  readonly stadiumGoalpost: THREE.Color;
+  readonly courtEnclosurePost: THREE.Color;
+  readonly courtEnclosureRail: THREE.Color;
+  readonly courtHoopBackboard: THREE.Color;
+  readonly courtHoopRim: THREE.Color;
   readonly asphalt: THREE.Color;
   readonly sidewalk: THREE.Color;
   readonly kerb: THREE.Color;
+  readonly kerbRamp: THREE.Color;
   readonly crosswalk: THREE.Color;
   readonly laneMarking: THREE.Color;
+  readonly fencePlinth: THREE.Color;
+  readonly fenceMetal: THREE.Color;
+  readonly fenceCap: THREE.Color;
+  readonly gateBoothWall: THREE.Color;
+  readonly gateBoothRoof: THREE.Color;
+  readonly gateBarrierRed: THREE.Color;
+  readonly gateBarrierWhite: THREE.Color;
+  readonly bollardBody: THREE.Color;
+  readonly bollardReflector: THREE.Color;
+  readonly wayfindingPole: THREE.Color;
+  readonly wayfindingSign: THREE.Color;
   readonly waterBankLimestone: THREE.Color;
   readonly waterBankInner: THREE.Color;
   readonly waterShallow: THREE.Color;
@@ -437,6 +460,8 @@ export function readCampusEnvironmentPalette(isDark: boolean): CampusEnvironment
       urbanGround: rgbColor(42, 55, 78),
       urbanBlockLight: rgbColor(64, 80, 108),
       urbanBlockMid: rgbColor(53, 68, 94),
+      urbanRoofCap: rgbColor(46, 59, 82),
+      urbanRoadRibbon: rgbColor(34, 45, 64),
       grassLight: rgbColor(46, 90, 72),
       grassMid: rgbColor(38, 76, 60),
       grassDark: rgbColor(31, 64, 51),
@@ -445,14 +470,35 @@ export function readCampusEnvironmentPalette(isDark: boolean): CampusEnvironment
       plazaBorder: rgbColor(78, 96, 122),
       parkingApron: rgbColor(46, 58, 78),
       parkingStripe: rgbColor(126, 146, 174),
+      parkingShedRoof: rgbColor(62, 86, 118),
+      parkingShedFrame: rgbColor(118, 136, 162),
+      parkingRack: rgbColor(138, 156, 182),
       sportsCourt: rgbColor(42, 86, 116),
       sportsTrack: rgbColor(124, 66, 60),
       sportsLine: rgbColor(170, 190, 214),
+      stadiumTurf: rgbColor(38, 102, 62),
+      stadiumGoalpost: rgbColor(214, 224, 238),
+      courtEnclosurePost: rgbColor(102, 122, 148),
+      courtEnclosureRail: rgbColor(128, 148, 174),
+      courtHoopBackboard: rgbColor(206, 222, 238),
+      courtHoopRim: rgbColor(224, 96, 64),
       asphalt: rgbColor(29, 38, 54),
       sidewalk: rgbColor(54, 68, 90),
       kerb: rgbColor(74, 92, 118),
+      kerbRamp: rgbColor(92, 112, 138),
       crosswalk: rgbColor(168, 186, 212),
       laneMarking: rgbColor(132, 152, 180),
+      fencePlinth: rgbColor(86, 98, 118),
+      fenceMetal: rgbColor(136, 154, 178),
+      fenceCap: rgbColor(116, 132, 156),
+      gateBoothWall: rgbColor(82, 98, 122),
+      gateBoothRoof: rgbColor(196, 84, 96),
+      gateBarrierRed: rgbColor(224, 92, 104),
+      gateBarrierWhite: rgbColor(218, 226, 238),
+      bollardBody: rgbColor(106, 122, 148),
+      bollardReflector: rgbColor(238, 188, 72),
+      wayfindingPole: rgbColor(116, 134, 160),
+      wayfindingSign: rgbColor(196, 78, 92),
       waterBankLimestone: rgbColor(86, 104, 130),
       waterBankInner: rgbColor(68, 84, 108),
       waterShallow: rgbColor(54, 162, 218),
@@ -480,6 +526,8 @@ export function readCampusEnvironmentPalette(isDark: boolean): CampusEnvironment
     urbanGround: rgbColor(217, 221, 212),
     urbanBlockLight: rgbColor(218, 221, 227),
     urbanBlockMid: rgbColor(208, 213, 221),
+    urbanRoofCap: rgbColor(194, 200, 210),
+    urbanRoadRibbon: rgbColor(188, 192, 198),
     grassLight: rgbColor(146, 190, 126),
     grassMid: rgbColor(126, 173, 108),
     grassDark: rgbColor(110, 156, 94),
@@ -488,14 +536,35 @@ export function readCampusEnvironmentPalette(isDark: boolean): CampusEnvironment
     plazaBorder: rgbColor(201, 194, 179),
     parkingApron: rgbColor(197, 194, 185),
     parkingStripe: rgbColor(241, 239, 233),
+    parkingShedRoof: rgbColor(92, 128, 166),
+    parkingShedFrame: rgbColor(88, 102, 120),
+    parkingRack: rgbColor(110, 124, 142),
     sportsCourt: rgbColor(59, 110, 140),
     sportsTrack: rgbColor(184, 90, 75),
     sportsLine: rgbColor(244, 246, 248),
+    stadiumTurf: rgbColor(64, 146, 82),
+    stadiumGoalpost: rgbColor(244, 246, 248),
+    courtEnclosurePost: rgbColor(78, 94, 112),
+    courtEnclosureRail: rgbColor(102, 118, 138),
+    courtHoopBackboard: rgbColor(242, 246, 250),
+    courtHoopRim: rgbColor(204, 72, 42),
     asphalt: rgbColor(78, 87, 102),
     sidewalk: rgbColor(203, 199, 190),
     kerb: rgbColor(183, 178, 168),
+    kerbRamp: rgbColor(216, 211, 200),
     crosswalk: rgbColor(243, 244, 246),
     laneMarking: rgbColor(226, 230, 236),
+    fencePlinth: rgbColor(192, 186, 174),
+    fenceMetal: rgbColor(72, 84, 100),
+    fenceCap: rgbColor(168, 160, 146),
+    gateBoothWall: rgbColor(236, 231, 220),
+    gateBoothRoof: rgbColor(166, 25, 46),
+    gateBarrierRed: rgbColor(184, 34, 54),
+    gateBarrierWhite: rgbColor(244, 245, 247),
+    bollardBody: rgbColor(76, 88, 104),
+    bollardReflector: rgbColor(232, 168, 36),
+    wayfindingPole: rgbColor(74, 86, 102),
+    wayfindingSign: rgbColor(166, 25, 46),
     waterBankLimestone: rgbColor(215, 209, 195),
     waterBankInner: rgbColor(191, 184, 168),
     waterShallow: rgbColor(76, 186, 230),

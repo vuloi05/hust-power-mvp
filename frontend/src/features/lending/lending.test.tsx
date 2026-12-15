@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import * as qrDecoder from '@hust-power/qr-decoder';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -2613,5 +2614,222 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(revokeObjectUrlMock).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
     cleanups.forEach((fn) => fn());
+  });
+
+  it('R27 T6c: HoldQrModal with showTerminalStates renders GPU scaleX progress bar, visibilitychange resync, and CONVERTED / CANCELLED / EXPIRED terminal views', () => {
+    const onClose = vi.fn();
+    const onResync = vi.fn();
+    const onOpenLending = vi.fn();
+    const baseHold: HoldResponse = {
+      holdId: 77,
+      pickupCode: 'PL-0077',
+      qrPayload: 'powerlink://hold/PL-0077/20235768',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: false,
+      requestedLoanMinutes: 120,
+      heldAt: '2026-12-10T08:00:00Z',
+      expiresAt: '2026-12-10T08:05:00Z',
+    };
+
+    let visibilityState: DocumentVisibilityState = 'hidden';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+
+    const view = render(
+      <I18nProvider initialLanguage="vi">
+        <HoldQrModal
+          isOpen
+          showTerminalStates
+          activeHold={baseHold}
+          counterName="Quầy tầng 1 tòa D9"
+          tickNowMs={Date.parse('2026-12-10T08:02:30Z')}
+          onClose={onClose}
+          onResync={onResync}
+          onOpenLending={onOpenLending}
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByTestId('hold-qr-modal').textContent).toContain('Quầy tầng 1 tòa D9');
+    expect(screen.getByTestId('hold-qr-modal-countdown').textContent).toContain('02:30');
+    const fillEl = screen.getByTestId('hold-qr-progress-fill') as HTMLElement;
+    expect(fillEl.style.transform).toBe('scaleX(0.5)');
+
+    // Visibility resync fires when tab becomes visible
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(onResync).toHaveBeenCalledTimes(0);
+    visibilityState = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(onResync).toHaveBeenCalledTimes(1);
+
+    // Transition to CONVERTED -> stays open with terminal banner & zero QR matrix
+    view.rerender(
+      <I18nProvider initialLanguage="vi">
+        <HoldQrModal
+          isOpen
+          showTerminalStates
+          activeHold={{ ...baseHold, status: 'CONVERTED' }}
+          counterName="Quầy tầng 1 tòa D9"
+          tickNowMs={Date.parse('2026-12-10T08:02:45Z')}
+          onClose={onClose}
+          onResync={onResync}
+          onOpenLending={onOpenLending}
+        />
+      </I18nProvider>,
+    );
+    const convertedTerminal = screen.getByTestId('hold-qr-terminal-state');
+    expect(convertedTerminal.getAttribute('data-hold-terminal-status')).toBe('CONVERTED');
+    expect(screen.getByTestId('hold-qr-modal').querySelector('svg.pl-qr-matrix')).toBeNull();
+    expect(screen.queryByTestId('hold-save-qr-btn')).toBeNull();
+    fireEvent.click(screen.getByTestId('hold-qr-open-lending-btn'));
+    expect(onOpenLending).toHaveBeenCalledTimes(1);
+
+    // Transition to CANCELLED
+    view.rerender(
+      <I18nProvider initialLanguage="vi">
+        <HoldQrModal
+          isOpen
+          showTerminalStates
+          activeHold={{ ...baseHold, status: 'CANCELLED' }}
+          tickNowMs={Date.parse('2026-12-10T08:02:50Z')}
+          onClose={onClose}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('hold-qr-terminal-state').getAttribute('data-hold-terminal-status')).toBe(
+      'CANCELLED',
+    );
+
+    // Transition to EXPIRED when remainingMs hits 0 even if server status was still HELD
+    view.rerender(
+      <I18nProvider initialLanguage="vi">
+        <HoldQrModal
+          isOpen
+          showTerminalStates
+          activeHold={baseHold}
+          tickNowMs={Date.parse('2026-12-10T08:05:00Z')}
+          onClose={onClose}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('hold-qr-terminal-state').getAttribute('data-hold-terminal-status')).toBe(
+      'EXPIRED',
+    );
+    expect(screen.getByTestId('hold-qr-modal').querySelector('svg.pl-qr-matrix')).toBeNull();
+
+    view.unmount();
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(onResync).toHaveBeenCalledTimes(1);
+  });
+
+  it('R28E Regression: restores focus to explicit returnFocusRef even when another element kept activeElement on open, and falls back when disabled/disconnected', () => {
+    const hold: HoldResponse = {
+      holdId: 88,
+      pickupCode: 'PL-0088',
+      qrPayload: 'powerlink://hold/PL-0088/20235768',
+      counterCode: 'D9-T1',
+      status: 'HELD',
+      needExtensionCord: false,
+      heldAt: '2026-12-15T07:00:00Z',
+      expiresAt: '2026-12-15T07:05:00Z',
+    };
+
+    function FocusRestoreHarness({
+      disableReturnTarget = false,
+      useDisconnectedRef = false,
+    }: {
+      readonly disableReturnTarget?: boolean;
+      readonly useDisconnectedRef?: boolean;
+    }) {
+      const [isOpen, setIsOpen] = useState(false);
+      const connectedButtonRef = useRef<HTMLButtonElement | null>(null);
+      const disconnectedButtonRef = useRef<HTMLButtonElement | null>(
+        typeof document !== 'undefined' ? document.createElement('button') : null,
+      );
+
+      return (
+        <div>
+          <textarea data-testid="r28e-other-textarea" aria-label="Composer" />
+          <button
+            ref={connectedButtonRef}
+            type="button"
+            disabled={disableReturnTarget}
+            data-testid="r28e-return-btn"
+          >
+            Xem QR
+          </button>
+          <button
+            type="button"
+            data-testid="r28e-open-modal-btn"
+            onClick={() => setIsOpen(true)}
+          >
+            Mở modal
+          </button>
+          <HoldQrModal
+            isOpen={isOpen}
+            activeHold={hold}
+            tickNowMs={Date.parse('2026-12-15T07:01:00Z')}
+            onClose={() => setIsOpen(false)}
+            returnFocusRef={useDisconnectedRef ? disconnectedButtonRef : connectedButtonRef}
+          />
+        </div>
+      );
+    }
+
+    // 1. Connected & enabled returnFocusRef wins over activeElement (<textarea>) on open
+    const view = render(
+      <I18nProvider initialLanguage="vi">
+        <FocusRestoreHarness />
+      </I18nProvider>,
+    );
+
+    const textarea = screen.getByTestId('r28e-other-textarea') as HTMLTextAreaElement;
+    const explicitReturnBtn = screen.getByTestId('r28e-return-btn') as HTMLButtonElement;
+    textarea.focus();
+    expect(document.activeElement).toBe(textarea);
+
+    fireEvent.click(screen.getByTestId('r28e-open-modal-btn'));
+    expect(screen.getByTestId('hold-qr-modal')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('hold-qr-close-btn'));
+    expect(screen.queryByTestId('hold-qr-modal')).toBeNull();
+    expect(document.activeElement).toBe(explicitReturnBtn);
+    expect(document.activeElement).not.toBe(textarea);
+
+    // 2. Disabled returnFocusRef falls back cleanly to previousFocusRef (<textarea>)
+    view.rerender(
+      <I18nProvider initialLanguage="vi">
+        <FocusRestoreHarness disableReturnTarget />
+      </I18nProvider>,
+    );
+    expect(explicitReturnBtn.disabled).toBe(true);
+    textarea.focus();
+    expect(document.activeElement).toBe(textarea);
+
+    fireEvent.click(screen.getByTestId('r28e-open-modal-btn'));
+    expect(screen.getByTestId('hold-qr-modal')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('hold-qr-close-btn'));
+    expect(screen.queryByTestId('hold-qr-modal')).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+
+    // 3. Disconnected returnFocusRef falls back cleanly to previousFocusRef (<textarea>)
+    view.rerender(
+      <I18nProvider initialLanguage="vi">
+        <FocusRestoreHarness useDisconnectedRef />
+      </I18nProvider>,
+    );
+    textarea.focus();
+    expect(document.activeElement).toBe(textarea);
+
+    fireEvent.click(screen.getByTestId('r28e-open-modal-btn'));
+    expect(screen.getByTestId('hold-qr-modal')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('hold-qr-close-btn'));
+    expect(screen.queryByTestId('hold-qr-modal')).toBeNull();
+    expect(document.activeElement).toBe(textarea);
   });
 });

@@ -12,7 +12,7 @@
 
 - Ground the interactive 3D campus and room maps in verified HUST layout documented in `docs/DESIGN_DIRECTION.md` and `docs/research/ROUND2_SOURCES.md`:
   - **14 Real Buildings & Axes**: 5 street axes (`Đại Cồ Việt`, `Giải Phóng`, `Trần Đại Nghĩa`, `Tạ Quang Bửu`, `Lê Thanh Nghị`), 3 gates including `Cổng Parabol` (inset ~20m from Giải Phóng), `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, **4 PowerLink-active buildings** (`D9`, `TC`, `D4`, `TQB`), and **10 contextual HUST landmarks** (`C1`, `C2`, `C7` E-shaped 9-story, `D3`, `D3-5`, `D5`, `D6`, `D7`, `D8` 11-story, `B1`).
-  - **3-Level 3D Drill-Down**: Level 1 Campus 3D -> Level 2 Building Cutaway (floors + T1/T3/T4 counters) -> Level 3 Room 3D Desk & Outlet Blueprint (`roomProfile`: `LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
+  - **3-Level 3D Drill-Down**: Level 1 Campus 3D -> Level 2 Building Cutaway (floors + T1/T3/T4 counters) -> Level 2 Floor Focus Sub-State (`/map/:buildingCode/floor/:n`, shown before choosing a room) -> Level 3 Room Blueprint / View-Only Drawer (`roomProfile`: `LECTURE_TIERED`, `CLASSROOM_COMPACT`, `LIBRARY_STUDY`, `LIBRARY_GROUP`).
 
 ## Self-Hosted Typography, Tokens & Theme Parity (`[TARGET]`)
 

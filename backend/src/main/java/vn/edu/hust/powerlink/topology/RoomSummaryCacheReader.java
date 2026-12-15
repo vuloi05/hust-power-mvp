@@ -35,4 +35,12 @@ public class RoomSummaryCacheReader {
                 queryPattern
         ));
     }
+
+    @Cacheable(
+            cacheNames = CacheNames.ROOMS,
+            key = "'excl:' + T(String).valueOf(#buildingId) + ':' + T(String).valueOf(#queryPattern)"
+    )
+    public int countExcludedViewOnlyRoomsCached(Long buildingId, String queryPattern) {
+        return topologyQueryRepository.countExcludedViewOnlyRooms(buildingId, queryPattern);
+    }
 }

@@ -929,7 +929,7 @@ await describe("Tier 4 — Real-World HUST Workloads & Concurrency Stress", asyn
       assert.equal(disableD4.status, 200);
       assert.equal(disableD4.json?.powerLinkEnabled, false);
 
-      const allRooms = await client.getRooms();
+      const allRooms = await client.getRooms({ onlyAvailable: true });
       assert.equal(allRooms.status, 200);
       const roomList = extractRooms(assertPresent(allRooms.json, "All rooms missing"));
       assert.equal(roomList.some((r) => r.buildingCode === "D4"), false);

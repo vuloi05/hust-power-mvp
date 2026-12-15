@@ -20,6 +20,7 @@ const LEGEND_STATUSES: readonly LegendStatus[] = [
   'no-outlet',
   'maintenance',
   'powerbank-ready',
+  'camera-detected',
 ];
 
 describe('SVGO validation', () => {

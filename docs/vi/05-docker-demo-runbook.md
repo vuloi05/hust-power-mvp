@@ -1,3 +1,4 @@
+<!-- cspell:words onnx -->
 # 05 — Ngăn xếp Docker Compose, Triển khai VPS Production & Kịch bản Demo (`docs/vi/05-docker-demo-runbook.md`)
 
 **Điều hướng**: [README](../../README.md) | [01. Đặc tả Sản phẩm](01-product-specification.md) | [02. Kiến trúc & Backend](02-architecture-and-backend.md) | [03. API & Cơ sở dữ liệu](03-api-and-database.md) | [04. Giao diện 3D & Thiết kế](04-frontend-3d-and-design.md) | **05. Hướng dẫn Docker & Demo**
@@ -214,13 +215,13 @@ Kết quả kỳ vọng:
 
 Mở `http://localhost:3000` hoặc `http://127.0.0.1:3000` (mặc định mở `/map` ở chế độ xem công khai chỉ đọc, trong khi `AiRobotTrigger` và `AiAssistantDrawer` chỉ xuất hiện sau khi đăng nhập thành công trên `/map`, `/lending`, `/staff` hoặc `/admin`) trên trình duyệt và trình diễn luồng Hust Power khép kín:
 
-### Phần A — Đăng nhập Chuẩn Production (`/login`), Xác minh Email (`/verify-email`), Quên mật khẩu (`/forgot-password`) & Không gian Kép 2D/3D 4 Cấp
+### Phần A — Đăng nhập Chuẩn Production (`/login`), Xác minh Email (`/verify-email`), Quên mật khẩu (`/forgot-password`) & Không gian Kép 2D/3D 3 Cấp (kèm Tập trung Tầng)
 
 1. **Đăng nhập Trung tâm, Đăng ký nhanh xác minh email & Quên mật khẩu (`/login`, `/verify-email`, `/forgot-password`)**: Trình bày thẻ đơn trung tâm (`HustPowerLogo`, placeholder sạch chỉ hướng dẫn sinh viên), chuyển qua lại giữa 2 tab `[Đăng nhập | Đăng ký nhanh]` (kiểm tra MSSV `8` chữ số bắt đầu `201..203`, email `@sis.hust.edu.vn` và đối chiếu phần tên email trước dấu `+tag` chứa `6` chữ số cuối của MSSV), gửi đăng ký để nhận trạng thái `201` đồng nhất `pendingVerification` rồi xác nhận qua `/verify-email`, hoặc bấm **Quên mật khẩu?** -> `/forgot-password` (gửi yêu cầu cho tài khoản sinh viên đã xác minh -> nhận `sandboxPreviewCode` ở chế độ cục bộ -> đặt mật khẩu mới -> xác nhận phiên cũ bị thu hồi và đăng nhập lại thành công).
 2. **Header Tối giản & Sân khấu Kép `'3d'` / `'2d'`**: Giới thiệu **Dropdown chọn ngôn ngữ** (`VI`/`EN`/`JA`), **Công tắc icon Sáng/Tối** (`role="switch"`) và **Menu Tài khoản/Tiện ích** hợp nhất (`HealthBadge` chỉ nổi trên thanh Header khi hệ thống `down`). Trình diễn `Cổng Parabol`, `Quảng trường C1`, `Hồ Tiền`, `Sân vận động Bách Khoa`, 4 tòa nhà kích hoạt (`D9`, `TC`, `D4`, `TQB` với **17 phòng**) và 10 tòa nhà ngữ cảnh (`C1`–`B1`), chuyển đổi trực tiếp giữa **3D Campus** và **2D Blueprint**.
 3. **Xử lý Tòa nhà Ngữ cảnh**: Nhấn vào `C7` hoặc `C1` để hiển thị thẻ thông tin kiến trúc đã bản địa hóa và bấm nút **chuyển nhanh 1 chạm** tới `D9` (xác nhận `searchQuery` được đặt lại sạch sẽ).
 4. **Đa ngôn ngữ, Giao diện Sáng/Tối & Chú giải 4 Kênh An toàn Mù màu**: Đổi trực tiếp `vi` -> `en` -> `ja` từ Dropdown ngôn ngữ, chuyển Sáng <-> Tối bằng Công tắc icon, rồi mở **Chú giải 4 kênh** và **Hướng dẫn 3 bước** trong Menu Tài khoản/Tiện ích.
-5. **Drill-down 4 Cấp (`Khuôn viên -> Tòa nhà -> Tầng -> Phòng học`), Quầy Pin Tương tác & Mặt bằng Phòng 2D/3D**: Đi sâu theo tuyến 4 cấp `/map` -> `/map/D9` (Cấp 2: chọn tầng) -> `/map/D9/floor/4` (Cấp 3: mặt bằng tầng `FloorBlueprint2D` / `FloorPlanWorld3D` đặt thẻ quầy pin & cửa phòng đúng phía hành lang) -> `/map/D9/D9-401` hoặc `/map/TQB/TQB-501` (hoặc nhấn trực tiếp thẻ/mô hình quầy mượn pin ở Cấp 2/Cấp 3 để nhảy sang `/lending` với quầy đó được chọn sẵn), lọc theo `onlyAvailable` và `minFreePorts >= 2`, bấm **Check-In**, mở form báo cáo thu gọn trong `DeskInspectorDrawer`, rồi bấm 1 chạm **"Rời chỗ"**.
+5. **Drill-down 3 Cấp kèm Tập trung Tầng (`Khuôn viên -> Tòa nhà -> Tập trung Tầng -> Phòng học`), Quầy Pin Tương tác & Mặt bằng Phòng 2D/3D**: Đi sâu theo tuyến `/map` -> `/map/D9` (Cấp 2: mặt cắt chọn tầng) -> `/map/D9/floor/4` (Cấp 2 — Tập trung Tầng: `FloorBlueprint2D` / `FloorPlanWorld3D` đặt thẻ quầy pin & cửa phòng đúng phía hành lang) -> `/map/D9/D9-401` hoặc `/map/TQB/TQB-501` (Cấp 3: bản vẽ phòng, hoặc nhấn trực tiếp thẻ/mô hình quầy mượn pin ở Cấp 2 / Tập trung Tầng để nhảy sang `/lending` với quầy đó được chọn sẵn), lọc theo `onlyAvailable` và `minFreePorts >= 2`, bấm **Check-In**, mở form báo cáo thu gọn trong `DeskInspectorDrawer`, rồi bấm 1 chạm **"Rời chỗ"**.
 
 ### Phần B — Luồng Sinh viên: Giữ chỗ nhanh 100W & Gợi ý Quầy lân cận (`/lending`)
 
@@ -273,7 +274,7 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 ### 6.2 Chứng chỉ TLS, `compose.prod.yaml` & `infra/nginx/vps-tls.conf`
 
 1. Đặt `fullchain.pem` và `privkey.pem` vào `./infra/nginx/certs/` (hoặc trỏ `HUST_POWER_TLS_CERT_DIR=/etc/letsencrypt/live/<tên-miền>` và `HUST_POWER_ACME_WEBROOT=/var/www/certbot`).
-2. `compose.prod.yaml` áp dụng `ports: !reset []` trên `db`, `backend`, `ai-service` và `frontend` (giữ `db` nội bộ qua `expose: ["5432"]`) để PostgreSQL, Spring Boot, FastAPI `ai-service` và Nginx nội bộ không mở cổng ra `0.0.0.0`. Chỉ `tls-proxy` (`nginx:1.30.8-alpine3.24`) mở `80` và `443`, thực hiện chuyển hướng `301` HTTP->HTTPS, phục vụ `/healthz` và `/.well-known/acme-challenge/`, TLS `1.2`/`1.3`, HSTS, header OWASP `security-headers.conf`, định tuyến SSE `/api/v1/ai/` và proxy thẳng `/api/` + `/actuator/health` tới `backend:8080`.
+2. `compose.prod.yaml` áp dụng `ports: !reset []` trên `db`, `backend`, `ai-service`, `vision-service` và `frontend` (giữ `db` nội bộ qua `expose: ["5432"]`) để PostgreSQL, Spring Boot, FastAPI `ai-service`, `vision-service` và Nginx nội bộ không mở cổng ra `0.0.0.0`. Mặc định `vision-service` nằm dưới `profiles: ["vision"]` (TẮT trên VPS `2 vCPU / 2-4 GiB RAM` trừ khi quản trị viên chủ động bật `--profile vision` và đặt `HUST_POWER_VISION_ENABLED=true`). Chỉ `tls-proxy` (`nginx:1.30.8-alpine3.24`) mở `80` và `443`, thực hiện chuyển hướng `301` HTTP->HTTPS, phục vụ `/healthz` và `/.well-known/acme-challenge/`, TLS `1.2`/`1.3`, HSTS, header OWASP `security-headers.conf`, định tuyến SSE `/api/v1/ai/` và proxy thẳng `/api/` + `/actuator/health` tới `backend:8080`.
 3. Khởi chạy hoặc nâng cấp stack production trên VPS:
 
    ```bash
@@ -311,7 +312,7 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
 
 ### 6.4 Cổng CI Docker Cục bộ & Hook Pre-Push (`compose.ci.yaml`, `scripts/ci/run-ci-docker.*`, `.githooks/pre-push`)
 
-1. **Ngăn xếp CI Cô lập (`compose.ci.yaml`, `name: hust-power-ci`)**: Chạy toàn bộ bộ kiểm thử xác minh trong các container ghim phiên bản (`ci-node` `node:26.13.1-alpine3.24` với volume `node_modules` ẩn danh tách riêng cho cả 5 workspace JS, `ci-python` `python:3.12.16-slim-bookworm`, `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine` gắn `/var/run/docker.sock` và `hust_power_ci_m2_cache`, cùng `ci-docs` `node:26.13.1-alpine3.24`) mà không làm ảnh hưởng tới stack `hust-power` hay `hust_power_pgdata` cục bộ.
+1. **Ngăn xếp CI Cô lập (`compose.ci.yaml`, `name: hust-power-ci`)**: Chạy toàn bộ bộ kiểm thử xác minh trong các container ghim phiên bản (`ci-node` `node:26.13.1-alpine3.24` với volume `node_modules` ẩn danh tách riêng cho cả 5 workspace JS, `ci-python` `python:3.12.16-slim-bookworm` cho `ai-service`, `ci-vision` `python:3.12.16-slim-bookworm` cho `vision-service` chạy `ruff + mypy + pytest` không tải mô hình/video, `ci-maven` `maven:3.10.2-eclipse-temurin-25-alpine` gắn `/var/run/docker.sock` và `hust_power_ci_m2_cache`, cùng `ci-docs` `node:26.13.1-alpine3.24`) mà không làm ảnh hưởng tới stack `hust-power` hay `hust_power_pgdata` cục bộ.
 2. **Chạy CI Docker Cục bộ Bằng Một Lệnh**:
 
    ```bash
@@ -324,8 +325,8 @@ cd ../e2e && npm run typecheck && npm run lint && npm run test:mock
    ./scripts/ci/run-ci-docker.ps1
    ```
 
-   Thực thi tuần tự theo cơ chế fail-fast: kiểm tra tương đồng `.gemini` == `.claude` (`18/18` SHA-256) và quét lộ bí mật/tệp cấm trên git -> `packages` + `frontend` (`tsc`, `eslint --max-warnings=0`, `svgo:check`, `test`, `build`) -> `e2e` (`typecheck`, `lint`, `test:mock`) -> `ai-service` (`ruff check .`, `mypy app`, `pytest -q`) -> `backend` (`mvn -B clean verify` cùng Testcontainers `postgres:18.7-alpine3.24`) -> kiểm lỗi tài liệu (`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`) -> build thử image production (`docker compose -f compose.yaml -f compose.prod.yaml build`) -> dọn dẹp `hust-power-ci`.
-3. **Không Gọi LLM Thật**: Cả `compose.ci.yaml`, `scripts/ci/run-ci-docker.*` lẫn `.githooks/pre-push` đều không truyền `GROQ_API_KEY*`, `OPENROUTER_API_KEY*` hay `ORCAROUTER_API_KEY*`; toàn bộ kiểm thử AI và E2E chạy hoàn toàn qua mock/fake (`npm run test:mock`, `pytest` giả lập).
+   Thực thi tuần tự theo cơ chế fail-fast: kiểm tra tương đồng `.gemini` == `.claude` (`18/18` SHA-256) và quét lộ bí mật/tệp cấm trên git -> `packages` + `frontend` (`tsc`, `eslint --max-warnings=0`, `svgo:check`, `test`, `build`) -> `e2e` (`typecheck`, `lint`, `test:mock`) -> `ai-service` (`ruff check .`, `mypy app`, `pytest -q`) -> `vision-service` (`ruff check .`, `mypy app`, `pytest -q` với unit test tổng hợp) -> `backend` (`mvn -B clean verify` cùng Testcontainers `postgres:18.7-alpine3.24`) -> kiểm lỗi tài liệu (`markdownlint-cli2` >= `0.18.1` + `cspell` `8.17.5`) -> build thử image production (`docker compose -f compose.yaml -f compose.prod.yaml build`) -> dọn dẹp `hust-power-ci`.
+3. **Không Gọi LLM Thật & Không Video/Camera Thật**: Cả `compose.ci.yaml`, `scripts/ci/run-ci-docker.*` lẫn `.githooks/pre-push` đều không truyền `GROQ_API_KEY*`, `OPENROUTER_API_KEY*`, `ORCAROUTER_API_KEY*`, trọng số `.onnx` hay video `.mp4`; toàn bộ kiểm thử AI/Vision và E2E chạy hoàn toàn qua mock/fixture tổng hợp.
 4. **Hook Pre-Push Quản lý Phiên bản**: Kích hoạt một lần cho mỗi bản clone để `git push` luôn kiểm tra bí mật, đối chiếu `.gemini`/`.claude` và chạy CI Docker cục bộ trước khi đẩy mã:
 
    ```bash

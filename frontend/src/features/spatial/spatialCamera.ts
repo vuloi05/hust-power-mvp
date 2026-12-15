@@ -42,9 +42,10 @@ export const CAMPUS_CAMERA_FOV = 42;
 
 const FLOOR_BAY_WIDTH = 6.2;
 const FLOOR_BAY_DEPTH = 5.0;
-const FLOOR_GAP_X = 0.95;
+const FLOOR_GAP_X = 2.8;
 const FLOOR_CORRIDOR_GAP_Z = 2.4;
-const FLOOR_PAIR_AISLE_Z = 1.4;
+// 6.2 units between adjacent pair outer bays prevents Row 1/Row 2 plaque overlap on 4-row floors (e.g. TC T5) while raised South plaques clear walls.
+const FLOOR_PAIR_AISLE_Z = 6.2;
 export const FLOOR_BAY_MAX_COLS = 4;
 
 export interface FloorGridLayout {
@@ -306,8 +307,8 @@ export function getCameraPreset(params: CameraPresetParams): CameraPreset {
       const fitted = computeBoundingBoxCameraFit(
         {
           minX: -slabW * 0.56,
-          maxX: slabW * 0.56 + 2.8,
-          minY: 0,
+          maxX: slabW * 0.56 + (floors >= 7 ? 8.8 : floors >= 2 ? 7.4 : 3.2),
+          minY: floors >= 7 ? -1.4 : -0.4,
           maxY: totalHeight,
           minZ: -slabD * 0.56,
           maxZ: slabD * 0.56 + 0.8,
@@ -342,24 +343,32 @@ export function getCameraPreset(params: CameraPresetParams): CameraPreset {
       params.viewportAspect > 0
         ? params.viewportAspect
         : 1.5;
+    const padZ =
+      layout.rows === 1
+        ? 4.4
+        : layout.rows === 2
+          ? 5.8
+          : layout.rows === 3
+            ? 4.2
+            : 6.22;
     const fitted = computeBoundingBoxCameraFit(
       {
-        minX: -layout.spanWidth * 0.52,
-        maxX: layout.spanWidth * 0.52,
+        minX: -layout.spanWidth * 0.5 - 0.6,
+        maxX: layout.spanWidth * 0.5 + 0.6,
         minY: 0,
-        maxY: 1.8,
-        minZ: -layout.spanDepth * 0.52,
-        maxZ: layout.spanDepth * 0.52,
+        maxY: 2.5,
+        minZ: -layout.spanDepth * 0.5 - 1.0,
+        maxZ: layout.spanDepth * 0.5 + padZ,
       },
       CAMPUS_CAMERA_FOV,
       aspect,
-      1.16,
-      [0, 0.78, 0.82],
+      0.972,
+      [0, 1.88, 0.17],
     );
     return {
       position: fitted.position,
       target: fitted.target,
-      minDistance: Math.max(6, fitted.minDistance),
+      minDistance: Math.max(4, fitted.minDistance),
       maxDistance: Math.max(48, fitted.maxDistance),
     };
   }
@@ -425,6 +434,40 @@ export function getCameraPreset(params: CameraPresetParams): CameraPreset {
     minDistance: 24,
     maxDistance: Math.round(Math.max(210, 210 * framingScale)),
   };
+}
+
+export interface ClampedPlaqueScaleParams {
+  readonly distance: number;
+  readonly fovDeg: number;
+  readonly canvasHeightPx: number;
+  readonly textureAspect: number;
+  readonly targetScreenHeightPx: number;
+  readonly minWorldHeight: number;
+  readonly maxWorldHeight: number;
+  readonly maxWorldWidth: number;
+}
+
+export function computeClampedPlaqueScale({
+  distance,
+  fovDeg,
+  canvasHeightPx,
+  textureAspect,
+  targetScreenHeightPx,
+  minWorldHeight,
+  maxWorldHeight,
+  maxWorldWidth,
+}: ClampedPlaqueScaleParams): readonly [number, number, number] {
+  const safeDist = Number.isFinite(distance) && distance > 0 ? distance : 20;
+  const safeFov = Number.isFinite(fovDeg) && fovDeg > 0 ? fovDeg : CAMPUS_CAMERA_FOV;
+  const safeCanvasH =
+    Number.isFinite(canvasHeightPx) && canvasHeightPx > 0 ? canvasHeightPx : 400;
+  const safeAspect = Number.isFinite(textureAspect) && textureAspect > 0 ? textureAspect : 2;
+
+  const worldPerPx = (2 * safeDist * Math.tan((safeFov * Math.PI) / 360)) / safeCanvasH;
+  const desiredWorldH = targetScreenHeightPx * worldPerPx;
+  const effectiveMaxH = Math.min(maxWorldHeight, maxWorldWidth / safeAspect);
+  const clampedH = Math.min(effectiveMaxH, Math.max(minWorldHeight, desiredWorldH));
+  return [clampedH * safeAspect, clampedH, 1];
 }
 
 export function computeZoomedCameraPosition(params: {

@@ -17,7 +17,7 @@ export interface BuildingBlueprint2DProps {
   readonly onSelectFloor: (floorNumber: number) => void;
   readonly buildingRooms: readonly RoomFloorItem[];
   readonly buildingCounters: readonly CounterFloorItem[];
-  readonly onSelectRoom: (roomCode: string) => void;
+  readonly onSelectRoom?: (roomCode: string) => void;
   readonly onSelectCounter?: (counterId: number) => void;
   readonly ariaLabel: string;
 }
@@ -45,7 +45,6 @@ export function BuildingBlueprint2D({
   onSelectFloor,
   buildingRooms,
   buildingCounters,
-  onSelectRoom,
   onSelectCounter,
   ariaLabel,
 }: BuildingBlueprint2DProps) {
@@ -53,6 +52,7 @@ export function BuildingBlueprint2D({
   const extraCopy = getSpatialCopy(language);
   const activeBuilding =
     buildings.find((item) => item.code === selectedBuildingCode) ?? null;
+  const isViewOnly = activeBuilding?.viewOnly ?? !(activeBuilding?.powerLinkEnabled ?? true);
   const totalFloors = Math.max(1, activeBuilding?.floors ?? 5);
   const floorsDesc = Array.from({ length: totalFloors }, (_, idx) => totalFloors - idx);
 
@@ -75,12 +75,16 @@ export function BuildingBlueprint2D({
             {activeBuilding && (
               <p className="pl-spatial-level2-meta">
                 {resolveBuildingZoneLabel(language, t, activeBuilding.zone)} ·{' '}
-                <span className="pl-tabular">
-                  {t.spatial.buildingSummaryPorts(
-                    activeBuilding.availablePortsCount,
-                    activeBuilding.totalDesks,
-                  )}
-                </span>
+                {isViewOnly ? (
+                  <span className="pl-chip">{t.spatial.contextualCard.viewOnlyBadge}</span>
+                ) : (
+                  <span className="pl-tabular">
+                    {t.spatial.buildingSummaryPorts(
+                      activeBuilding.availablePortsCount,
+                      activeBuilding.totalDesks,
+                    )}
+                  </span>
+                )}
               </p>
             )}
           </div>
@@ -115,6 +119,16 @@ export function BuildingBlueprint2D({
                 const floorRooms = buildingRooms.filter(
                   (room) => room.floorNumber === floorNum,
                 );
+                const floorFn = activeBuilding?.floorFunctions?.find(
+                  (fn) => fn.floorNumber === floorNum,
+                );
+                const floorFnLabel = floorFn
+                  ? pickLocalizedName(language, {
+                      nameVi: floorFn.labelVi,
+                      nameEn: floorFn.labelEn,
+                      nameJa: floorFn.labelJa,
+                    })
+                  : null;
                 const hasCounter = floorCounters.length > 0;
                 const hasRooms = floorRooms.length > 0;
 
@@ -146,6 +160,11 @@ export function BuildingBlueprint2D({
                             <span className="pl-chip">{extraCopy.level2.floorBadgeActive}</span>
                           )}
                         </button>
+                        {floorFnLabel && (
+                          <span className="pl-bp-floor-kind" data-testid={`floor-fn-${floorNum}`}>
+                            {floorFnLabel}
+                          </span>
+                        )}
                         {hasCounter && (
                           <span className="pl-bp-floor-kind is-counter">
                             {t.spatial.blueprint.counterFloorTag}
@@ -153,7 +172,7 @@ export function BuildingBlueprint2D({
                         )}
                         {hasRooms && (
                           <span className="pl-bp-floor-kind is-study">
-                            {t.spatial.blueprint.lectureFloorTag}
+                            {extraCopy.level2.roomCountBadge(floorRooms.length)}
                           </span>
                         )}
                       </div>
@@ -201,28 +220,36 @@ export function BuildingBlueprint2D({
                         })}
 
                         {floorRooms.map((room) => {
+                          const roomViewOnly = Boolean(room.viewOnly) || isViewOnly;
                           const freePorts = room.freePorts ?? 0;
                           const totalPorts = room.totalPorts ?? 0;
                           const isEstimated = room.isEstimated === true;
+                          const profileLabel =
+                            (t.roomProfiles[room.roomProfile] ?? t.roomProfiles.CLASSROOM_COMPACT)
+                              .label;
                           return (
-                            <button
+                            <span
                               key={room.code}
-                              type="button"
-                              className="pl-spatial-room-btn"
-                              onClick={() => onSelectRoom(room.code)}
+                              className="pl-spatial-room-pill"
+                              data-room-code={room.code}
+                              title={extraCopy.level2.enterFloorHint}
                             >
                               <Icon name="pl-desk" size={16} />
                               <span>{room.code}</span>
-                              <span
-                                className={`pl-bp-room-ports ${
-                                  freePorts > 0 ? 'has-free' : 'is-full'
-                                }`}
-                              >
-                                {freePorts}/{totalPorts} {t.common.portsUnit}
-                              </span>
-                              <span className="pl-bp-room-profile-tag">
-                                {t.roomProfiles[room.roomProfile].label}
-                              </span>
+                              {roomViewOnly ? (
+                                <span className="pl-bp-room-ports is-view-only">
+                                  {t.spatial.contextualCard.viewOnlyBadge}
+                                </span>
+                              ) : (
+                                <span
+                                  className={`pl-bp-room-ports ${
+                                    freePorts > 0 ? 'has-free' : 'is-full'
+                                  }`}
+                                >
+                                  {freePorts}/{totalPorts} {t.common.portsUnit}
+                                </span>
+                              )}
+                              <span className="pl-bp-room-profile-tag">{profileLabel}</span>
                               {isEstimated && (
                                 <span
                                   className="pl-bp-estimated-badge"
@@ -232,11 +259,11 @@ export function BuildingBlueprint2D({
                                   {t.outletMap.estimatedBadge}
                                 </span>
                               )}
-                            </button>
+                            </span>
                           );
                         })}
 
-                        {!hasCounter && !hasRooms && (
+                        {!hasCounter && !hasRooms && !floorFnLabel && (
                           <span className="pl-spatial-level2-meta">
                             {extraCopy.level2.noRoomsOnFloor}
                           </span>

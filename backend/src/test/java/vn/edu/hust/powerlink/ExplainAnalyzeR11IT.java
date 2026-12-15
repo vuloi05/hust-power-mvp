@@ -49,7 +49,9 @@ class ExplainAnalyzeR11IT {
         jdbcTemplate.update("""
                 UPDATE desks d
                 SET status = 'AVAILABLE',
-                    free_ports = d.total_ports
+                    free_ports = d.total_ports,
+                    crowd_override_status = NULL,
+                    crowd_override_expires_at = NULL
                 FROM rooms r
                 WHERE d.room_id = r.id
                   AND r.code = 'D9-306'

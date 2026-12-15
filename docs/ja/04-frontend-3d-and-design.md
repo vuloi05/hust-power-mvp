@@ -1,3 +1,4 @@
+<!-- cspell:words PDPL -->
 # 04 — フロントエンド デュアル2D/3D設計・ルーター・デザイントークン・2階層SVGシステム（`docs/ja/04-frontend-3d-and-design.md`）
 
 **ナビゲーション**: [README](../../README.md) | [01. 製品仕様書](01-product-specification.md) | [02. アーキテクチャ・バックエンド](02-architecture-and-backend.md) | [03. API・データベース設計](03-api-and-database.md) | **04. フロントエンド3D・UI設計** | [05. Dockerデモ手順書](05-docker-demo-runbook.md) | [English Baseline](../en/04-frontend-3d-and-design.md)
@@ -79,7 +80,7 @@
 
 ### 3.2 Tier 1（`24x24`）・Tier 2（`>= 32px`）カスタムSVGパイプラインと `HustPowerLogo`
 
-- **Tier 1（`Icon.tsx` + `svgo.config.mjs`）**: `24x24` `viewBox`、`2px` 余白、`1.75px` 線幅、`currentColor` のみ、`focusable="false"`、`<title>` 要素なし。**`45` 種のアイコン**（`pl-outlet`・`pl-power-bank`・`pl-desk`・`pl-building`・`pl-laptop-low-battery`・`pl-extension-cord`・`pl-refresh`・`pl-camera`・`pl-upload` に加え `pl-zoom-in` / `pl-zoom-out` やナビゲーション系）を実装済み。`StatusMarker.tsx` は `React.useId()` でSVGパターン衝突を防ぎます。
+- **Tier 1（`Icon.tsx` + `svgo.config.mjs`）**: `24x24` `viewBox`、`2px` 余白、`1.75px` 線幅、`currentColor` のみ、`focusable="false"`、`<title>` 要素なし。**`49` 種のアイコン**（`pl-outlet`・`pl-power-bank`・`pl-desk`・`pl-building`・`pl-laptop-low-battery`・`pl-extension-cord`・`pl-refresh`・`pl-camera`・`pl-upload`・`pl-floorplan` に加え `pl-zoom-in` / `pl-zoom-out` やナビゲーション系）を実装済み。`StatusMarker.tsx` は `React.useId()` でSVGパターン衝突を防ぎます。
 - **Tier 2 & 内製QR（`HustPowerLogo.tsx`・`QrMatrixSvg.tsx`・`public/favicon.svg`・`ComplexSvg.tsx`・`svgo.tier2.config.mjs`）**:
   - **ISO/IEC 18004 準拠QR描画・スキャン（`@hust-power/qr-encoder`・`@hust-power/qr-decoder`・`QrMatrixSvg.tsx`・`QrScannerModal.tsx`・`qrDecodeWorker.ts`・`qrPayload.ts`）**: `QrMatrixSvg.tsx` は `@hust-power/qr-encoder`（ランタイム依存ゼロ、統合 `<path>` 描画、`quietZone >= 4` の動的 `viewBox`、`data-qr-version`・`data-qr-modules`）で予約ペイロード（`powerlink://hold/<pickupCode>/<studentCode>`）を符号化し、ライト／ダーク双方のテーマで白背景に濃色モジュール（`--pl-qr-bg`/`--pl-qr-fg`）を描画します。`/staff/terminal` の `QrScannerModal.tsx` は遅延読込に対応し、`@hust-power/qr-decoder`（キャッシュ化 `BarcodeDetector` 高速パス + 純TS ISO/IEC 18004 GF(256) RS デコーダ、ランタイム依存ゼロ）に `[TARGET]` Round 11 の強化（再利用可能な `QrScratchBuffers`、整数ボックス平均ダウンサンプリング、`3x3` アンシャープマスクによるブレ補正、パーセンタイル輝度正規化、マルチスケールピラミッド `'fast-video'` `720px`/`1280px` および `'thorough'` 最大 `2048px`、安全クランプ付きROI追跡＋全画面フォールバック、`requestVideoFrameCallback` 駆動、`1280x720`・連続フォーカス要求、CSP `worker-src 'self'` 下の `qrDecodeWorker.ts` オフメインスレッド処理 + `OffscreenCanvas`/`ImageData` フォールバック）を組み合わせてライブカメラ読取、画像アップロード（`decodeImageFile`）、HID正規化（`parsePowerLinkQrPayload`）、他カウンター横断検索を提供します。
   - **独自ブランドエンブレム（`HustPowerLogo.tsx`）**: `'mark'`・`'lockup'`（`viewBox="0 0 64 64"`、パラボラ門アーチと100W電力コンジットを4つの意味論的 `<g>` レイヤと `useId()` `hp-arch-*`・`hp-bolt-*`・`hp-ring-*`・`hp-clip-*` で構成）に加えて、3段階キネティック `BrandIntroSplash` 用の **`'splash'` バリアント（`128x128` SVG・`<rect>` ゼロ・`m.path`/`m.circle` + `useId()` `hp-splash-*`）** を備え、ライト／ダーク適応型 `frontend/public/favicon.svg`（`@media (prefers-color-scheme: dark)`）と連携します。
@@ -104,25 +105,25 @@
   - `/login`（公開；本番準拠の中央単一カード `pl-auth-main--centered` に `[ログイン | クイック登録]` タブ、登録タブでは8桁HUST学籍番号 + 「HUST メールアドレス」必須で送信後に再送ボタン＆Sandboxリンク付き認証待ちカードへ遷移、`.pl-auth-label-row` でパスワード欄横に配置された「パスワードをお忘れですか？」リンク（`/forgot-password` へ遷移）、および `mustSetPassword: true` 時の `PasswordSetupModal` を搭載）
   - `/verify-email`（公開；`VerifyEmailPage.tsx` がメールスキャナのGETプリフェッチ対策として明示的確認ボタンを描画し、`POST /api/v1/auth/verify-email` を送信）
   - `/forgot-password`（公開；`ForgotPasswordPage.tsx` 2ステップの再設定コード送信・新パスワード設定画面。非 `prod` Sandbox モード時は `sandboxPreviewCode` を表示し、`429 Retry-After` カウントダウン（アンマウント時タイマー解放）、前後の空白をトリムしない `newPassword` 送信、および `INVALID_RESET_CODE` / `MAIL_DELIVERY_FAILED` エラー表示に対応）
-  - `/map`、`/map/:buildingCode`、`/map/:buildingCode/floor/:floorNumber`、`/map/:buildingCode/:roomCode`（ゲストは `SpatialStage` 内の4階層 `Campus -> Building -> Floor -> Room` を `FloorPlanWorld3D` / `FloorBlueprint2D` 含め閲覧専用、操作時はログイン誘導；`STUDENT`・`ADMIN`）
+  - `/map`、`/map/:buildingCode`、`/map/:buildingCode/floor/:floorNumber`、`/map/:buildingCode/:roomCode`（ゲストは `SpatialStage` 内の3階層＋階層2フロアフォーカス `Campus -> Building Cutaway -> Floor Focus -> Room` を `FloorPlanWorld3D` / `FloorBlueprint2D` 含め閲覧専用、操作時はログイン誘導；`STUDENT`・`ADMIN`）
   - `/lending`（ゲストは在庫閲覧専用；`STUDENT`・`ADMIN` は `QuickHoldModal` 予約・5分前ウィンドウ延長）
   - `/staff`、`/staff/terminal`（`STAFF`・`ADMIN`）
   - `/admin`、`/admin/overview`、`/admin/buildings`、`/admin/users`、`/admin/reports`、`/admin/ai`（`ADMIN` 専用；`AdminLayout`・`AdminOverviewPage`・`AdminBuildingsPage`・`AdminUsersPage`・`AdminReportsPage`・`AdminAiPage`）
-  - `/403`（`ForbiddenPage`）、`/404` & `*`（`NotFoundPage`、許可されたホームへ1クリック復帰）。初回起動時は非ブロッキング装飾 `BrandIntroSplash`（`components/BrandSplash/`・`z-index: 95`・`pointer-events: none`・`aria-hidden="true"`・`HustPowerLogo variant="splash"`・`2.7s`・スキップボタンなし・`prefers-reduced-motion: reduce` 時は `null` で非表示）を演出し、**認証済みワークスペース画面（`/map*`・`/lending`・`/staff*`・`/admin*`）に限定して** 彫刻3D `AiRobotTrigger`（`createCurvedVisorShape` / `AiRobotSvg2D` フォールバック）+ コンパクト Big-Tech 風 `AiAssistantDrawer` ポップアップ（`52–56px` 単一行ヘッダー、`>=72%` チャット領域、クイックチップ3種、`pl-ai-history-popover`、Grammarly無効化 `rows=1` ピル入力欄、`z-index: 55`）を表示します（`/`・`/login`・`/verify-email`・`/forgot-password`・`/403`・`/404` および未認証時は完全に非表示）。
+  - `/403`（`ForbiddenPage`）、`/404` & `*`（`NotFoundPage`、許可されたホームへ1クリック復帰）。初回起動時は非ブロッキング装飾 `BrandIntroSplash`（`components/BrandSplash/`・`z-index: 95`・`pointer-events: none`・`aria-hidden="true"`・`HustPowerLogo variant="splash"`・`2.7s`・スキップボタンなし・`prefers-reduced-motion: reduce` 時は `null` で非表示）を演出し、**認証済みワークスペース画面（`/map*`・`/lending`・`/staff*`・`/admin*`）に限定して** 彫刻3D `AiRobotTrigger`（`createCurvedVisorShape` / `AiRobotSvg2D` フォールバック）+ コンパクト Big-Tech 風 `AiAssistantDrawer` ポップアップ（`52–56px` 単一行ヘッダー、`>=72%` チャット領域、`resolveSafeDisplayName` による本名挨拶、クイックチップ3種、`pl-ai-history-popover`、Grammarly無効化 `rows=1` ピル入力欄、`z-index: 55`）を表示します（`/`・`/login`・`/verify-email`・`/forgot-password`・`/403`・`/404` および未認証時は完全に非表示）。Round 27 T5–T6 では応答文から内部ツール名・`G_*` ID・生JSON・`snake_case` を完全除去し、参照ソースを折りたたみ `<details className="pl-ai-sources-disclosure">`（`AiToolSourcesDisclosure` + `resolveAiToolLabel`）へ集約した上で、`ROLE_STUDENT` 限定・秘密トークン非含有の `AiRichCardList`（`HOLD_QR`・`LOAN_TIMER`）から既存の `HoldQrModal`（`showTerminalStates`・GPU `transform: scaleX(...)` + `opacity` バー・終端状態 `CONVERTED`/`CANCELLED`/`EXPIRED`）を呼び出します。
 
-### 4.2 検証済みHUST空間レイアウト（約26 ha、`1 unit ≈ 4.2m`、`1 floor ≈ 1.0 unit`）
+### 4.2 検証済みHUST空間レイアウト（約26 ha、`1 unit = 6.0 m`、`1 floor ≈ 0.8 unit`）
 
-右手系座標空間：`X` 西 -> 東（`-62..+62`）、`Z` 北 -> 南（`-62..+62`）：
+右手系座標空間（`hustCampusLayout.ts`）：`X` 西 -> 東（`-68..+68`）、`Z` 北 -> 南（`-64..+64`、`HUST_CAMPUS_BOUNDS`）：
 
-- **5本の主要道路軸**: `Đại Cồ Việt`（北 `NORTH`）、`Giải Phóng`（西 `WEST`）、`Trần Đại Nghĩa`（東 `EAST`）、`Tạ Quang Bửu`（キャンパス内南 `INTERNAL_SOUTH`）、`Lê Thanh Nghị`（南 `SOUTH`）。
-- **3つの門と3つのランドマーク**: `Cổng Parabol`（`[-50, -34]` 約20m後退）、`Cổng Chính Số 1`（`[-12, -53]`）、`Cổng Trần Đại Nghĩa`（`[53, -8]`）、`Quảng trường C1`（`[-16, -34]`、Z-fighting防止のため `C1` 基壇下の `y <= 0.02` に配置）、`Hồ Tiền`（`[-10, -8]`）、`Sân vận động Bách Khoa`（`[-8, 40]`）。
-- **14棟の建物**: **対応棟4棟（`powerLinkEnabled: true`）**（`D9`・`TQB`・`D4`・`TC`）+ **HUST周辺棟10棟（`powerLinkEnabled: false`）**（`C1`・`C2`・`C7` E字型9階・`D3`・`D3-5`・`D5`・`D6`・`D8` 11階・`D7`・`B1` 10階 SoICT）。周辺棟クリック時は多言語建築情報カードと最寄り対応棟への1タップ誘導を表示します（`C7 -> D9` 遷移時は `searchQuery` をクリアし教室一覧を適切に更新）。
+- **5本の主要道路軸・歩道設備**: `Đại Cồ Việt`（北 `NORTH`）、`Giải Phóng`（西 `WEST`）、`Trần Đại Nghĩa`（東 `EAST`）、`Tạ Quang Bửu`（キャンパス内南 `INTERNAL_SOUTH`）、`Lê Thanh Nghị`（南 `SOUTH`）に歩道・縁石・`CROSSWALK_ANCHORS`・スロープ・ボラード `16` 本（`HUST_SIDEWALK_BOLLARDS`）・案内ポール `8` 本（`HUST_WAYFINDING_POLES`）を配置。
+- **3つの門・外周フェンス・3つのランドマーク**: `Cổng Parabol`（`[-53.5, -6.8]`、守衛詰所・遮断バー・`createGateTotemTexture` トーテム付き）、`Cổng Chính Số 1`（`[-30.5, -52.5]`）、`Cổng Trần Đại Nghĩa`（`[11.0, -6.5]`）を 4区画OSM境界の外周フェンス（`HUST_PERIMETER_FENCE_SEGMENTS` + `HUST_GATE_OPENINGS`）に統合。さらに `Quảng trường C1`（`[-30.6, -29.4]`、格子ゼロの千鳥石畳 `plazaStoneTex`）、`Hồ Tiền`（`[-26.8, 10.1]`、石灰岩段差護岸）、`Sân vận động Bách Khoa`（`[51.3, 45.2]`、ゴールポスト・トラック境界）、屋根付き駐輪場 `3` 棟（`HUST_PARKING_ZONES`）、球技コート `2` 面（`HUST_SPORTS_COURTS` ネット・リング付き）、およびインスタンス化周辺街区 `44` 棟（`HUST_URBAN_CONTEXT_BLOCKS`、`UrbanContextBlocksMesh`・`castShadow={false}`）を描画します。
+- **全14棟が階層ドリルダウン対応**: **PowerLink対応棟4棟（`powerLinkEnabled: true`）**（`D9` `[-13.3, 15.4]`・`TQB` `[-13.3, 3.9]`・`D4` `[-49.0, 7.5]`・`TC` `[27.9, 35.8]`）+ **閲覧専用周辺棟10棟（`powerLinkEnabled: false`）**（`C1`・`C2`・`C7` E字型9階・`D3`・`D3-5`・`D5`・`D6` 4階へ較正済み・`D7`・`D8` 11階・`B1` 10階 SoICT）。全14棟で Level 2 建物断面および Level 2 フロアフォーカスサブ状態（`/map/:buildingCode/floor/:n`、全 `86` 階：`60` 検証済み・`26` 未検証表示；出典付き閲覧専用 `183` 室は座席数0・null許容定員）を開け、最寄り対応棟への1タップ誘導を提供します。
 
 ### 4.3 2D建築設計図 + リアルHUST 3D と `'2d'` WebGLフォールバック
 
-- **デュアルモード切替（`OutletMapWorkspace.tsx` -> `SpatialStage.tsx`）**: `OutletMapWorkspace.tsx`（`SPATIAL_VIEW_MODE_STORAGE_KEY`）が `localStorage` キー `'powerlink.spatial.viewMode'`（デフォルト `'3d'`、明示操作時のみ保存）を管理し、`viewMode` / `onViewModeChange` を `SpatialStage.tsx` へ渡して `'2d'` / `'3d'` を切り替えます。
-- **2D建築設計図（`CampusBlueprint2D`・`BuildingBlueprint2D`・`FloorBlueprint2D`・`RoomBlueprint2D`）**: `800x800` キャンパス平面図（方位磁針・道路・門・14棟）、カウンター階（`T1`/`T3`/`T4`）にクリック可能な `<button type="button">` 階・カウンターピル（`>= 44px`、`onSelectCounter` で `/lending` へ選択状態で遷移）を備えた建物断面図、階層3の廊下＋南北教室配置（`FloorBlueprint2D`、フォーカス可能な教室ボタン＋多言語 `aria-label`）、および `wall-top`（教壇/司書エリア + 出入口）・`wall-left`（廊下側電源）・`wall-right`（窓列）・`.pl-plug-strip` 付き座席グリッド + 4チャネル色覚バリアフリー凡例を描画します。
-- **リアルHUST 3D（`CampusScene3D`・`BuildingCutaway3D`・`FloorPlanWorld3D`・`RoomBlueprint3D`）**: `<gridHelper>` を完全排除し、植栽・歩道・標識付き5軸道路・複数マテリアル/窓/屋根付きの建物外観、クリックで `/lending` へ直接遷移できる Level-2 カウンターメッシュ（`onSelectCounter`）、階層3のフロア平面（`FloorPlanWorld3D`、`SpatialCanvas3D` 内では `includeLighting={false}`、2列目プレートおよびデスク備品の `corridorSign` 修正済み、`DrawCallReporter` による `data-draw-calls <= 120`）、および4種 `roomProfile` のリアルな教室内装を構築します。`computeBoundingBoxCameraFit` により全4階層でマウント・階層遷移・リサイズ・リセット時にカメラをバウンディングボックスへ自動フィットさせます。
+- **デュアルモード切替 & テーマ同期パレット（`campusTheme.ts`）**: `OutletMapWorkspace.tsx`（`SPATIAL_VIEW_MODE_STORAGE_KEY`）が `localStorage` キー `'powerlink.spatial.viewMode'`（デフォルト `'3d'`、明示操作時のみ保存）を管理します。`CampusEnvironmentPalette` により Light/Dark の空・霧・アスファルト・広場石畳・芝生・水面・建物外装色が統一されます。
+- **2D建築設計図（`CampusBlueprint2D`・`BuildingBlueprint2D`・`FloorBlueprint2D`・`RoomBlueprint2D`）**: `800x800` `CampusBlueprint2D` が **3Dとの幾何学的パリティ**（方位磁針・外周フェンス・3門・5道路・駐輪場・スポーツコート・周辺街区ヒント・14棟）を実現。`BuildingBlueprint2D` は全14棟の `T1..Tn` 階と `floorFunctions` ラベル・カウンターピル（`>= 44px`）を描画し、**Floor-First `FloorBlueprint2D`** は廊下＋室区画のみ（座席ゼロ）を描画して右/横リスト `.pl-spatial-floor-room-list`（`data-testid="floor-side-room-list"`、`highlightedRoomCode` 双方向同期、`aria-live="polite"`、`380ms` / `reducedMotion` 時 `0ms`）および不正URLリカバリパネル（`data-testid="stage-error-..."`）と連動します。`RoomBlueprint2D` は PowerLink 室の座席＋4チャネル凡例、または閲覧専用室の正直な案内カード（`ROOM_VIEW_ONLY_DESKS_UNMAPPED`）を表示します。
+- **リアルHUST 3D（`CampusScene3D`・`BuildingCutaway3D`・`FloorPlanWorld3D`・`RoomBlueprint3D`）**: `<gridHelper>` ゼロで OSM キャンパス設備、**Floor-First `FloorPlanWorld3D`**（廊下＋室外形のみ・座席ゼロ・`includeLighting={false}`）、4種の詳細 `roomProfile`（`RoomBlueprint3D`）、および `computeBoundingBoxCameraFit` を構築。`DrawCallReporter`（`data-draw-calls`）と `CampusTrianglesReporter`（`data-triangles`）で Round 27 バジェット（目標 `<= 160` / 上限 `<= 180` draw calls、デスクトップ `<= 180,000` / モバイル `<= 130,000` 三角形、目標 `60 FPS` / GPU下限 `>= 45 FPS`、`CLS <= 0.05`、ヒープ `<= 250 MB` / 20遷移あたり増加 `<= 35 MB`）を監視します。
 - **遅延読込・`demand` フレームループ・WebGL耐性**: `@react-three/fiber@9.8.2` + `three@0.187.0` を `React.lazy` + `<Suspense>` + Vite `rolldownOptions.output.codeSplitting.groups` で分離し、さらにルート単位の `React.lazy` 分割（`AdminLayout`・`OutletMapWorkspace`・`LendingWorkspace`・`StaffTerminalPanel`・`AiAssistantDrawer`）と動的 `import('@hust-power/qr-decoder')` により初期バンドルを軽量化します。`SpatialCanvas3D` は `<Canvas frameloop="demand" shadows ... preserveDrawingBuffer: false>`（`PCFSoftShadowMap`・`dpr={[1, 1.5]}`）を採用し、カメラ遷移・`OrbitControls` 減衰・マウント後 `CanvasTexture`/`ExtrudeGeometry` 更新・`!reducedMotion` 時の `20–30fps` ビーコン点滅のみで `invalidate()` を発行します。WebGL非対応、`ErrorBoundary` 捕捉、または `webglcontextlost`（`event.preventDefault()`）発生時は空白画面を出さずに **`'2d'`** モードへ直接フォールバックし、`.pl-spatial-notice` と `Retry 3D` ボタンを表示します。アンマウント時にはジオメトリ・マテリアル・レンダラを確実に `.dispose()` します（React 19 `StrictMode` 対応）。
 
 ### 4.4 フロントエンド構成・2D/3D ドリルダウン & 4層WebGLフォールバックフロー
@@ -138,11 +139,11 @@ flowchart TD
   ErrBound -->|"正常"| Lazy3D["第3層: React.lazy + Suspense SpatialCanvas3D"]
   Lazy3D --> Watchdog["第4層: 4000ms 監視タイマー & webglcontextlost"]
   Watchdog -->|"喪失 / タイムアウト"| Blueprint2D
-  Watchdog -->|"準備完了"| L1["階層1: CampusScene3D - 14棟・5主要道路"]
-  L1 -->|"対応棟 D9/TC/D4/TQB"| L2["階層2: BuildingCutaway3D - 階・貸出カウンター"]
-  L1 -->|"周辺棟 C1..B1"| Jump["建築カード + 最寄り対応棟へ1タップ誘導"]
-  L2 -->|"階選択"| L3["階層3: FloorPlanWorld3D - フロア全教室平面"]
-  L3 -->|"教室選択"| L4["階層4: RoomBlueprint3D - 座席・コンセント"]
+  Watchdog -->|"準備完了"| L1["階層1: CampusScene3D - 14棟・外周・OSM設備"]
+  L1 -->|"全14棟から選択"| L2["階層2: BuildingCutaway3D - 階・貸出カウンター"]
+  L2 -->|"階選択"| L2Floor["階層2（フロアフォーカス）: FloorPlanWorld3D - 座席なし輪郭"]
+  L2Floor -->|"PowerLink教室"| L3["階層3: RoomBlueprint3D - 座席・コンセント"]
+  L2Floor -->|"閲覧専用教室"| L3View["階層3: 閲覧専用案内 + 最寄りPowerLink誘導"]
   Blueprint2D -->|"Retry 3D"| Probe
 ```
 
@@ -207,7 +208,13 @@ stateDiagram-v2
 ## 8. フロントエンド品質・リント・テストゲート（`[EXISTS]`）
 
 - **ゼロ警告リント・型チェック**: ルートワークスペースコマンド `npm run lint:packages && npm run typecheck:packages && npm run build:packages` とフロントエンド `npm run lint --workspace=frontend`（`eslint@9.39.5` `--max-warnings=0`）、`npm --workspace=frontend exec -- tsc --noEmit`（`typescript@6.0.3`・`strict: true`・`moduleResolution: "bundler"`）、`npm run svgo:check --workspace=frontend`（`svgo@4.1.0` Tier 1 & Tier 2 検証）、`npm run build --workspace=frontend`（`vite@8.4.0`）。
-- **Vitest スイート**: QRパッケージ単体・相互検証テスト（`npm run test:packages`）およびフロントエンド Vitest スイート（`node:26.13.1`、`antiCaroGuard`・`QrMatrixSvg` ISO/IEC 18004 往復デコード・`QrScannerModal` カメラ/画像読取とストリーム解放・`qrPayload`・WAI-ARIA APG `<Select>`・Level-2 カウンター遷移・4階層ドリルダウン + `FloorBlueprint2D` + `corridorSign`・ルーター・非ブロッキング `BrandIntroSplash`・`AiRobotTrigger` + `AiAssistantDrawer`・JWT/メール認証登録/PasswordSetup/パスワード再設定認証・`AdminAiPage`・2D/3Dシーン・StrictMode解放・WebGLフォールバック・貸出・i18nを網羅）。
+- **Vitest スイート**: QRパッケージ単体・相互検証テスト（`npm run test:packages`）およびフロントエンド Vitest スイート（`node:26.13.1`、`antiCaroGuard`・`QrMatrixSvg` ISO/IEC 18004 往復デコード・`QrScannerModal` カメラ/画像読取とストリーム解放・`qrPayload`・WAI-ARIA APG `<Select>`・Level-2 カウンター遷移・3階層＋フロアフォーカスドリルダウン + `FloorBlueprint2D` + `corridorSign`・ルーター・非ブロッキング `BrandIntroSplash`・`AiRobotTrigger` + `AiAssistantDrawer`・JWT/メール認証登録/PasswordSetup/パスワード再設定認証・`AdminAiPage`・`RoomCameraPanel` + `useServerLoopClockSync` + `useRoomVisionSse` + Level-3 カメラトグル `room-camera-2d-toggle-btn` / `room-camera-3d-toggle-btn`・2D/3Dシーン・StrictMode解放・WebGLフォールバック・貸出・i18nを網羅）。
+
+### 8a. Vision AI 教室カメラUI（`RoomCameraPanel`・Round 28）
+
+- **非侵入型オプトイン表示（`D4-201`）**：Level-3（2D/3D）マップで `hasCamera === true` かつログイン済みのユーザーにのみ **教室カメラ** トグルボタン（SVGO Tier 2 カスタムアイコン `pl-room-camera`）を表示します。`<video>` 要素は `controls={false}`・`disablePictureInPicture`・`playsInline`・`muted` を設定し、`HttpOnly` クッキーで `/api/v1/rooms/{code}/camera/stream` を再生します。
+- **デモ明示とループ時刻同期**：`"Video minh họa"` バッジ（`vision-demo-badge`）、PDPL `91/2025/QH15` プライバシー通知（`vision-privacy-notice`）、`<canvas>` 机ポリゴン重畳表示（`vision-polygon-canvas`）、および `useServerLoopClockSync` による `serverNow` / `loopEpochAt` / `loopDurationMs` 位相同期を行います。
+- **リアルタイムSSEと安全な状態カード**：`useRoomVisionSse` が `vision-desk-update` と `camera-status-update` を購読し（切断時は軽量ポーリングへフォールバック）、`DISABLED`・`OFFLINE`・未ぼかし非デモ拒否時は明確なステータスカードを表示し、`AdminBuildingsPage` のカメラトグルと連動します。
 
 ---
 
