@@ -14,6 +14,7 @@ import {
 import { ApiError } from '../../api/problemDetail';
 import type {
   BuildingSummary,
+  CameraStatusUpdateEvent,
   CurrentShiftsResponse,
   FloorMapResponse,
   OutletType,
@@ -2325,9 +2326,24 @@ export function OutletMapWorkspace({
     void refreshVisionWorkspaceState();
   }, [refreshVisionWorkspaceState]);
 
-  const handleWorkspaceCameraStatusChange = useCallback(() => {
-    void refreshVisionWorkspaceState();
-  }, [refreshVisionWorkspaceState]);
+  const handleWorkspaceCameraStatusChange = useCallback(
+    (event?: CameraStatusUpdateEvent) => {
+      if (
+        event &&
+        event.enabled &&
+        event.healthStatus !== 'OFFLINE' &&
+        event.healthStatus !== 'DISABLED' &&
+        event.overlays &&
+        event.overlays.length > 0 &&
+        levelRef.current === 'room' &&
+        roomMapRef.current?.room.code === event.roomCode
+      ) {
+        handleVisionOverlaysUpdate(event.overlays);
+      }
+      void refreshVisionWorkspaceState();
+    },
+    [handleVisionOverlaysUpdate, refreshVisionWorkspaceState],
+  );
 
   const handleVisionPollFallback = useCallback(() => {
     void refreshVisionWorkspaceState();

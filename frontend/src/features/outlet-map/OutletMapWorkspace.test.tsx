@@ -4146,4 +4146,126 @@ describe('OutletMapWorkspace R28D live camera offline/disabled/recovery sync', (
     );
     expect(screen.getByText('2 / 2 cổng còn trống')).toBeTruthy();
   });
+
+  it('R28E Regression: applies camera-status-update ONLINE overlays immediately before deferred getRoomMap completes', async () => {
+    WorkspaceMockEventSource.instances = [];
+    vi.stubGlobal('EventSource', WorkspaceMockEventSource);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(webglSupport, 'probeWebGLSupport').mockReturnValue({
+      supported: false,
+      contextVersion: null,
+      reason: 'webgl-unavailable',
+    });
+
+    const mockFetch = createR28dVisionFetchMock();
+    const baseFetchImpl = mockFetch.spy.getMockImplementation()!;
+    let deferNextRoomMap = false;
+    let deferredRoomMapSignal: AbortSignal | undefined;
+    let resolveDeferredRoomMap: (() => void) | null = null;
+
+    mockFetch.spy.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (deferNextRoomMap && url.includes('/api/v1/rooms/D4-201/map')) {
+        deferNextRoomMap = false;
+        deferredRoomMapSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        await new Promise<void>((resolve) => {
+          resolveDeferredRoomMap = resolve;
+        });
+      }
+      return baseFetchImpl(input, init);
+    });
+
+    window.history.replaceState(null, '', '/map/D4/D4-201');
+    const { container } = renderOutletMap();
+
+    const deskBtn = await screen.findByRole('button', { name: /Bàn A1/ });
+    fireEvent.click(deskBtn);
+    expect(await screen.findByTestId('inspector-desk-provenance')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('room-camera-2d-toggle-btn'));
+    await screen.findByTestId('room-camera-panel');
+    await screen.findByTestId('vision-video-element');
+    await waitFor(() => {
+      expect(WorkspaceMockEventSource.instances.some((s) => !s.closed)).toBe(true);
+    });
+
+    const activeSource = WorkspaceMockEventSource.instances.find((s) => !s.closed)!;
+    mockFetch.state.cameraMode = 'OFFLINE';
+    act(() => {
+      activeSource.emitOpen();
+      activeSource.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'OFFLINE',
+        serverNow: '2026-12-12T06:00:30.000Z',
+        loopEpochAt: '2026-12-12T06:00:00.000Z',
+        loopDurationMs: 32_000,
+      });
+    });
+
+    await waitFor(() => {
+      const tile = container.querySelector('.pl-desk-tile') as HTMLElement;
+      expect(tile.getAttribute('data-desk-status')).toBe('AVAILABLE');
+      expect(tile.getAttribute('data-desk-provenance')).toBe('DEFAULT');
+    });
+
+    // Defer the ONLINE recovery getRoomMap fetch and assert overlays apply immediately before it resolves
+    mockFetch.state.cameraMode = 'ONLINE';
+    deferNextRoomMap = true;
+    resolveDeferredRoomMap = null;
+    await act(async () => {
+      activeSource.emitNamedEvent('camera-status-update', {
+        eventType: 'camera-status-update',
+        roomCode: 'D4-201',
+        cameraCode: 'CAM-D4-201',
+        enabled: true,
+        healthStatus: 'ONLINE',
+        serverNow: '2026-12-12T06:01:00.000Z',
+        loopEpochAt: '2026-12-12T06:01:00.000Z',
+        loopDurationMs: 32_000,
+        overlays: [
+          {
+            deskId: 201,
+            deskCode: 'A1',
+            monitored: true,
+            visionStatus: 'OCCUPIED',
+            effectiveStatus: 'IN_USE',
+            provenance: 'CAMERA',
+            confidence: 0.94,
+            observedAt: '2026-12-12T06:01:00.000Z',
+            polygon: null,
+          },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(resolveDeferredRoomMap).not.toBeNull();
+    expect(deferredRoomMapSignal?.aborted).toBe(false);
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'IN_USE',
+    );
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-provenance')).toBe(
+      'CAMERA',
+    );
+
+    await act(async () => {
+      resolveDeferredRoomMap?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-status')).toBe(
+      'IN_USE',
+    );
+    expect((container.querySelector('.pl-desk-tile') as HTMLElement).getAttribute('data-desk-provenance')).toBe(
+      'CAMERA',
+    );
+    expect(screen.getByText('0 / 2 cổng còn trống')).toBeTruthy();
+  });
 });

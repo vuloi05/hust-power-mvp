@@ -56,6 +56,15 @@ interface HoldQrModalBodyProps {
 
 const QR_MODAL_MATRIX_SIZE = 232;
 
+function isFocusableRestoreTarget(el: HTMLElement | null): el is HTMLElement {
+  return (
+    el !== null &&
+    el !== document.body &&
+    el.isConnected &&
+    !('disabled' in el && Boolean((el as HTMLButtonElement).disabled))
+  );
+}
+
 function computeHoldTotalWindowMs(heldAt?: string | null, expiresAt?: string | null): number {
   if (heldAt && expiresAt) {
     const startMs = Date.parse(heldAt);
@@ -139,15 +148,12 @@ function HoldQrModalBody({
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
-      const fallbackFocusEl = returnFocusElRef.current?.current ?? null;
-      const restoreTarget =
-        previousFocusRef.current &&
-        previousFocusRef.current !== document.body &&
-        previousFocusRef.current.isConnected
+      const explicitReturnFocusEl = returnFocusElRef.current?.current ?? null;
+      const restoreTarget = isFocusableRestoreTarget(explicitReturnFocusEl)
+        ? explicitReturnFocusEl
+        : isFocusableRestoreTarget(previousFocusRef.current)
           ? previousFocusRef.current
-          : fallbackFocusEl && fallbackFocusEl.isConnected
-            ? fallbackFocusEl
-            : null;
+          : null;
       restoreTarget?.focus();
     };
   }, []);
