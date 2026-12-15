@@ -1,11 +1,12 @@
 FROM maven:3.10.2-eclipse-temurin-25-alpine AS builder
 WORKDIR /workspace
 
+COPY .mvn ./.mvn
 COPY pom.xml .
-RUN mvn -B dependency:go-offline
+RUN --mount=type=cache,target=/root/.m2/repository,sharing=locked mvn -B dependency:go-offline
 
 COPY src ./src
-RUN mvn -B clean package
+RUN --mount=type=cache,target=/root/.m2/repository,sharing=locked mvn -B clean package
 
 FROM eclipse-temurin:25.0.5.1_2-jre-alpine-3.24 AS runtime
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
