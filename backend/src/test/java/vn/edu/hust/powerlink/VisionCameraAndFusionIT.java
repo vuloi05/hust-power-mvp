@@ -196,7 +196,9 @@ class VisionCameraAndFusionIT {
                     health_status = 'OFFLINE',
                     last_heartbeat_at = NULL,
                     loop_epoch_at = NULL,
-                    updated_by = 'system_seed'
+                    loop_duration_ms = 116000,
+                    updated_by = 'system_seed',
+                    updated_at = NOW()
                 WHERE camera_code = 'CAM-D4-201'
                 """);
         jdbcTemplate.update("""
@@ -208,7 +210,8 @@ class VisionCameraAndFusionIT {
                     last_event_seq = 0,
                     observed_at = NULL,
                     free_since = NULL,
-                    advisory_flag = NULL
+                    advisory_flag = NULL,
+                    updated_at = NOW()
                 """);
         jdbcTemplate.update("""
                 UPDATE desks d
