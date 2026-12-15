@@ -83,10 +83,18 @@ class LendingPolicyAndWindowIT {
                 "UPDATE lending_counters SET available_batteries = 6, total_batteries = 10, "
                         + "available_extension_cords = 5, total_extension_cords = 8 WHERE code = 'D9-T1'"
         );
-        jdbcTemplate.update(
-                "UPDATE battery_units SET status = 'AVAILABLE', charge_percent = 100 "
-                        + "WHERE serial_code LIKE 'PL-D9-T1-%' AND RIGHT(serial_code, 2)::INTEGER <= 6"
-        );
+        jdbcTemplate.update("""
+                UPDATE battery_units
+                SET status = CASE
+                        WHEN RIGHT(serial_code, 2)::INTEGER <= 6 THEN 'AVAILABLE'
+                        ELSE 'CHARGING'
+                    END,
+                    charge_percent = CASE
+                        WHEN RIGHT(serial_code, 2)::INTEGER <= 6 THEN 100
+                        ELSE 65
+                    END
+                WHERE serial_code LIKE 'PL-D9-T1-%'
+                """);
         Cache countersCache = cacheManager.getCache(CacheNames.COUNTERS);
         if (countersCache != null) {
             countersCache.clear();

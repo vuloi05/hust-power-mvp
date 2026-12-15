@@ -91,6 +91,7 @@ class RoomMapAndDeskLifecycleIT {
                 STUDENT_B
         );
         TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "202261%");
+        jdbcTemplate.update("DELETE FROM staff_users WHERE username = 'it_lifecycle_staff'");
         jdbcTemplate.update("""
                 UPDATE desks d
                 SET status = 'AVAILABLE',

@@ -22,6 +22,8 @@ import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTe
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -37,6 +39,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import vn.edu.hust.powerlink.config.CacheNames;
 import vn.edu.hust.powerlink.config.PowerlinkSecurityProperties;
 import vn.edu.hust.powerlink.security.AppUserRepository;
 import vn.edu.hust.powerlink.security.BearerAuthFilter;
@@ -85,6 +88,9 @@ class AuthAndSecurityIT {
     @Autowired
     private Clock clock;
 
+    @Autowired
+    private CacheManager cacheManager;
+
     @LocalServerPort
     private int serverPort;
 
@@ -107,16 +113,29 @@ class AuthAndSecurityIT {
 
     @AfterEach
     void cleanupSecurityProbeRows() {
-        jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '20298%'");
+        jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '20298%' OR student_code LIKE '202298%'");
+        TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "202298%");
         jdbcTemplate.update(
                 "DELETE FROM app_users WHERE username IN ("
                         + "'20298801', '20298802', '20298803', 'it_deleted_admin')"
         );
-        jdbcTemplate.update("DELETE FROM staff_users WHERE username = ?", TEST_RL_PROBE_STAFF_USERNAME);
+        jdbcTemplate.update(
+                "DELETE FROM user_refresh_tokens "
+                        + "WHERE user_id IN (SELECT id FROM app_users WHERE username = '20225678')"
+        );
+        jdbcTemplate.update(
+                "DELETE FROM staff_users WHERE username IN (?, ?)",
+                TEST_STAFF_USERNAME,
+                TEST_RL_PROBE_STAFF_USERNAME
+        );
         jdbcTemplate.update(
                 "UPDATE lending_counters SET available_batteries = 6, available_extension_cords = 5 "
                         + "WHERE code = 'D9-T1'"
         );
+        Cache countersCache = cacheManager.getCache(CacheNames.COUNTERS);
+        if (countersCache != null) {
+            countersCache.clear();
+        }
     }
 
     @Test

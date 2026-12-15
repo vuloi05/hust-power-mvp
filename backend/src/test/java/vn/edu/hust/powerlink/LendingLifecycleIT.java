@@ -82,6 +82,7 @@ class LendingLifecycleIT {
         jdbcTemplate.update("DELETE FROM battery_units WHERE serial_code LIKE '%-R%'");
         jdbcTemplate.update("UPDATE lending_settings SET allow_walk_in_unregistered_checkout = FALSE WHERE id = 1");
         TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2028%");
+        jdbcTemplate.update("DELETE FROM staff_users WHERE username = 'it_lifecycle_lending_staff'");
 
         restoreCounter("D9-T1", 6, 10, 5, 8);
         restoreCounter("TC-T1", 5, 8, 4, 6);
@@ -1275,11 +1276,13 @@ class LendingLifecycleIT {
                 SET counter_id = ?,
                     status = CASE
                         WHEN RIGHT(serial_code, 2)::INTEGER <= ? THEN 'AVAILABLE'
+                        WHEN serial_code IN ('PL-TC-T1-07', 'PL-D4-T1-07') THEN 'LOANED'
                         WHEN ? = 'TQB-T4' AND RIGHT(serial_code, 2)::INTEGER = ? THEN 'MAINTENANCE'
                         ELSE 'CHARGING'
                     END,
                     charge_percent = CASE
                         WHEN RIGHT(serial_code, 2)::INTEGER <= ? THEN 100
+                        WHEN serial_code IN ('PL-TC-T1-07', 'PL-D4-T1-07') THEN 64
                         WHEN ? = 'TQB-T4' AND RIGHT(serial_code, 2)::INTEGER = ? THEN 20
                         ELSE 65
                     END
