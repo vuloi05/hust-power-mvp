@@ -950,6 +950,114 @@
   content: attr(data-count);
 }
 
+/* Matching Rooms Results Strip (live filter feedback) */
+.pl-ws-matching-rooms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-2) var(--pl-space-3);
+}
+
+.pl-ws-matching-rooms-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-3);
+  flex-wrap: wrap;
+}
+
+.pl-ws-matching-rooms-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pl-space-2);
+  flex-shrink: 0;
+}
+
+.pl-ws-matching-rooms-titles {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pl-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pl-ws-matching-rooms-count {
+  font-size: var(--pl-text-sm);
+  font-weight: 700;
+  color: var(--pl-text-primary);
+}
+
+.pl-ws-matching-rooms-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--pl-space-2);
+  max-height: 176px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pl-ws-matching-room-card {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--pl-space-2) var(--pl-space-3);
+  border-radius: var(--pl-radius-card);
+  border: 1px solid var(--pl-border-subtle);
+  background-color: var(--pl-bg-subtle);
+  color: var(--pl-text-primary);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pl-ws-matching-room-card:hover {
+  border-color: var(--pl-brand-primary);
+  background-color: var(--pl-bg-surface);
+  box-shadow: var(--pl-shadow-sm);
+}
+
+.pl-ws-matching-room-card:focus-visible {
+  outline: 2px solid var(--pl-focus-ring);
+  outline-offset: 2px;
+}
+
+.pl-ws-matching-room-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-2);
+  min-width: 0;
+}
+
+.pl-ws-matching-room-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pl-ws-matching-room-badges .pl-chip {
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.pl-ws-matching-room-name {
+  font-size: var(--pl-text-xs);
+  color: var(--pl-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pl-ws-matching-rooms-footer {
+  display: flex;
+  justify-content: flex-start;
+}
+
 /* Outlet Map Grid */
 .pl-ws-outlet-grid {
   display: grid;

@@ -72,8 +72,6 @@ export function HeaderBar({
   statusSummary,
   health,
   onRetryHealth,
-  theme,
-  onToggleTheme,
   currentUser = null,
   onSignOut,
   isSigningOut = false,
@@ -457,26 +455,6 @@ export function HeaderBar({
                   >
                     <Icon name="pl-layers" size={16} />
                     <span className="pl-ws-dropdown-item-label">{t.nav.openLegend}</span>
-                  </button>
-                </div>
-
-                <div className="pl-ws-account-section pl-ws-account-menu-list" role="none">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={theme === 'dark'}
-                    className={`pl-ws-dropdown-item pl-ws-menu-theme-switch ${
-                      theme === 'dark' ? 'is-dark' : 'is-light'
-                    }`}
-                    data-testid="header-menu-theme-switch"
-                    title={t.themeToggleAria(theme)}
-                    onClick={onToggleTheme}
-                  >
-                    <Icon name={theme === 'dark' ? 'pl-moon' : 'pl-sun'} size={16} />
-                    <span className="pl-ws-dropdown-item-label">{t.nav.themeSwitchLabel}</span>
-                    <span className="pl-ws-menu-switch-pill" aria-hidden="true">
-                      <span className="pl-ws-menu-switch-thumb" />
-                    </span>
                   </button>
                 </div>
 

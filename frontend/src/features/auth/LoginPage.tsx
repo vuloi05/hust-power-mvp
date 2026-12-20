@@ -15,7 +15,6 @@ import { HustPowerLogo, Icon } from '../../components/Icon';
 import { useI18n, type ThemeMode } from '../../i18n';
 import { Link, Navigate, sanitizeNextPath, useNavigate, useSearchParams } from '../../router';
 import { LanguageSwitcher } from '../workspace/LanguageSwitcher';
-import { ThemeToggle } from '../workspace/ThemeToggle';
 import { getRoleHomeRoute, useAuth } from './AuthContext';
 import {
   resolveAuthUiError,
@@ -44,7 +43,7 @@ const DEFAULT_PROVIDERS: AuthProvidersResponse = {
   allowedEmailDomains: ['sis.hust.edu.vn'],
 };
 
-export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
+export function LoginPage(_props: LoginPageProps) {
   const { t } = useI18n();
   const auth = useAuth();
   const navigate = useNavigate();
@@ -353,7 +352,6 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
         </div>
         <div className="pl-auth-topbar-actions">
           <LanguageSwitcher />
-          <ThemeToggle theme={theme} onToggle={onToggleTheme} />
         </div>
       </header>
 
@@ -470,9 +468,6 @@ export function LoginPage({ theme, onToggleTheme }: LoginPageProps) {
                     <label htmlFor={passwordId} className="pl-ws-label">
                       {t.auth.passwordLabel}
                     </label>
-                    <Link to="/forgot-password" className="pl-auth-forgot-link">
-                      {t.auth.forgotPasswordLink}
-                    </Link>
                   </div>
                   <div className="pl-auth-password-wrap">
                     <input

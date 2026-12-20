@@ -4268,4 +4268,32 @@ describe('OutletMapWorkspace R28D live camera offline/disabled/recovery sync', (
     );
     expect(screen.getByText('0 / 2 cổng còn trống')).toBeTruthy();
   });
+
+  it('shows matching rooms strip when filtering on campus level and jumps directly to room on click', async () => {
+    mockWorkspaceFetch();
+    window.history.replaceState(null, '', '/map');
+    renderOutletMap();
+
+    // Unfiltered campus level stays clean with no matching-rooms strip.
+    await screen.findByRole('combobox', { name: 'Tòa nhà' });
+    expect(screen.queryByTestId('filtered-rooms-results')).toBeNull();
+
+    // Open group ports filter and select >= 2 free ports.
+    const minPortsTrigger = screen.getByRole('combobox', { name: 'Số cổng trống cho nhóm' });
+    expect(minPortsTrigger.textContent).toContain('Số cổng/bàn: Bất kỳ');
+    fireEvent.click(minPortsTrigger);
+    fireEvent.click(await screen.findByRole('option', { name: 'Từ 2 cổng trống trở lên' }));
+
+    const resultsStrip = await screen.findByTestId('filtered-rooms-results');
+    expect(resultsStrip).toBeTruthy();
+
+    // Clicking a matching room card navigates directly to room level and hides the strip.
+    const roomCard = await screen.findByTestId('filtered-room-card-D9-306');
+    fireEvent.click(roomCard);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/map/D9/D9-306');
+      expect(screen.queryByTestId('filtered-rooms-results')).toBeNull();
+    });
+  });
 });

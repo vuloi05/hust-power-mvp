@@ -234,8 +234,8 @@ function StaffTerminalSessionBody({
     allowedDurationsMinutes: [30, 60, 90, 120],
     defaultDurationMinutes: 120,
     maxLoanDurationMinutes: 120,
-    extensionWindowMinutes: 5,
-    loanReminderMinutes: 5,
+    extensionWindowMinutes: 120,
+    loanReminderMinutes: 10,
   };
   const [checkoutDurationMinutes, setCheckoutDurationMinutes] = useState<string>('');
 
@@ -254,8 +254,9 @@ function StaffTerminalSessionBody({
   const [returnedUnitStatus, setReturnedUnitStatus] = useState<ReturnedUnitStatus>('CHARGING');
   const [returnedChargeDraft, setReturnedChargeDraft] = useState<string>('');
 
-  const [addedBatteries, setAddedBatteries] = useState<string>('2');
-  const [addedCords, setAddedCords] = useState<string>('1');
+  const [addedBatteries, setAddedBatteries] = useState<string>('');
+  const [addedCords, setAddedCords] = useState<string>('');
+  const [confirmingReturnLoanId, setConfirmingReturnLoanId] = useState<number | null>(null);
 
   const [serverLoans, setServerLoans] = useState<readonly LoanResponse[] | null>([]);
   const [pendingHolds, setPendingHolds] = useState<readonly StaffHoldView[] | null>([]);
@@ -798,7 +799,6 @@ function StaffTerminalSessionBody({
         apiClient,
       );
       upsertTrackedLoan(loan);
-      setLoanIdDraft(String(loan.loanId));
       setSuccessMessage(t.staff.actionSuccessCheckout(loan.loanId, loan.batterySerial));
       setActionBanner(null);
       if (pendingCheckout.source === 'terminal') {
@@ -898,6 +898,7 @@ function StaffTerminalSessionBody({
         apiClient,
       );
       upsertTrackedLoan(updated);
+      setConfirmingReturnLoanId(null);
       setSuccessMessage(t.staff.actionSuccessReturn(updated.loanId));
       setActionBanner(null);
       if (String(updated.loanId) === loanIdDraft.trim()) {
@@ -1137,6 +1138,7 @@ function StaffTerminalSessionBody({
                     setReturnInlineError(null);
                     setMatchedReturnLoan(null);
                     setLookupEmptyNotice(null);
+                    setConfirmingReturnLoanId(null);
                     setIsLoadingLoans(true);
                     setSelectedCounterId(nextId);
                   }}
@@ -1150,6 +1152,28 @@ function StaffTerminalSessionBody({
             <span className="pl-chip pl-chip-up pl-tabular">
               {t.staff.sessionBadge(activeCounterCode ?? 'D9-T1')}
             </span>
+            {activeCounter && (
+              <>
+                <span
+                  className="pl-chip pl-tabular"
+                  data-testid="staff-header-stock-batteries"
+                >
+                  {t.lending.stockBatteries(
+                    activeCounter.availableBatteries,
+                    activeCounter.totalBatteries,
+                  )}
+                </span>
+                <span
+                  className="pl-chip pl-tabular"
+                  data-testid="staff-header-stock-cords"
+                >
+                  {t.lending.stockCords(
+                    activeCounter.availableExtensionCords,
+                    activeCounter.totalExtensionCords,
+                  )}
+                </span>
+              </>
+            )}
             {!auth.isProvided && (
               <button
                 type="button"
@@ -1645,44 +1669,76 @@ function StaffTerminalSessionBody({
           )}
           {!isLoadingLoans && displayedLoans.length > 0 && (
             <ul className="pl-ws-history-list">
-              {displayedLoans.map((loan) => (
-                <li key={loan.loanId} className="pl-ws-staff-loan-row">
-                  <span className="pl-tabular">
-                    #{loan.loanId} · {loan.studentCode} · {loan.batterySerial}
-                  </span>
-                  <span
-                    className={`pl-chip ${
-                      loan.status === 'OVERDUE' ? 'pl-chip-down' : 'pl-chip-up'
-                    }`}
-                  >
-                    {t.lending.loanStatuses[loan.status]}
-                  </span>
-                  <div className="pl-ws-staff-row-actions">
-                    <button
-                      type="button"
-                      className="pl-btn pl-ws-compact-btn pl-btn-icon-mobile"
-                      aria-label={t.staff.returnButton}
-                      title={t.staff.returnButton}
-                      disabled={isBusy || rateLimited}
-                      onClick={() => void handleReturnLoan(loan.loanId)}
+              {displayedLoans.map((loan) => {
+                const isConfirmingReturn = confirmingReturnLoanId === loan.loanId;
+                return (
+                  <li key={loan.loanId} className="pl-ws-staff-loan-row">
+                    <span className="pl-tabular">
+                      #{loan.loanId} · {loan.studentCode} · {loan.batterySerial} ·{' '}
+                      {formatHoChiMinhTime(loan.dueAt, language).slice(0, 5)}
+                    </span>
+                    <span
+                      className={`pl-chip ${
+                        loan.status === 'OVERDUE' ? 'pl-chip-down' : 'pl-chip-up'
+                      }`}
                     >
-                      <Icon name="pl-check" size={16} />
-                      <span className="pl-btn-label-desktop">{t.staff.returnButton}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="pl-btn pl-ws-compact-btn pl-btn-icon-mobile"
-                      aria-label={t.staff.swapButton}
-                      title={t.staff.swapButton}
-                      disabled={isBusy || rateLimited || loan.status !== 'ACTIVE'}
-                      onClick={() => void handleSwapLoan(loan.loanId)}
-                    >
-                      <Icon name="pl-swap" size={16} />
-                      <span className="pl-btn-label-desktop">{t.staff.swapButton}</span>
-                    </button>
-                  </div>
-                </li>
-              ))}
+                      {t.lending.loanStatuses[loan.status]}
+                    </span>
+                    <div className="pl-ws-staff-row-actions">
+                      {isConfirmingReturn ? (
+                        <>
+                          <button
+                            type="button"
+                            className="pl-btn pl-btn-primary pl-ws-compact-btn"
+                            data-testid={`staff-return-confirm-${loan.loanId}`}
+                            disabled={isBusy || rateLimited}
+                            onClick={() => void handleReturnLoan(loan.loanId)}
+                          >
+                            <Icon name="pl-check" size={16} />
+                            <span>{t.staff.returnButton}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pl-btn pl-ws-compact-btn"
+                            data-testid={`staff-return-cancel-${loan.loanId}`}
+                            disabled={isBusy}
+                            onClick={() => setConfirmingReturnLoanId(null)}
+                          >
+                            <Icon name="pl-close" size={16} />
+                            <span>{t.common.cancel}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="pl-btn pl-ws-compact-btn pl-btn-icon-mobile"
+                            data-testid={`staff-return-trigger-${loan.loanId}`}
+                            aria-label={t.staff.returnButton}
+                            title={t.staff.returnButton}
+                            disabled={isBusy || rateLimited}
+                            onClick={() => setConfirmingReturnLoanId(loan.loanId)}
+                          >
+                            <Icon name="pl-check" size={16} />
+                            <span className="pl-btn-label-desktop">{t.staff.returnButton}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pl-btn pl-ws-compact-btn pl-btn-icon-mobile"
+                            aria-label={t.staff.swapButton}
+                            title={t.staff.swapButton}
+                            disabled={isBusy || rateLimited || loan.status !== 'ACTIVE'}
+                            onClick={() => void handleSwapLoan(loan.loanId)}
+                          >
+                            <Icon name="pl-swap" size={16} />
+                            <span className="pl-btn-label-desktop">{t.staff.swapButton}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

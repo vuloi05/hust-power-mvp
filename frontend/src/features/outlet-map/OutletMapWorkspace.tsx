@@ -326,6 +326,8 @@ export function OutletMapWorkspace({
 
   const [filters, setFilters] = useState<OutletFilterState>(INITIAL_FILTERS);
   const [searchInput, setSearchInput] = useState<string>('');
+  const [isResultsCollapsed, setIsResultsCollapsed] = useState<boolean>(false);
+  const [showAllMatchingRooms, setShowAllMatchingRooms] = useState<boolean>(false);
   const [selectedBuildingCode, setSelectedBuildingCode] = useState<string | null>(null);
   const [selectedFloorNumber, setSelectedFloorNumber] = useState<number | null>(null);
   const [selectedDeskId, setSelectedDeskId] = useState<number | null>(null);
@@ -1186,6 +1188,8 @@ export function OutletMapWorkspace({
       };
       filtersRef.current = nextFilters;
       setFilters(nextFilters);
+      setIsResultsCollapsed(false);
+      setShowAllMatchingRooms(false);
       void refreshFilteredRooms(nextFilters, selectedShiftCode);
       void loadBuildingOverviewRooms(canonicalCode, selectedShiftCode);
     },
@@ -1406,6 +1410,8 @@ export function OutletMapWorkspace({
       }
       filtersRef.current = nextFilters;
       setFilters(nextFilters);
+      setIsResultsCollapsed(false);
+      setShowAllMatchingRooms(false);
       void refreshFilteredRooms(nextFilters, selectedShiftCode);
       if (nextFilters.buildingCode && level === 'campus') {
         setSelectedBuildingCode(nextFilters.buildingCode);
@@ -1499,6 +1505,8 @@ export function OutletMapWorkspace({
       };
       filtersRef.current = nextFilters;
       setFilters(nextFilters);
+      setIsResultsCollapsed(false);
+      setShowAllMatchingRooms(false);
 
       const searchPromise = refreshFilteredRooms(nextFilters, selectedShiftCode);
       const searchSeq = roomsSeqRef.current;
@@ -1936,6 +1944,30 @@ export function OutletMapWorkspace({
     filters.onlyAvailable ||
     filters.minFreePorts !== undefined ||
     filters.outletType !== '';
+
+  const filteredMatchingRooms = useMemo(() => {
+    const base = hasActiveDeskFilter ? rooms.filter((r) => !r.viewOnly) : rooms;
+    return [...base].sort((a, b) => {
+      const freeDiff = (b.freePorts ?? 0) - (a.freePorts ?? 0);
+      if (freeDiff !== 0) {
+        return freeDiff;
+      }
+      return a.code.localeCompare(b.code);
+    });
+  }, [hasActiveDeskFilter, rooms]);
+
+  const shouldShowMatchingRooms =
+    hasLoadedRoomsOnce &&
+    !roomsLoadError &&
+    filteredMatchingRooms.length > 0 &&
+    level !== 'room' &&
+    ((level === 'campus' &&
+      (filters.buildingCode !== '' || hasActiveDeskFilter || filters.searchQuery !== '')) ||
+      (level !== 'campus' && (hasActiveDeskFilter || filters.searchQuery !== '')));
+
+  const visibleMatchingRooms = showAllMatchingRooms
+    ? filteredMatchingRooms
+    : filteredMatchingRooms.slice(0, 6);
 
   const roomFreePortsCount = useMemo(() => {
     if (!roomMap) {
@@ -2507,6 +2539,96 @@ export function OutletMapWorkspace({
             </button>
           </div>
         </div>
+      )}
+
+      {shouldShowMatchingRooms && (
+        <section
+          className="pl-panel pl-ws-matching-rooms"
+          data-testid="filtered-rooms-results"
+          aria-label={t.outletMap.matchingRoomsHeading(filteredMatchingRooms.length)}
+        >
+          <div className="pl-ws-matching-rooms-head">
+            <div className="pl-ws-matching-rooms-titles">
+              <strong className="pl-ws-matching-rooms-count pl-tabular">
+                {t.outletMap.matchingRoomsHeading(filteredMatchingRooms.length)}
+              </strong>
+              <span className="pl-note pl-ws-compact-note">
+                {t.outletMap.matchingRoomsHint}
+              </span>
+            </div>
+            <div className="pl-ws-matching-rooms-actions">
+              {!isResultsCollapsed &&
+                filteredMatchingRooms.length > 6 &&
+                !showAllMatchingRooms && (
+                  <button
+                    type="button"
+                    className="pl-btn pl-ws-compact-btn"
+                    data-testid="filtered-rooms-show-all"
+                    onClick={() => setShowAllMatchingRooms(true)}
+                  >
+                    {t.outletMap.matchingRoomsShowAll(filteredMatchingRooms.length)}
+                  </button>
+                )}
+              <button
+                type="button"
+                className="pl-btn pl-ws-compact-btn"
+                data-testid="filtered-rooms-toggle"
+                aria-expanded={!isResultsCollapsed}
+                onClick={() => setIsResultsCollapsed((prev) => !prev)}
+              >
+                <Icon
+                  name="pl-chevron-down"
+                  size={16}
+                  className={`pl-ws-chevron ${isResultsCollapsed ? '' : 'is-open'}`.trim()}
+                />
+                <span>
+                  {isResultsCollapsed
+                    ? t.outletMap.matchingRoomsExpand
+                    : t.outletMap.matchingRoomsCollapse}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {!isResultsCollapsed && (
+            <>
+              <div className="pl-ws-matching-rooms-grid">
+                {visibleMatchingRooms.map((room) => {
+                  const freePorts = room.freePorts ?? 0;
+                  const totalPorts = room.totalPorts ?? 0;
+                  return (
+                    <button
+                      key={room.code}
+                      type="button"
+                      className="pl-ws-matching-room-card"
+                      data-testid={`filtered-room-card-${room.code}`}
+                      onClick={() => handleSelectRoomFromStage(room.code)}
+                    >
+                      <div className="pl-ws-matching-room-top">
+                        <strong className="pl-mono pl-tabular">{room.code}</strong>
+                        <span className="pl-ws-matching-room-badges">
+                          <span className="pl-chip pl-tabular">
+                            {t.outletMap.floorShort(room.floorNumber)}
+                          </span>
+                          <span
+                            className={`pl-chip pl-tabular ${
+                              freePorts > 0 ? 'pl-chip-up' : ''
+                            }`.trim()}
+                          >
+                            {t.outletMap.roomFreePortsShort(freePorts, totalPorts)}
+                          </span>
+                        </span>
+                      </div>
+                      <span className="pl-ws-matching-room-name">
+                        {pickLocalizedName(language, room)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
       )}
 
       <div

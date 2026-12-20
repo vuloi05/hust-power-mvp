@@ -98,12 +98,6 @@ export function ShiftStatusBar({
               {t.shifts.currentPeriodBadge}
             </span>
           )}
-
-          {isBetweenShifts && (
-            <span className="pl-chip pl-chip-loading">
-              {t.shifts.betweenShiftsLabel}
-            </span>
-          )}
         </div>
 
         <div className="pl-ws-shift-control">

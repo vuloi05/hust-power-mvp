@@ -247,6 +247,13 @@ describe('SpatialFallback2D3D', () => {
     expect(container.querySelectorAll('.pl-bp-building-btn')).toHaveLength(14);
     expect(container.querySelectorAll('.pl-bp-building-btn.is-active')).toHaveLength(4);
     expect(container.querySelectorAll('.pl-bp-building-btn.is-contextual')).toHaveLength(10);
+    expect(container.querySelector('.pl-bp-campus-overlay.has-selected-building')).not.toBeNull();
+    expect(
+      container.querySelector('.pl-bp-building-btn[data-building-code="D9"]')?.classList.contains('is-dimmed'),
+    ).toBe(false);
+    expect(
+      container.querySelector('.pl-bp-building-btn[data-building-code="TQB"]')?.classList.contains('is-dimmed'),
+    ).toBe(true);
     const campusSurface = container.querySelector('.pl-bp-campus-surface') as HTMLElement;
     expect(campusSurface.style.getPropertyValue('--pl-iso-scale')).toBe('1.16');
     const buildingButtons = Array.from(

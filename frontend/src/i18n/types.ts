@@ -329,6 +329,13 @@ export interface TranslationDictionary {
     readonly roomSearchLabel: string;
     readonly roomSearchPlaceholder: string;
     readonly roomsHeading: (count: number) => string;
+    readonly matchingRoomsHeading: (count: number) => string;
+    readonly matchingRoomsHint: string;
+    readonly matchingRoomsShowAll: (count: number) => string;
+    readonly matchingRoomsCollapse: string;
+    readonly matchingRoomsExpand: string;
+    readonly roomFreePortsShort: (free: number, total: number) => string;
+    readonly floorShort: (floor: number) => string;
     readonly roomCapacityMeta: (seats: number | null, freePorts: number, totalPorts: number) => string;
     readonly roomViewOnlyMeta: (seats: number | null) => string;
     readonly viewOnlyExcludedNotice: (count: number) => string;

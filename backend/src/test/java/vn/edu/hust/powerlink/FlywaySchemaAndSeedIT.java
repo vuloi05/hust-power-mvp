@@ -350,11 +350,12 @@ class FlywaySchemaAndSeedIT {
             List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
                     "SELECT version, script, checksum, success FROM flyway_schema_history ORDER BY installed_rank"
             );
-            assertThat(historyRows).hasSize(23);
+            assertThat(historyRows).hasSize(25);
             assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
                     .containsExactly(
                             "1", "2", "3", "5", "6", "7", "9", "10", "11",
-                            "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30"
+                            "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30",
+                            "31", "32"
                     );
             assertThat(historyRows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
             assertThat(String.valueOf(historyRows.get(8).get("script")))
@@ -387,6 +388,10 @@ class FlywaySchemaAndSeedIT {
                     .endsWith("V28__r28b_airc004_demo_notice.sql");
             assertThat(String.valueOf(historyRows.get(22).get("script")))
                     .endsWith("V30__r28c_airc029_demo_notice.sql");
+            assertThat(String.valueOf(historyRows.get(23).get("script")))
+                    .endsWith("V31__relax_lending_extension_window.sql");
+            assertThat(String.valueOf(historyRows.get(24).get("script")))
+                    .endsWith("V32__update_lending_extension_window_defaults.sql");
             assertThat(jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM room_cameras rc JOIN rooms r ON r.id = rc.room_id "
                             + "WHERE r.code = 'D4-201' AND rc.source_kind = 'DEMO' AND rc.enabled = TRUE",
@@ -459,8 +464,8 @@ class FlywaySchemaAndSeedIT {
             );
             assertThat(settings.get("allow_walk_in_unregistered_checkout")).isEqualTo(Boolean.FALSE);
             assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
-            assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
-            assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
+            assertThat(settings.get("loan_reminder_minutes")).isEqualTo(10);
+            assertThat(settings.get("extension_window_minutes")).isEqualTo(120);
             assertThat(jdbcTemplate.queryForObject(
                     "SELECT email FROM app_users WHERE username = 'admin_hust'",
                     String.class
@@ -1156,8 +1161,8 @@ class FlywaySchemaAndSeedIT {
                             + "FROM r19_v10_upgrade_it.lending_settings WHERE id = 1"
             );
             assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
-            assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
-            assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
+            assertThat(settings.get("loan_reminder_minutes")).isEqualTo(10);
+            assertThat(settings.get("extension_window_minutes")).isEqualTo(120);
 
             List<String> appUserCols = jdbcTemplate.queryForList(
                     "SELECT column_name FROM information_schema.columns "

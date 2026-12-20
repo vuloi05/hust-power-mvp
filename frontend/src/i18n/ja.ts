@@ -516,7 +516,7 @@ export const ja: TranslationDictionary = {
     allBuildingsOption: 'Hust Power 稼働4棟すべて',
     onlyAvailableLabel: '空き電源がある教室のみ',
     minFreePortsLabel: 'グループ用最小空き口数',
-    minFreePortsAny: '指定なし',
+    minFreePortsAny: '空き口数/机: 指定なし',
     minFreePortsAtLeast: (count) => `${count}口以上の空き`,
     outletTypeLabel: 'プラグ種別',
     allOutletTypesOption: 'すべての規格',
@@ -528,6 +528,13 @@ export const ja: TranslationDictionary = {
     roomSearchLabel: '教室コード検索',
     roomSearchPlaceholder: '例: D9-306',
     roomsHeading: (count) => `該当教室 (${count}件)`,
+    matchingRoomsHeading: (count) => `条件に一致する教室: ${count}件`,
+    matchingRoomsHint: '教室を選択すると机・コンセント配置図を直接開きます。',
+    matchingRoomsShowAll: (count) => `すべて表示 (${count})`,
+    matchingRoomsCollapse: '折りたたむ',
+    matchingRoomsExpand: '一覧を表示',
+    roomFreePortsShort: (free, total) => `空き ${free}/${total}`,
+    floorShort: (floor) => `${floor}F`,
     roomCapacityMeta: (seats, freePorts, totalPorts) =>
       seats !== null
         ? `${seats}席 · 空き ${freePorts}/${totalPorts}口`

@@ -329,14 +329,16 @@ function DeskInspectorBody({
                 <Icon name="pl-extension-cord" size={16} />
                 <span>{t.outletMap.extensionRecommendedBadge}</span>
               </span>
-              <button
-                type="button"
-                className="pl-btn pl-ws-compact-btn"
-                onClick={onJumpToLending}
-              >
-                <Icon name="pl-power-bank" size={16} />
-                <span>{t.nav.tabLending}</span>
-              </button>
+              {desk.ports.length > 0 && (
+                <button
+                  type="button"
+                  className="pl-btn pl-ws-compact-btn"
+                  onClick={onJumpToLending}
+                >
+                  <Icon name="pl-power-bank" size={16} />
+                  <span>{t.nav.tabLending}</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -521,7 +523,8 @@ function DeskInspectorBody({
             </div>
           )}
 
-          <section className="pl-ws-report-section" aria-label={t.outletMap.crowdReportTitle}>
+          {desk.ports.length > 0 && (
+            <section className="pl-ws-report-section" aria-label={t.outletMap.crowdReportTitle}>
             <button
               type="button"
               className="pl-btn pl-ws-full-btn pl-ws-report-toggle"
@@ -599,7 +602,8 @@ function DeskInspectorBody({
                 </button>
               </form>
             )}
-          </section>
+            </section>
+          )}
         </m.aside>
   );
 }

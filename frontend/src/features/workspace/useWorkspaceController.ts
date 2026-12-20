@@ -35,8 +35,8 @@ const DEFAULT_LENDING_POLICY: LendingPolicyResponse = {
   allowedDurationsMinutes: [30, 60, 90, 120],
   defaultDurationMinutes: 120,
   maxLoanDurationMinutes: 120,
-  extensionWindowMinutes: 5,
-  loanReminderMinutes: 5,
+  extensionWindowMinutes: 120,
+  loanReminderMinutes: 10,
 };
 const EMPTY_LENDING_STATUS: LendingStatusResponse = {
   activeHold: null,
@@ -45,30 +45,13 @@ const EMPTY_LENDING_STATUS: LendingStatusResponse = {
 };
 
 function readStoredTheme(): ThemeMode {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === 'dark' || saved === 'light') {
-        return saved;
-      }
-    }
-  } catch {
-    // Ignore storage read restrictions in private browsing contexts.
-  }
-  if (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  ) {
-    return 'dark';
-  }
   return 'light';
 }
 
 function writeStoredTheme(theme: ThemeMode): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme === 'dark' ? 'light' : theme);
     }
   } catch {
     // Ignore storage write restrictions in private browsing contexts.
@@ -853,11 +836,8 @@ export function useWorkspaceController() {
   }, [apiClient, clearHealthTimers, refreshHealth]);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next: ThemeMode = prev === 'light' ? 'dark' : 'light';
-      writeStoredTheme(next);
-      return next;
-    });
+    setTheme('light');
+    writeStoredTheme('light');
   }, []);
 
   const requireStudentIdentity = useCallback((): StudentActionIdentity => {

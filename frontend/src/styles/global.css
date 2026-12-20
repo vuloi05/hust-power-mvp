@@ -206,8 +206,13 @@ body {
 }
 
 .pl-btn:disabled {
-  opacity: 0.72;
+  opacity: 0.45;
   cursor: not-allowed;
+}
+
+.pl-btn-primary:disabled {
+  opacity: 0.45;
+  filter: saturate(0.35);
 }
 
 .pl-btn:focus-visible,

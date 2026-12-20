@@ -410,14 +410,18 @@ describe('SpatialCanvas3D', () => {
     expect(lines.length).toBe(pinButtons.length);
     expect(dots.length).toBe(pinButtons.length);
 
-    // Selected D9 pin must reflect pressed state
+    // Selected D9 pin must reflect pressed state and dim non-selected pins in focus mode
+    expect(overlay.classList.contains('has-selected-building')).toBe(true);
+    expect(overlay.getAttribute('data-selected-building')).toBe('D9');
     const d9Pin = overlay.querySelector('button[data-pin-code="D9"]') as HTMLButtonElement | null;
     expect(d9Pin).not.toBeNull();
     expect(d9Pin?.getAttribute('aria-pressed')).toBe('true');
+    expect(d9Pin?.classList.contains('is-dimmed')).toBe(false);
 
-    // Click TQB pin triggers navigation callback
+    // Click TQB pin triggers navigation callback; non-selected TQB pin is marked dimmed
     const tqbPin = overlay.querySelector('button[data-pin-code="TQB"]') as HTMLButtonElement | null;
     expect(tqbPin).not.toBeNull();
+    expect(tqbPin?.classList.contains('is-dimmed')).toBe(true);
     fireEvent.click(tqbPin!);
     expect(onSelectBuilding).toHaveBeenCalledWith('TQB');
 

@@ -518,7 +518,7 @@ export const vi: TranslationDictionary = {
     allBuildingsOption: 'Tất cả 4 tòa Hust Power',
     onlyAvailableLabel: 'Chỉ hiện phòng còn ổ trống',
     minFreePortsLabel: 'Số cổng trống cho nhóm',
-    minFreePortsAny: 'Bất kỳ',
+    minFreePortsAny: 'Số cổng/bàn: Bất kỳ',
     minFreePortsAtLeast: (count) => `Từ ${count} cổng trống trở lên`,
     outletTypeLabel: 'Loại đầu cắm',
     allOutletTypesOption: 'Tất cả chuẩn cắm',
@@ -530,6 +530,13 @@ export const vi: TranslationDictionary = {
     roomSearchLabel: 'Tìm nhanh mã phòng',
     roomSearchPlaceholder: 'VD: D9-306',
     roomsHeading: (count) => `Danh sách phòng phù hợp (${count})`,
+    matchingRoomsHeading: (count) => `Tìm thấy ${count} phòng phù hợp`,
+    matchingRoomsHint: 'Chọn một phòng để mở thẳng sơ đồ bàn & ổ điện.',
+    matchingRoomsShowAll: (count) => `Xem tất cả (${count})`,
+    matchingRoomsCollapse: 'Thu gọn',
+    matchingRoomsExpand: 'Mở danh sách',
+    roomFreePortsShort: (free, total) => `${free}/${total} trống`,
+    floorShort: (floor) => `T${floor}`,
     roomCapacityMeta: (seats, freePorts, totalPorts) =>
       seats !== null
         ? `${seats} chỗ · ${freePorts}/${totalPorts} cổng trống`

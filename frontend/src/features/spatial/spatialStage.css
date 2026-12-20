@@ -334,11 +334,25 @@
 }
 
 .pl-spatial-pin.is-selected {
-  border-color: var(--pl-focus-ring);
+  border-color: var(--pl-brand-primary);
+  border-width: 2px;
   background-color: var(--pl-brand-subtle);
   color: var(--pl-brand-subtle-fg);
-  box-shadow: var(--pl-shadow-md);
-  z-index: 2;
+  box-shadow:
+    0 0 0 4px rgba(170, 29, 43, 0.18),
+    var(--pl-shadow-md);
+  transform: translate(-50%, -50%) scale(1.08);
+  z-index: 3;
+}
+
+.pl-spatial-pin-overlay.has-selected-building .pl-spatial-pin.is-dimmed {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pl-spatial-pin-overlay.has-selected-building .pl-spatial-pin-line.is-dimmed,
+.pl-spatial-pin-overlay.has-selected-building .pl-spatial-pin-dot.is-dimmed {
+  opacity: 0;
 }
 
 .pl-spatial-pin:focus-visible {
@@ -1307,9 +1321,21 @@
 }
 
 .pl-bp-building-btn.is-selected {
-  outline: 2px solid var(--pl-focus-ring);
+  border-color: var(--pl-brand-primary);
+  outline: 2px solid var(--pl-brand-primary);
   outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(170, 29, 43, 0.16);
   z-index: 2;
+}
+
+.pl-bp-campus-overlay.has-selected-building .pl-bp-building-btn.is-dimmed {
+  opacity: 0.16;
+  transition: opacity 150ms ease;
+}
+
+.pl-bp-campus-overlay.has-selected-building .pl-bp-building-btn.is-dimmed:hover,
+.pl-bp-campus-overlay.has-selected-building .pl-bp-building-btn.is-dimmed:focus-visible {
+  opacity: 0.88;
 }
 
 .pl-bp-building-btn.is-compact {

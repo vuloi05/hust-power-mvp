@@ -80,7 +80,9 @@ class LendingLifecycleIT {
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code LIKE '2028%' OR student_code = ?",
                 UNSEEDED_MSSV);
         jdbcTemplate.update("DELETE FROM battery_units WHERE serial_code LIKE '%-R%'");
-        jdbcTemplate.update("UPDATE lending_settings SET allow_walk_in_unregistered_checkout = FALSE WHERE id = 1");
+        jdbcTemplate.update(
+                "UPDATE lending_settings SET allow_walk_in_unregistered_checkout = FALSE,"
+                        + " extension_window_minutes = 120 WHERE id = 1");
         TestStudentAuthHelper.cleanupTestStudents(jdbcTemplate, "2028%");
         jdbcTemplate.update("DELETE FROM staff_users WHERE username = 'it_lifecycle_lending_staff'");
 
@@ -267,8 +269,9 @@ class LendingLifecycleIT {
                 .jsonPath("$.length()").isEqualTo(1)
                 .jsonPath("$[0].loanId").isEqualTo(loanId);
 
-        // 4. Extend blocked outside 5-min window (409 EXTENSION_WINDOW_NOT_OPEN), then allowed inside <= 5m:
+        // 4. Extend blocked outside configured window (409 EXTENSION_WINDOW_NOT_OPEN), then allowed inside <= 5m:
         //    validation (45 -> 400 field=extendMinutes), +30, +60, 3rd -> 409 INVALID_STATE_TRANSITION.
+        jdbcTemplate.update("UPDATE lending_settings SET extension_window_minutes = 5 WHERE id = 1");
         restTestClient.post().uri("/api/v1/loans/" + loanId + "/extend")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + studentTokenA)
                 .header("X-Student-Code", STUDENT_A)
@@ -278,6 +281,7 @@ class LendingLifecycleIT {
                 .expectStatus().isEqualTo(409)
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("EXTENSION_WINDOW_NOT_OPEN");
+        jdbcTemplate.update("UPDATE lending_settings SET extension_window_minutes = 120 WHERE id = 1");
 
         jdbcTemplate.update(
                 "UPDATE power_loans SET due_at = NOW() + INTERVAL '4 minutes' WHERE id = ?",

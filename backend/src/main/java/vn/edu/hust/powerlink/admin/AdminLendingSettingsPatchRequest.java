@@ -13,8 +13,8 @@ public record AdminLendingSettingsPatchRequest(
         @Min(value = 1, message = "loanReminderMinutes must be between 1 and 60")
         @Max(value = 60, message = "loanReminderMinutes must be between 1 and 60")
         Integer loanReminderMinutes,
-        @Min(value = 1, message = "extensionWindowMinutes must be between 1 and 30")
-        @Max(value = 30, message = "extensionWindowMinutes must be between 1 and 30")
+        @Min(value = 1, message = "extensionWindowMinutes must be between 1 and 480")
+        @Max(value = 480, message = "extensionWindowMinutes must be between 1 and 480")
         Integer extensionWindowMinutes
 ) {
 
