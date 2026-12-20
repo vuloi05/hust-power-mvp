@@ -53,11 +53,12 @@ class ProdFlywayCleanupIT {
         List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
                 "SELECT version, script, success FROM flyway_schema_history ORDER BY installed_rank"
         );
-        assertThat(historyRows).hasSize(24);
+        assertThat(historyRows).hasSize(26);
         assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
                 .containsExactly(
                         "1", "2", "3", "5", "6", "7", "8", "9", "10", "11",
-                        "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30"
+                        "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30",
+                        "31", "32"
                 );
         Map<String, Object> d4201Cam = jdbcTemplate.queryForMap(
                 "SELECT loop_duration_ms, notice_text_vi, notice_text_en, notice_text_ja "
@@ -98,8 +99,8 @@ class ProdFlywayCleanupIT {
         );
         assertThat(settings.get("allow_walk_in_unregistered_checkout")).isEqualTo(Boolean.FALSE);
         assertThat(settings.get("max_loan_duration_minutes")).isEqualTo(120);
-        assertThat(settings.get("loan_reminder_minutes")).isEqualTo(5);
-        assertThat(settings.get("extension_window_minutes")).isEqualTo(5);
+        assertThat(settings.get("loan_reminder_minutes")).isEqualTo(10);
+        assertThat(settings.get("extension_window_minutes")).isEqualTo(120);
 
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_holds", Integer.class)).isZero();
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM power_loans", Integer.class)).isZero();

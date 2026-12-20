@@ -9,7 +9,6 @@ import type {
 } from '../../api/types';
 import { Icon } from '../../components/Icon';
 import { focusModalInitialElement, trapModalTabKey } from '../../components/Layout';
-import { Select, type SelectOption } from '../../components/Select';
 import { useI18n } from '../../i18n';
 import { Link } from '../../router';
 
@@ -34,8 +33,6 @@ export interface QuickHoldModalProps {
   readonly errorMessage?: string | null;
 }
 
-const LOW_BATTERY_THRESHOLD = 15;
-
 interface QuickHoldModalBodyProps extends Omit<QuickHoldModalProps, 'isOpen' | 'counter'> {
   readonly counter: CounterSummary;
 }
@@ -56,8 +53,6 @@ function QuickHoldModalBody({
 }: QuickHoldModalBodyProps) {
   const { t } = useI18n();
   const titleId = useId();
-  const batteryInputId = useId();
-  const durationSelectId = useId();
   const cordCheckboxId = useId();
 
   const modalRef = useRef<HTMLElement | null>(null);
@@ -75,7 +70,6 @@ function QuickHoldModalBody({
     ? policy.defaultDurationMinutes
     : (allowedDurations[0] ?? 120);
 
-  const [batteryPercentInput, setBatteryPercentInput] = useState<string>('');
   const [needExtensionCord, setNeedExtensionCord] = useState<boolean>(false);
   const [requestedLoanMinutes, setRequestedLoanMinutes] = useState<number>(initialDuration);
 
@@ -114,25 +108,8 @@ function QuickHoldModalBody({
     };
   }, [handleClose]);
 
-  const parsedBattery =
-    batteryPercentInput.trim() === ''
-      ? undefined
-      : Math.min(100, Math.max(0, Math.round(Number(batteryPercentInput))));
-  const validBatteryPercent =
-    parsedBattery !== undefined && Number.isFinite(parsedBattery) ? parsedBattery : undefined;
-  const isUrgentLowBattery =
-    validBatteryPercent !== undefined && validBatteryPercent < LOW_BATTERY_THRESHOLD;
   const rateLimited = rateLimitRemainingSeconds > 0;
   const nearestFallback = suggestedAlternatives[0] ?? counter.nearestAvailableCounter ?? null;
-
-  const durationOptions = useMemo<readonly SelectOption<string>[]>(
-    () =>
-      allowedDurations.map((minutes) => ({
-        value: String(minutes),
-        label: t.lending.durationOption(minutes),
-      })),
-    [allowedDurations, t.lending],
-  );
 
   const handleSubmit = async () => {
     if (isHolding || rateLimited) {
@@ -141,7 +118,7 @@ function QuickHoldModalBody({
     const created = await onCreateHold(
       counter.id,
       needExtensionCord,
-      validBatteryPercent,
+      undefined,
       requestedLoanMinutes,
     );
     if (created) {
@@ -240,34 +217,9 @@ function QuickHoldModalBody({
         ) : (
           <div className="pl-ws-hold-form">
             <div className="pl-ws-form-row">
-              <div className="pl-ws-label-row">
-                <label htmlFor={batteryInputId} className="pl-ws-label">
-                  {t.lending.laptopBatteryPercentLabel}
-                </label>
-                {isUrgentLowBattery && (
-                  <span className="pl-chip pl-chip-down">
-                    <Icon name="pl-laptop-low-battery" size={16} />
-                    <span>{t.lending.emergencyLowBatteryLabel}</span>
-                  </span>
-                )}
-              </div>
-              <input
-                id={batteryInputId}
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={100}
-                className="pl-ws-input pl-tabular"
-                value={batteryPercentInput}
-                onChange={(event) => setBatteryPercentInput(event.target.value)}
-                placeholder={t.lending.laptopBatteryPercentPlaceholder}
-              />
-            </div>
-
-            <div className="pl-ws-form-row">
-              <label htmlFor={durationSelectId} className="pl-ws-label">
+              <span className="pl-ws-label">
                 {t.lending.durationLabel}
-              </label>
+              </span>
               <div className="pl-ws-duration-pills" role="group" aria-label={t.lending.durationLabel}>
                 {allowedDurations.map((minutes) => {
                   const active = requestedLoanMinutes === minutes;
@@ -287,15 +239,6 @@ function QuickHoldModalBody({
                   );
                 })}
               </div>
-              <Select
-                id={durationSelectId}
-                className="pl-ws-select"
-                tabular
-                ariaLabel={t.lending.durationLabel}
-                options={durationOptions}
-                value={String(requestedLoanMinutes)}
-                onChange={(nextValue) => setRequestedLoanMinutes(Number(nextValue))}
-              />
               <p className="pl-note pl-ws-compact-note">
                 {t.lending.durationCapHint(policy.maxLoanDurationMinutes)}
               </p>
@@ -331,10 +274,11 @@ function QuickHoldModalBody({
               </div>
             )}
 
-            <div className="pl-ws-hold-modal-actions">
+            <div className="pl-ws-hold-modal-actions" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
               <button
                 type="button"
                 className="pl-btn pl-btn-primary pl-ws-full-btn"
+                style={{ flex: 1 }}
                 disabled={isHolding || rateLimited}
                 onClick={() => void handleSubmit()}
                 data-testid="quick-hold-modal-submit"

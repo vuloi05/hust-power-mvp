@@ -36,8 +36,8 @@ export const ActiveLoanPanel = memo(function ActiveLoanPanel({
   onExtendLoan,
   isExtending,
   rateLimitRemainingSeconds,
-  extensionWindowMinutes = 5,
-  loanReminderMinutes = 5,
+  extensionWindowMinutes = 120,
+  loanReminderMinutes = 10,
   showActiveLoan = true,
   showHistory = true,
 }: ActiveLoanPanelProps) {
@@ -78,25 +78,39 @@ export const ActiveLoanPanel = memo(function ActiveLoanPanel({
     !isExtending &&
     rateLimitRemainingSeconds <= 0;
 
+  const dueTimeClockLabel = activeLoan
+    ? new Intl.DateTimeFormat('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      }).format(new Date(activeLoan.dueAt))
+    : '';
+
   return (
-    <section className="pl-panel pl-ws-loan-panel" aria-labelledby="pl-loan-heading">
-      <div className="pl-panel-header">
-        <h2 id="pl-loan-heading" className="pl-panel-title">
-          <Icon name="pl-clock" size={20} />
-          <span>{t.lending.activeLoanTitle}</span>
-        </h2>
-        {activeLoan && (
-          <span
-            className={`pl-chip ${isUrgent ? 'pl-chip-down' : 'pl-chip-up'}`}
-          >
-            {overdue
-              ? t.lending.loanStatuses.OVERDUE
-              : expiringSoon
-                ? t.lending.expiringSoonBadge
-                : t.lending.loanStatuses[activeLoan.status]}
-          </span>
-        )}
-      </div>
+    <section
+      className="pl-panel pl-ws-loan-panel"
+      aria-labelledby={showActiveLoan ? 'pl-loan-heading' : 'pl-loan-history-heading'}
+    >
+      {showActiveLoan && (
+        <div className="pl-panel-header">
+          <h2 id="pl-loan-heading" className="pl-panel-title">
+            <Icon name="pl-clock" size={20} />
+            <span>{t.lending.activeLoanTitle}</span>
+          </h2>
+          {activeLoan && (
+            <span
+              className={`pl-chip ${isUrgent ? 'pl-chip-down' : 'pl-chip-up'}`}
+            >
+              {overdue
+                ? t.lending.loanStatuses.OVERDUE
+                : expiringSoon
+                  ? t.lending.expiringSoonBadge
+                  : t.lending.loanStatuses[activeLoan.status]}
+            </span>
+          )}
+        </div>
+      )}
 
       {showActiveLoan && (
         <AnimatePresence mode="wait">
@@ -154,8 +168,14 @@ export const ActiveLoanPanel = memo(function ActiveLoanPanel({
                     {t.lending.loanCountdownLabel(formatCountdownHhMmSs(remainingMs))}
                   </span>
                   <div className="pl-ws-loan-chips">
+                    <span className="pl-chip pl-tabular" data-testid="active-loan-id-chip">
+                      #{activeLoan.loanId}
+                    </span>
                     <span className="pl-chip pl-tabular">
                       {t.lending.batterySerialLabel}: {activeLoan.batterySerial}
+                    </span>
+                    <span className="pl-chip pl-tabular" data-testid="active-loan-due-time-chip">
+                      {dueTimeClockLabel}
                     </span>
                     <span className="pl-chip pl-tabular">
                       {t.lending.batteryChargeLabel(activeLoan.batteryChargePercent)}
@@ -239,7 +259,9 @@ export const ActiveLoanPanel = memo(function ActiveLoanPanel({
 
       {showHistory && (
         <div className="pl-ws-history-block">
-          <h3 className="pl-ws-subheading">{t.lending.loanHistoryTitle}</h3>
+          <h3 id="pl-loan-history-heading" className="pl-ws-subheading">
+            {t.lending.loanHistoryTitle}
+          </h3>
           {history.length === 0 ? (
             <p className="pl-note pl-ws-compact-note">{t.lending.loanHistoryEmpty}</p>
           ) : (

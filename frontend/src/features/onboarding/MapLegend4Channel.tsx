@@ -60,11 +60,13 @@ export function MapLegend4Channel({
     return null;
   }
 
+  const visibleLegendItems = t.legendItems.filter((item) => item.status !== 'camera-detected');
+
   if (variant === 'inline') {
     return (
       <section className="pl-legend-inline" aria-label={t.nav.openLegend}>
         <ul className="pl-legend-inline-list">
-          {t.legendItems.map((item) => (
+          {visibleLegendItems.map((item) => (
             <li
               key={item.status}
               className="pl-legend-inline-item"
@@ -106,7 +108,7 @@ export function MapLegend4Channel({
       </div>
 
       <ul className="pl-legend-list">
-        {t.legendItems.map((item) => (
+        {visibleLegendItems.map((item) => (
           <li key={item.status} className="pl-legend-item">
             <span className={`pl-legend-swatch ${item.swatchClass}`}>
               <StatusMarker status={item.status} />

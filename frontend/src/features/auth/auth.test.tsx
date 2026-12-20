@@ -1204,13 +1204,9 @@ describe('AuthContext, LoginPage, ForbiddenPage, NotFoundPage', () => {
     expect(container.querySelector('.pl-auth-divider')).toBeNull();
     expect(container.querySelector(`.pl-auth-${legacyBrand}-btn`)).toBeNull();
 
-    const forgotLink = screen.getByRole('link', { name: 'Quên mật khẩu?' });
-    expect(forgotLink.getAttribute('href')).toBe('/forgot-password');
-    expect(forgotLink.closest('.pl-auth-label-row')).not.toBeNull();
-    fireEvent.click(forgotLink);
-
-    expect(await screen.findByRole('heading', { name: 'Khôi phục mật khẩu Hust Power' })).toBeTruthy();
-    expect(screen.getByTestId('current-url').textContent).toBe('/forgot-password');
+    // Forgot-password link removed from LoginPage when SMTP is unconfigured (route remains reachable directly).
+    expect(screen.queryByRole('link', { name: 'Quên mật khẩu?' })).toBeNull();
+    expect(container.querySelector('.pl-auth-forgot-link')).toBeNull();
   });
 
   it('R5: ForgotPasswordPage completes 2-step sandbox reset flow and preserves newPassword spaces', async () => {

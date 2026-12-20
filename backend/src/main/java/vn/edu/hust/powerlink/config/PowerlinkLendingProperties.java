@@ -21,11 +21,11 @@ public record PowerlinkLendingProperties(
     public static final int MIN_LOAN_DURATION_CEILING = 60;
     public static final int MAX_LOAN_DURATION_CEILING = 480;
 
-    public static final int DEFAULT_EXTENSION_WINDOW_MINUTES = 5;
+    public static final int DEFAULT_EXTENSION_WINDOW_MINUTES = 120;
     public static final int MIN_EXTENSION_WINDOW_MINUTES = 1;
-    public static final int MAX_EXTENSION_WINDOW_MINUTES = 30;
+    public static final int MAX_EXTENSION_WINDOW_MINUTES = 480;
 
-    public static final int DEFAULT_LOAN_REMINDER_MINUTES = 5;
+    public static final int DEFAULT_LOAN_REMINDER_MINUTES = 10;
     public static final int MIN_LOAN_REMINDER_MINUTES = 1;
     public static final int MAX_LOAN_REMINDER_MINUTES = 60;
 

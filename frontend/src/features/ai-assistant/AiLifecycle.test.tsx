@@ -365,7 +365,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockWorkspaceFetch(STUDENT_USER);
     window.history.replaceState(null, '', '/map/D9/D9-306');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     // Open DeskInspectorDrawer first by selecting desk A1.
@@ -402,7 +402,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockWorkspaceFetch(STUDENT_USER);
     window.history.replaceState(null, '', '/map');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
@@ -558,7 +558,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     });
 
     window.history.replaceState(null, '', '/login');
-    render(<App />);
+    render(<App enableAiAssistant />);
 
     // AI trigger & drawer must NOT exist on /login while unauthenticated.
     const usernameInput = await screen.findByLabelText('Tên đăng nhập, MSSV hoặc Email');
@@ -601,7 +601,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockAuthLifecycleFetch(null, STUDENT_USER);
     window.history.replaceState(null, '', '/login');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
 
     const usernameInput = await screen.findByLabelText('Tên đăng nhập, MSSV hoặc Email');
     expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
@@ -643,7 +643,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockAuthLifecycleFetch(null, mustSetupUser);
     window.history.replaceState(null, '', '/login');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
 
     const usernameInput = await screen.findByLabelText('Tên đăng nhập, MSSV hoặc Email');
     expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
@@ -672,7 +672,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockAuthLifecycleFetch(STUDENT_USER, STUDENT_USER);
     window.history.replaceState(null, '', '/map');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
@@ -707,7 +707,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockAuthLifecycleFetch(STUDENT_USER, STUDENT_USER);
     window.history.replaceState(null, '', '/map');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
@@ -743,7 +743,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockAuthLifecycleFetch(STUDENT_USER, STUDENT_USER);
     window.history.replaceState(null, '', '/map');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 
     // Open OnboardingGuide from AccountMenu.
@@ -787,7 +787,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     for (const route of ['/login', '/forgot-password', '/403', '/404', '/'] as const) {
       mockWorkspaceFetch(null);
       window.history.replaceState(null, '', route);
-      const { unmount } = render(<App />);
+      const { unmount } = render(<App enableAiAssistant />);
       await waitFor(() => {
         expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
         expect(document.querySelector('[data-pl-ai-trigger="true"]')).toBeNull();
@@ -800,7 +800,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     for (const route of ['/403', '/404', '/forgot-password'] as const) {
       mockWorkspaceFetch(STUDENT_USER);
       window.history.replaceState(null, '', route);
-      const { unmount } = render(<App />);
+      const { unmount } = render(<App enableAiAssistant />);
       await waitFor(() => {
         expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
         expect(document.querySelector('.pl-ai-drawer')).toBeNull();
@@ -859,7 +859,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     for (const item of cases) {
       mockWorkspaceFetch(item.user);
       window.history.replaceState(null, '', item.route);
-      const { unmount } = render(<App />);
+      const { unmount } = render(<App enableAiAssistant />);
 
       expect(await screen.findByText(new RegExp(item.user.displayName))).toBeTruthy();
       const robotBtn = document.querySelector('button.pl-ai-robot-trigger') as HTMLButtonElement;
@@ -881,7 +881,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     mockAuthLifecycleFetch(null, STUDENT_USER);
     window.history.replaceState(null, '', '/login');
 
-    render(<App />);
+    render(<App enableAiAssistant />);
 
     const usernameInput = await screen.findByLabelText('Tên đăng nhập, MSSV hoặc Email');
     const passwordInput = screen.getByLabelText('Mật khẩu');
@@ -937,7 +937,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     for (const invalidRoute of ['/admin/unknown', '/staff/unknown', '/map/D9/D9-306/extra'] as const) {
       mockWorkspaceFetch(adminUser);
       window.history.replaceState(null, '', invalidRoute);
-      const { unmount } = render(<App />);
+      const { unmount } = render(<App enableAiAssistant />);
 
       expect(await screen.findByText('Không tìm thấy trang (404)')).toBeTruthy();
       expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
@@ -959,7 +959,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     };
     mockWorkspaceFetch(staffUser);
     window.history.replaceState(null, '', '/admin');
-    const staffRender = render(<App />);
+    const staffRender = render(<App enableAiAssistant />);
     expect(await screen.findByText('Không có quyền truy cập (403)')).toBeTruthy();
     expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
     expect(document.querySelector('.pl-ai-drawer')).toBeNull();
@@ -969,7 +969,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     // Trailing slash on /lending/ must still match the lending workspace route and mount AI trigger cleanly.
     mockWorkspaceFetch(STUDENT_USER);
     window.history.replaceState(null, '', '/lending/');
-    const lendingRender = render(<App />);
+    const lendingRender = render(<App enableAiAssistant />);
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
     expect(document.querySelector('button.pl-ai-robot-trigger')).not.toBeNull();
     lendingRender.unmount();
@@ -1133,7 +1133,7 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     });
 
     window.history.replaceState(null, '', '/admin/ai');
-    render(<App />);
+    render(<App enableAiAssistant />);
 
     expect(await screen.findByDisplayValue('openai/gpt-oss-120b', {}, { timeout: 5000 })).toBeTruthy();
     expect(refreshCount).toBe(1);
@@ -1153,4 +1153,18 @@ describe('AI Assistant multi-layer Escape, modal lifecycle & route scope regress
     expect(await screen.findByText('Admin AI synced cleanly.')).toBeTruthy();
     expect(chatAuthHeaders[0]).toBe('Bearer refreshed-admin-jwt-2');
   }, 15_000);
+
+  it('hides Header AI trigger and floating AiRobotTrigger by default when enableAiAssistant is not set', async () => {
+    window.localStorage.setItem('powerlink.onboarding.dismissed', '1');
+    window.sessionStorage.setItem(SPLASH_STORAGE_KEY, '1');
+    mockWorkspaceFetch(STUDENT_USER);
+    window.history.replaceState(null, '', '/map');
+
+    render(<App />);
+
+    expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
+    expect(document.querySelector('button.pl-ai-robot-trigger')).toBeNull();
+    expect(document.querySelector('.pl-ai-drawer')).toBeNull();
+    expect(screen.queryByRole('button', { name: /HustPower AI/i })).toBeNull();
+  });
 });

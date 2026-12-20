@@ -517,7 +517,7 @@ export const en: TranslationDictionary = {
     allBuildingsOption: 'All 4 Hust Power Buildings',
     onlyAvailableLabel: 'Only rooms with free outlets',
     minFreePortsLabel: 'Minimum free ports (Group)',
-    minFreePortsAny: 'Any',
+    minFreePortsAny: 'Free ports/desk: Any',
     minFreePortsAtLeast: (count) => `At least ${count} free ports`,
     outletTypeLabel: 'Outlet Type',
     allOutletTypesOption: 'All plug standards',
@@ -529,6 +529,13 @@ export const en: TranslationDictionary = {
     roomSearchLabel: 'Quick room search',
     roomSearchPlaceholder: 'e.g. D9-306',
     roomsHeading: (count) => `Matching Rooms (${count})`,
+    matchingRoomsHeading: (count) => `${count} matching rooms found`,
+    matchingRoomsHint: 'Select a room to jump straight to its desk & outlet map.',
+    matchingRoomsShowAll: (count) => `Show all (${count})`,
+    matchingRoomsCollapse: 'Hide',
+    matchingRoomsExpand: 'Show list',
+    roomFreePortsShort: (free, total) => `${free}/${total} free`,
+    floorShort: (floor) => `F${floor}`,
     roomCapacityMeta: (seats, freePorts, totalPorts) =>
       seats !== null
         ? `${seats} seats · ${freePorts}/${totalPorts} free ports`

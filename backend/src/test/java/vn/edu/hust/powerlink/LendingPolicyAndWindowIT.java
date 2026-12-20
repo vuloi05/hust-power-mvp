@@ -76,8 +76,8 @@ class LendingPolicyAndWindowIT {
         jdbcTemplate.update("DELETE FROM power_holds WHERE student_code IN (?, ?)", STUDENT_A, STUDENT_B);
         jdbcTemplate.update(
                 "UPDATE lending_settings SET allow_walk_in_unregistered_checkout = FALSE, "
-                        + "max_loan_duration_minutes = 120, loan_reminder_minutes = 5, "
-                        + "extension_window_minutes = 5 WHERE id = 1"
+                        + "max_loan_duration_minutes = 120, loan_reminder_minutes = 10, "
+                        + "extension_window_minutes = 120 WHERE id = 1"
         );
         jdbcTemplate.update(
                 "UPDATE lending_counters SET available_batteries = 6, total_batteries = 10, "
@@ -122,8 +122,8 @@ class LendingPolicyAndWindowIT {
                 .jsonPath("$.allowedDurationsMinutes[3]").isEqualTo(120)
                 .jsonPath("$.defaultDurationMinutes").isEqualTo(120)
                 .jsonPath("$.maxLoanDurationMinutes").isEqualTo(120)
-                .jsonPath("$.extensionWindowMinutes").isEqualTo(5)
-                .jsonPath("$.loanReminderMinutes").isEqualTo(5)
+                .jsonPath("$.extensionWindowMinutes").isEqualTo(120)
+                .jsonPath("$.loanReminderMinutes").isEqualTo(10)
                 .returnResult();
 
         String etag = policyRes.getResponseHeaders().getETag();
@@ -221,6 +221,9 @@ class LendingPolicyAndWindowIT {
                 .expectBody()
                 .returnResult();
         long loanId = jsonMapper.readTree(loanRes.getResponseBody()).get("loanId").asLong();
+
+        // Narrow extension window explicitly to 5 minutes to verify exact boundary enforcement.
+        jdbcTemplate.update("UPDATE lending_settings SET extension_window_minutes = 5 WHERE id = 1");
 
         // Exact 5:01 remaining relative to PINNED_NOW -> 409 EXTENSION_WINDOW_NOT_OPEN.
         jdbcTemplate.update(

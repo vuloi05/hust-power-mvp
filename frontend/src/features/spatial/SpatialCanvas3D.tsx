@@ -1201,97 +1201,110 @@ export default function SpatialCanvas3D({
         />
       </Canvas>
 
-      {level === 'campus' && labelLayout.placed.length > 0 && (
-        <div
-          className="pl-spatial-pin-overlay"
-          data-testid="campus-pin-overlay"
-        >
-          <svg
-            className="pl-spatial-pin-leaders"
-            viewBox={`0 0 ${effectiveOverlayW} ${effectiveOverlayH}`}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-            focusable="false"
+      {level === 'campus' && labelLayout.placed.length > 0 && (() => {
+        const hasSelectedBuilding = Boolean(
+          selectedBuildingCode && labelLayout.placed.some((p) => p.code === selectedBuildingCode),
+        );
+        return (
+          <div
+            className={`pl-spatial-pin-overlay ${hasSelectedBuilding ? 'has-selected-building' : ''}`.trim()}
+            data-testid="campus-pin-overlay"
+            data-selected-building={hasSelectedBuilding ? (selectedBuildingCode ?? undefined) : undefined}
           >
-            {labelLayout.placed.map((pin) => (
-              <g key={`leader-${pin.code}`}>
-                <line
-                  x1={pin.leaderStartX}
-                  y1={pin.leaderStartY}
-                  x2={pin.anchorX}
-                  y2={pin.anchorY}
-                  className={[
-                    'pl-spatial-pin-line',
-                    pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
-                    pin.isSelected ? 'is-selected' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                />
-                <circle
-                  cx={pin.anchorX}
-                  cy={pin.anchorY}
-                  r={pin.powerLinkEnabled ? 2.8 : 2.1}
-                  className={[
-                    'pl-spatial-pin-dot',
-                    pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
-                    pin.isSelected ? 'is-selected' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                />
-              </g>
-            ))}
-          </svg>
-          {labelLayout.placed.map((pin) => {
-            const building = buildingByCode.get(pin.code);
-            const pinAria = building
-              ? `${building.code} — ${pickLocalizedName(language, building)}, ${
-                  building.powerLinkEnabled
-                    ? t.spatial.buildingSummaryPorts(
-                        building.availablePortsCount,
-                        building.totalDesks,
-                      )
-                    : t.campus.contextualBuildingBadge
-                }`
-              : pin.code;
+            <svg
+              className="pl-spatial-pin-leaders"
+              viewBox={`0 0 ${effectiveOverlayW} ${effectiveOverlayH}`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+              focusable="false"
+            >
+              {labelLayout.placed.map((pin) => {
+                const isDimmed = hasSelectedBuilding && !pin.isSelected;
+                return (
+                  <g key={`leader-${pin.code}`}>
+                    <line
+                      x1={pin.leaderStartX}
+                      y1={pin.leaderStartY}
+                      x2={pin.anchorX}
+                      y2={pin.anchorY}
+                      className={[
+                        'pl-spatial-pin-line',
+                        pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                        pin.isSelected ? 'is-selected' : '',
+                        isDimmed ? 'is-dimmed' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    />
+                    <circle
+                      cx={pin.anchorX}
+                      cy={pin.anchorY}
+                      r={pin.powerLinkEnabled ? 2.8 : 2.1}
+                      className={[
+                        'pl-spatial-pin-dot',
+                        pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                        pin.isSelected ? 'is-selected' : '',
+                        isDimmed ? 'is-dimmed' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+            {labelLayout.placed.map((pin) => {
+              const building = buildingByCode.get(pin.code);
+              const isDimmed = hasSelectedBuilding && !pin.isSelected;
+              const pinAria = building
+                ? `${building.code} — ${pickLocalizedName(language, building)}, ${
+                    building.powerLinkEnabled
+                      ? t.spatial.buildingSummaryPorts(
+                          building.availablePortsCount,
+                          building.totalDesks,
+                        )
+                      : t.campus.contextualBuildingBadge
+                  }`
+                : pin.code;
 
-            return (
-              <button
-                key={pin.code}
-                type="button"
-                data-pin-code={pin.code}
-                className={[
-                  'pl-spatial-pin',
-                  pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
-                  pin.isSelected ? 'is-selected' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                style={{
-                  left: `${pin.centerX}px`,
-                  top: `${pin.centerY}px`,
-                  width: `${pin.width}px`,
-                  height: `${pin.height}px`,
-                }}
-                aria-pressed={pin.isSelected}
-                aria-label={pinAria}
-                onClick={() => onSelectBuilding(pin.code)}
-              >
-                {pin.powerLinkEnabled && (
-                  <span className="pl-spatial-pin-dot-inline" aria-hidden="true" />
-                )}
-                <span className="pl-spatial-pin-code">{pin.code}</span>
-                {pin.powerLinkEnabled && (
-                  <span className="pl-spatial-pin-ports pl-tabular">
-                    {t.spatial.blueprint.freePortsBadge(pin.availablePortsCount)}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
+              return (
+                <button
+                  key={pin.code}
+                  type="button"
+                  data-pin-code={pin.code}
+                  className={[
+                    'pl-spatial-pin',
+                    pin.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                    pin.isSelected ? 'is-selected' : '',
+                    isDimmed ? 'is-dimmed' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  style={{
+                    left: `${pin.centerX}px`,
+                    top: `${pin.centerY}px`,
+                    width: `${pin.width}px`,
+                    height: `${pin.height}px`,
+                  }}
+                  aria-pressed={pin.isSelected}
+                  aria-label={pinAria}
+                  onClick={() => onSelectBuilding(pin.code)}
+                >
+                  {pin.powerLinkEnabled && (
+                    <span className="pl-spatial-pin-dot-inline" aria-hidden="true" />
+                  )}
+                  <span className="pl-spatial-pin-code">{pin.code}</span>
+                  {pin.powerLinkEnabled && (
+                    <span className="pl-spatial-pin-ports pl-tabular">
+                      {t.spatial.blueprint.freePortsBadge(pin.availablePortsCount)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
     </div>
   );
 }

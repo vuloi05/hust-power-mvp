@@ -117,22 +117,20 @@ describe('OnlineStatusBadge & AccountMenu ARIA keyboard navigation', () => {
 
     const menu = screen.getByRole('menu', { name: 'Menu tài khoản và tiện ích' });
     const items = screen.getAllByRole('menuitem');
-    const themeSwitch = screen.getByTestId('header-menu-theme-switch');
-    expect(themeSwitch.getAttribute('role')).toBe('switch');
-    expect(themeSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByTestId('header-menu-theme-switch')).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
     expect(items.length).toBeGreaterThanOrEqual(5);
     expect(document.activeElement).toBe(items[0]);
 
     fireEvent.keyDown(menu, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(items[1]);
 
-    // Arrow navigation reaches the role="switch" item before Sign Out
     fireEvent.keyDown(menu, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(items[2]);
     fireEvent.keyDown(menu, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(items[3]);
     fireEvent.keyDown(menu, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(themeSwitch);
+    expect(document.activeElement).toBe(items[4]);
 
     fireEvent.keyDown(menu, { key: 'End' });
     expect(document.activeElement).toBe(items[items.length - 1]);
@@ -175,7 +173,7 @@ describe('OnlineStatusBadge & AccountMenu ARIA keyboard navigation', () => {
     expect(screen.getByText('TH')).toBeTruthy();
   });
 
-  it('T5: renders theme switch inside signed-in & guest "Tiện ích" menus, keeps menu open on click/Enter/Space, and uses CSP-safe theme-init.js', () => {
+  it('T5: omits dark-mode switch inside signed-in & guest "Tiện ích" menus and keeps keyboard navigation & CSP-safe theme-init.js intact', () => {
     const onToggleTheme = vi.fn();
 
     const { rerender } = render(
@@ -205,35 +203,21 @@ describe('OnlineStatusBadge & AccountMenu ARIA keyboard navigation', () => {
       </I18nProvider>,
     );
 
-    // Guest trigger shows "Tiện ích" and outer header has no standalone theme switch
+    // Guest trigger shows "Tiện ích" and neither header nor dropdown renders a theme switch
     expect(screen.queryByRole('switch')).toBeNull();
     const guestTrigger = screen.getByRole('button', { name: /Tiện ích/ });
     fireEvent.click(guestTrigger);
 
     const guestMenu = screen.getByRole('menu');
     expect(guestMenu).toBeTruthy();
-    const guestSwitch = screen.getByTestId('header-menu-theme-switch') as HTMLButtonElement;
-    expect(guestSwitch.tagName).toBe('BUTTON');
-    expect(guestSwitch.type).toBe('button');
-    expect(guestSwitch.getAttribute('role')).toBe('switch');
-    expect(guestSwitch.getAttribute('aria-checked')).toBe('false');
-    expect(guestSwitch.textContent).toContain('Chế độ tối');
+    expect(screen.queryByTestId('header-menu-theme-switch')).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
 
-    // Native button click toggles theme WITHOUT closing dropdown, and has no redundant onKeyDown double-toggle
-    fireEvent.click(guestSwitch);
-    expect(onToggleTheme).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('menu')).toBeTruthy();
-
-    guestSwitch.focus();
-    fireEvent.keyDown(guestSwitch, { key: 'Enter' });
-    fireEvent.keyDown(guestSwitch, { key: ' ' });
-    expect(onToggleTheme).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('menu')).toBeTruthy();
-
-    // Menu keyboard navigation (ArrowDown/ArrowUp/Home/End) continues to work alongside native switch button
+    // Menu keyboard navigation (ArrowDown/ArrowUp/Home/End) continues to work across remaining items
     const guestMenuItems = Array.from(
-      guestMenu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="switch"]'),
+      guestMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     );
+    expect(guestMenuItems.length).toBeGreaterThanOrEqual(2);
     fireEvent.keyDown(guestMenu, { key: 'Home' });
     expect(document.activeElement).toBe(guestMenuItems[0]);
     fireEvent.keyDown(guestMenu, { key: 'ArrowDown' });
@@ -243,7 +227,7 @@ describe('OnlineStatusBadge & AccountMenu ARIA keyboard navigation', () => {
     fireEvent.keyDown(guestMenu, { key: 'End' });
     expect(document.activeElement).toBe(guestMenuItems[guestMenuItems.length - 1]);
 
-    // Verify dark aria-checked state updates inside menu across locales
+    // Verify signed-in menu also omits dark-mode switch across locales
     rerender(
       <I18nProvider key="en-dark" initialLanguage="en">
         <RouterProvider>
@@ -274,9 +258,8 @@ describe('OnlineStatusBadge & AccountMenu ARIA keyboard navigation', () => {
 
     // Reopen signed-in account menu after remounting I18nProvider with 'en'
     fireEvent.click(screen.getByRole('button', { name: /Account & utilities menu/ }));
-    const signedInSwitch = screen.getByTestId('header-menu-theme-switch');
-    expect(signedInSwitch.getAttribute('aria-checked')).toBe('true');
-    expect(signedInSwitch.textContent).toContain('Dark mode');
+    expect(screen.queryByTestId('header-menu-theme-switch')).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
 
     // Verify Escape closes menu
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });

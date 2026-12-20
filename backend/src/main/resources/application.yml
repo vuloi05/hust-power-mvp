@@ -148,8 +148,8 @@ powerlink:
   lending:
     max-restock-delta: ${HUST_POWER_MAX_RESTOCK_DELTA:50}
     max-loan-duration-minutes: ${HUST_POWER_MAX_LOAN_DURATION_MINUTES:120}
-    extension-window-minutes: ${HUST_POWER_LOAN_EXTENSION_WINDOW_MINUTES:5}
-    loan-reminder-minutes: ${HUST_POWER_LOAN_REMINDER_MINUTES:5}
+    extension-window-minutes: ${HUST_POWER_LOAN_EXTENSION_WINDOW_MINUTES:120}
+    loan-reminder-minutes: ${HUST_POWER_LOAN_REMINDER_MINUTES:10}
   cloudinary:
     cloud-name: ${CLOUDINARY_CLOUD_NAME:}
     api-key: ${CLOUDINARY_API_KEY:}

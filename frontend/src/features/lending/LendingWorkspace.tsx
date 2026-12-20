@@ -122,7 +122,10 @@ export function LendingWorkspace({ workspace }: LendingWorkspaceProps) {
         }));
         setActionBanner(null);
         setQuickHoldError(null);
-        await Promise.all([
+        // Close the modal immediately on success so the refetch does not flash
+        // the "already have an active hold/loan" notice inside the open dialog.
+        setModalCounterId(null);
+        void Promise.all([
           refreshCounters(),
           refreshStudentState(identity.studentCode),
         ]);

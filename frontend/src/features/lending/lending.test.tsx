@@ -248,7 +248,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       maxExtensions: 2,
     };
 
-    // At 5m01s remaining: extension buttons are disabled with clear window explanation
+    // With explicit 5m window/reminder policy, at 5m01s remaining extension buttons are disabled
     const { rerender } = render(
       <I18nProvider initialLanguage="vi">
         <MotionShell>
@@ -259,6 +259,8 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
             onExtendLoan={onExtend}
             isExtending={false}
             rateLimitRemainingSeconds={0}
+            extensionWindowMinutes={5}
+            loanReminderMinutes={5}
           />
         </MotionShell>
       </I18nProvider>,
@@ -266,6 +268,24 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
 
     expect((screen.getByRole('button', { name: 'Gia hạn +30 phút' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByTestId('extend-window-locked-hint')).toBeTruthy();
+
+    // With default 120m window / 10m reminder, a fresh 2h loan has extension enabled immediately
+    rerender(
+      <I18nProvider initialLanguage="vi">
+        <MotionShell>
+          <ActiveLoanPanel
+            activeLoan={loan}
+            history={[]}
+            tickNowMs={Date.parse('2026-12-01T08:05:00Z')}
+            onExtendLoan={onExtend}
+            isExtending={false}
+            rateLimitRemainingSeconds={0}
+          />
+        </MotionShell>
+      </I18nProvider>,
+    );
+    expect((screen.getByRole('button', { name: 'Gia hạn +30 phút' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId('extend-window-locked-hint')).toBeNull();
 
     // At 4m00s remaining (<= 5m): reminder banner shown and extension enabled
     rerender(
@@ -278,6 +298,8 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
             onExtendLoan={onExtend}
             isExtending={false}
             rateLimitRemainingSeconds={0}
+            extensionWindowMinutes={5}
+            loanReminderMinutes={5}
           />
         </MotionShell>
       </I18nProvider>,
@@ -445,6 +467,11 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     fireEvent.click(confirmCheckoutBtn);
 
     expect(await screen.findByText(/Đã giao pin PB100-D9-01 cho lượt mượn #301/)).toBeTruthy();
+
+    // Checkout does NOT auto-fill the Return Loan ID draft (prevents accidental immediate return).
+    const loanIdInput = screen.getByLabelText('Mã lượt mượn (Loan ID)') as HTMLInputElement;
+    expect(loanIdInput.value).toBe('');
+    fireEvent.change(loanIdInput, { target: { value: '301' } });
 
     // 401 on return clears staffSession from memory and returns to login screen.
     fireEvent.click(screen.getAllByRole('button', { name: 'Xác nhận trả pin' })[0]!);
@@ -691,13 +718,15 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(screen.getByText('Quá hạn')).toBeTruthy();
     expect(requestedUrls.some((u) => u.includes('status=OVERDUE'))).toBe(true);
 
-    // Swap is disabled on OVERDUE loan while Return is enabled and succeeds.
-    const rowReturnBtn = screen.getAllByRole('button', { name: 'Xác nhận trả pin' })[1]! as HTMLButtonElement;
+    // Swap is disabled on OVERDUE loan while 2-step inline Return succeeds without window.confirm.
+    const rowReturnBtn = screen.getByTestId('staff-return-trigger-505') as HTMLButtonElement;
     const rowSwapBtn = screen.getAllByRole('button', { name: 'Đổi viên pin đầy khác' })[1]! as HTMLButtonElement;
     expect(rowSwapBtn.disabled).toBe(true);
     expect(rowReturnBtn.disabled).toBe(false);
 
     fireEvent.click(rowReturnBtn);
+    const confirmReturnBtn = await screen.findByTestId('staff-return-confirm-505');
+    fireEvent.click(confirmReturnBtn);
     expect(await screen.findByText(/Đã hoàn trả thành công lượt mượn #505/)).toBeTruthy();
   });
 
@@ -761,7 +790,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
       maxExtensions: 2,
     };
 
-    // > 5m remaining (8m): normal state, no urgent badge
+    // > 5m remaining (8m) with explicit 5m reminder threshold: normal state, no urgent badge
     const { container, rerender } = render(
       <I18nProvider initialLanguage="vi">
         <MotionShell>
@@ -772,6 +801,8 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
             onExtendLoan={vi.fn().mockResolvedValue(undefined)}
             isExtending={false}
             rateLimitRemainingSeconds={0}
+            extensionWindowMinutes={5}
+            loanReminderMinutes={5}
           />
         </MotionShell>
       </I18nProvider>,
@@ -792,6 +823,8 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
             onExtendLoan={vi.fn().mockResolvedValue(undefined)}
             isExtending={false}
             rateLimitRemainingSeconds={0}
+            extensionWindowMinutes={5}
+            loanReminderMinutes={5}
           />
         </MotionShell>
       </I18nProvider>,
@@ -2290,7 +2323,7 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     expect(statusReload?.cache).toBe('no-cache');
   });
 
-  it('U4: QuickHoldModal has no pl-sr-only Select and Escape closes open duration Select without closing modal', () => {
+  it('U4: QuickHoldModal uses 4 single-control duration pills without duplicate Select or battery input and closes on Escape', () => {
     const onClose = vi.fn();
 
     render(
@@ -2306,8 +2339,8 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
               maxLoanDurationMinutes: 120,
               defaultDurationMinutes: 120,
               allowedDurationsMinutes: [30, 60, 90, 120],
-              extensionWindowMinutes: 5,
-              loanReminderMinutes: 5,
+              extensionWindowMinutes: 120,
+              loanReminderMinutes: 10,
             }}
             suggestedAlternatives={[]}
             onCreateHold={vi.fn(async () => false)}
@@ -2322,19 +2355,12 @@ describe('100W Power Bank Lending & Staff Terminal', () => {
     );
 
     const dialog = screen.getByRole('dialog');
-    expect(dialog.querySelector('.pl-sr-only[role="combobox"], .pl-sr-only .pl-select-trigger')).toBeNull();
-    const durationSelect = within(dialog).getByRole('combobox');
-    expect(durationSelect.closest('.pl-sr-only')).toBeNull();
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
+    expect(within(dialog).queryByRole('spinbutton')).toBeNull();
+    expect(dialog.querySelectorAll('.pl-ws-duration-pills button')).toHaveLength(4);
+    expect(within(dialog).getByTestId('hold-duration-120').getAttribute('aria-pressed')).toBe('true');
 
-    fireEvent.click(durationSelect);
-    expect(document.body.querySelector('[data-pl-select-open="true"]')).not.toBeNull();
-
-    // First Escape closes only the Select listbox; modal remains open
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(document.body.querySelector('[data-pl-select-open="true"]')).toBeNull();
-    expect(onClose).not.toHaveBeenCalled();
-
-    // Second Escape closes QuickHoldModal
+    // Escape closes QuickHoldModal directly
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });

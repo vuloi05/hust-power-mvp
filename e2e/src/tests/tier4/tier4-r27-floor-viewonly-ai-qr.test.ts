@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import {
   type CdpPageSession,
   dispatchClickAtSelector,
-  dispatchEscapeKey,
   dispatchInputText,
   findBrowserExecutable,
   launchCdpBrowser,
@@ -29,14 +28,6 @@ const REPO_ROOT = path.resolve(
   "..",
 );
 const FRONTEND_DIST_INDEX = path.join(REPO_ROOT, "frontend", "dist", "index.html");
-
-const FORBIDDEN_TOOL_TOKENS = [
-  "get_my_lending_status",
-  "list_counters",
-  "list_rooms",
-  "hold_powerbank",
-  "extend_loan",
-] as const;
 
 async function navigateAndWaitReady(
   session: CdpPageSession,
@@ -483,158 +474,21 @@ await describe("Tier 4 Round 27 — Floor-First Map, 14-Building View-Only & AI 
             effectiveConfig.requestTimeoutMs,
           );
 
-          // Open AI Assistant drawer
-          const triggerReady = await waitForCondition<boolean>(
-            session,
-            `() => Boolean(document.querySelector('[data-pl-ai-trigger="true"], .pl-ai-robot-trigger'))`,
-            6000,
-          );
-          assert.equal(triggerReady.ok, true, "Expected AI trigger for authenticated student");
-          await dispatchClickAtSelector(session, '[data-pl-ai-trigger="true"], .pl-ai-robot-trigger');
-
-          const drawerOpen = await waitForCondition<boolean>(
-            session,
-            `() => Boolean(document.querySelector('.pl-ai-drawer textarea.pl-ai-composer-input'))`,
-            5000,
-          );
-          assert.equal(drawerOpen.ok, true, "AI drawer did not open");
-
-          // 1. T5 status prompt: verify displayName and zero raw tool identifiers in visible DOM
-          await dispatchInputText(
-            session,
-            ".pl-ai-drawer textarea.pl-ai-composer-input",
-            "Tôi đang giữ chỗ hay mượn pin nào không?",
-          );
-          await dispatchClickAtSelector(session, '.pl-ai-composer button[type="submit"]');
-
-          const statusReply = await waitForCondition<string>(
-            session,
-            `() => {
-              const msgs = Array.from(document.querySelectorAll('.pl-ai-msg.is-assistant .pl-ai-msg-body'));
-              if (msgs.length === 0) return false;
-              const drawer = document.querySelector('.pl-ai-drawer');
-              if (drawer?.querySelector('.pl-ai-msg.is-streaming')) return false;
-              const txt = (msgs[msgs.length - 1]?.textContent ?? '').trim();
-              return txt.includes('Nguyen Minh Anh') ? txt : false;
-            }`,
-            8000,
-          );
-          assert.equal(statusReply.ok, true, "Expected student displayName 'Nguyen Minh Anh' in AI status reply");
-          const drawerText = await session.evaluate<string>(
-            `document.querySelector('.pl-ai-drawer')?.textContent ?? ''`,
-          );
-          assert.equal(/\bG_[A-Za-z0-9_]+\b/.test(drawerText), false, "G_ leaked into AI drawer DOM");
-          for (const tool of FORBIDDEN_TOOL_TOKENS) {
-            assert.equal(drawerText.includes(tool), false, `Raw tool ${tool} leaked into AI drawer DOM`);
-          }
-
-          // 2. T6 hold prompt -> confirm action -> HOLD_QR card -> Open QR -> HoldQrModal -> SSE expiry
-          await dispatchInputText(
-            session,
-            ".pl-ai-drawer textarea.pl-ai-composer-input",
-            "Giữ pin 100W ở quầy D9-T1 giúp tôi",
-          );
-          await dispatchClickAtSelector(session, '.pl-ai-composer button[type="submit"]');
-
-          const confirmBtnReady = await waitForCondition<boolean>(
-            session,
-            `() => Boolean(document.querySelector('.pl-ai-action-card button.pl-btn-primary:not([disabled])'))`,
-            8000,
-          );
-          assert.equal(confirmBtnReady.ok, true, "Expected pending AiActionCard confirm button");
-          await dispatchClickAtSelector(session, ".pl-ai-action-card button.pl-btn-primary");
-
-          const holdCardReady = await waitForCondition<{ holdId: string; status: string }>(
-            session,
-            `() => {
-              const card = document.querySelector('[data-testid^="ai-hold-card-"]');
-              if (!card) return false;
-              const tid = card.getAttribute('data-testid') ?? '';
-              const holdId = tid.replace('ai-hold-card-', '');
-              const openBtn = document.querySelector('[data-testid="ai-open-qr-btn-' + holdId + '"]');
-              if (!holdId || !openBtn) return false;
-              return { holdId, status: card.getAttribute('data-card-status') ?? '' };
-            }`,
-            8000,
-          );
-          assert.equal(holdCardReady.ok, true, "Expected HOLD_QR card with Open QR button after confirming action");
-          const holdId = holdCardReady.value?.holdId ?? "";
-          assert.ok(holdId.length > 0);
-          assert.equal(holdCardReady.value?.status, "HELD");
-
-          await dispatchClickAtSelector(session, `[data-testid="ai-open-qr-btn-${holdId}"]`);
-
-          const modalOpen = await waitForCondition<{
-            hasQrSvg: boolean;
-            hasCountdown: boolean;
-            hasProgress: boolean;
-            noOverflow: boolean;
-          }>(
-            session,
-            `() => {
-              const modal = document.querySelector('[data-testid="hold-qr-modal"]');
-              if (!modal) return false;
-              const qr = modal.querySelector('svg.pl-qr-matrix');
-              const cd = modal.querySelector('[data-testid="hold-qr-modal-countdown"]');
-              const bar = modal.querySelector('[data-testid="hold-qr-progress-track"]');
-              if (!qr || !cd || !bar) return false;
-              return {
-                hasQrSvg: true,
-                hasCountdown: (cd.textContent ?? '').trim().length > 0,
-                hasProgress: true,
-                noOverflow: document.documentElement.scrollWidth <= window.innerWidth,
-              };
-            }`,
-            6000,
-          );
-          assert.equal(modalOpen.ok, true, "HoldQrModal did not open with QR SVG and live countdown");
-          assert.equal(modalOpen.value?.noOverflow, true);
-
-          // Advance client clock past 5m hold expiry, wait deterministically for modal to switch to EXPIRED terminal state,
-          // then trigger server-side expiry -> SSE HOLD_EXPIRED -> modal & chat card stay cleanly synced to EXPIRED
-          await session.evaluate<boolean>(`(() => { window.__plClockOffsetMs = 310000; return true; })()`);
-          const tickedExpired = await waitForCondition<boolean>(
-            session,
-            `() => document.querySelector('[data-testid="hold-qr-terminal-state"]')?.getAttribute('data-hold-terminal-status') === 'EXPIRED'`,
-            4000,
-          );
-          assert.equal(tickedExpired.ok, true, "Expected modal countdown tick to enter EXPIRED terminal state");
-          const expired = mockServer.expireActiveHoldForStudent("20235768");
-          assert.equal(expired, true, "Expected active hold for 20235768 to expire cleanly");
-
-          const syncedExpiry = await waitForCondition<boolean>(
-            session,
-            `() => {
-              const term = document.querySelector('[data-testid="hold-qr-terminal-state"]');
-              const card = document.querySelector('[data-testid="ai-hold-card-${holdId}"]');
-              return (
-                term?.getAttribute('data-hold-terminal-status') === 'EXPIRED' &&
-                card?.getAttribute('data-card-status') === 'EXPIRED'
-              );
-            }`,
-            8000,
+          // AI Assistant UI is intentionally hidden by default in the pre-defense Lean MVP build
+          const studentAiCount = await session.evaluate<number>(
+            `document.querySelectorAll('[data-pl-ai-trigger="true"], .pl-ai-robot-trigger, .pl-ai-drawer').length`,
           );
           assert.equal(
-            syncedExpiry.ok,
-            true,
-            "Expected SSE HOLD_EXPIRED to synchronize both HoldQrModal terminal state and chat HOLD_QR card",
+            studentAiCount,
+            0,
+            "Expected AI trigger and drawer to stay hidden by default for authenticated student",
           );
-
-          await dispatchClickAtSelector(session, '[data-testid="hold-qr-close-btn"]');
-          const modalClosed = await waitForCondition<boolean>(
-            session,
-            `() => !document.querySelector('[data-testid="hold-qr-modal"]') && Boolean(document.querySelector('.pl-ai-drawer'))`,
-            4000,
-          );
-          assert.equal(modalClosed.ok, true, "Closing HoldQrModal should return cleanly to AI drawer");
-
-          await dispatchEscapeKey(session);
-          assert.deepEqual(session.getErrors(), [], "Expected zero console/page errors during student AI/QR flow");
+          assert.deepEqual(session.getErrors(), [], "Expected zero console/page errors during student /map check");
         },
         browser,
       );
 
-      // 3. ROLE_STAFF must never see student HOLD_QR cards
+      // 3. ROLE_STAFF must also keep AI UI hidden by default on /staff
       const staffToken = await obtainStaffToken(client);
       const staffLogin = await loginWithCookie(
         client,
@@ -668,42 +522,14 @@ await describe("Tier 4 Round 27 — Floor-First Map, 14-Building View-Only & AI 
             effectiveConfig.requestTimeoutMs,
           );
 
-          const staffTriggerReady = await waitForCondition<boolean>(
-            session,
-            `() => Boolean(document.querySelector('[data-pl-ai-trigger="true"], .pl-ai-robot-trigger'))`,
-            6000,
+          const staffAiCount = await session.evaluate<number>(
+            `document.querySelectorAll('[data-pl-ai-trigger="true"], .pl-ai-robot-trigger, .pl-ai-drawer, [data-testid^="ai-hold-card-"], [data-testid^="ai-loan-card-"]').length`,
           );
-          assert.equal(staffTriggerReady.ok, true, "Expected AI trigger for authenticated staff on /staff");
-          await dispatchClickAtSelector(session, '[data-pl-ai-trigger="true"], .pl-ai-robot-trigger');
-          const drawerOpen = await waitForCondition<boolean>(
-            session,
-            `() => Boolean(document.querySelector('.pl-ai-drawer textarea.pl-ai-composer-input'))`,
-            5000,
+          assert.equal(
+            staffAiCount,
+            0,
+            "Expected AI trigger, drawer, and student cards to stay hidden by default on /staff",
           );
-          assert.equal(drawerOpen.ok, true, "Staff AI drawer did not open");
-
-          await dispatchInputText(
-            session,
-            ".pl-ai-drawer textarea.pl-ai-composer-input",
-            "Tôi đang giữ chỗ hay mượn pin nào không?",
-          );
-          await dispatchClickAtSelector(session, '.pl-ai-composer button[type="submit"]');
-
-          const staffReplyReady = await waitForCondition<boolean>(
-            session,
-            `() => {
-              const msgs = document.querySelectorAll('.pl-ai-msg.is-assistant .pl-ai-msg-body');
-              const drawer = document.querySelector('.pl-ai-drawer');
-              return msgs.length > 0 && !drawer?.querySelector('.pl-ai-msg.is-streaming');
-            }`,
-            6000,
-          );
-          assert.equal(staffReplyReady.ok, true, "Staff AI reply did not settle");
-
-          const staffCardCount = await session.evaluate<number>(
-            `document.querySelectorAll('[data-testid^="ai-hold-card-"], [data-testid^="ai-loan-card-"]').length`,
-          );
-          assert.equal(staffCardCount, 0, "ROLE_STAFF must never render student HOLD_QR or LOAN_TIMER cards");
         },
         browser,
       );

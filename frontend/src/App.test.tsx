@@ -476,16 +476,12 @@ describe('Hust Power Workspace App', () => {
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Bỏ qua' }));
 
-    // Toggle theme Light -> Dark via the switch inside Account/Utilities dropdown.
+    // Dark mode toggle removed for streamlined Light-only UI; verify it is absent and theme stays light.
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(screen.queryByText('Giao diện: Sáng')).toBeNull();
     expect(screen.queryByTestId('header-menu-theme-switch')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Menu tài khoản và tiện ích/ }));
-    const themeToggle = screen.getByTestId('header-menu-theme-switch');
-    expect(themeToggle.getAttribute('role')).toBe('switch');
-    expect(themeToggle.getAttribute('aria-checked')).toBe('false');
-    fireEvent.click(themeToggle);
-    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-    expect(themeToggle.getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByTestId('header-menu-theme-switch')).toBeNull();
     fireEvent.keyDown(screen.getByRole('menu', { name: 'Menu tài khoản và tiện ích' }), {
       key: 'Escape',
     });
@@ -684,7 +680,7 @@ describe('Hust Power Workspace App', () => {
     fireEvent.click(screen.getByLabelText('Chỉ hiện phòng còn ổ trống'));
 
     fireEvent.focus(searchInput);
-    expect(await screen.findByText('TQB-301')).toBeTruthy();
+    expect((await screen.findAllByText('TQB-301')).length).toBeGreaterThanOrEqual(1);
     expect(ca2Signal?.aborted).toBe(true);
 
     // Even if the slow CA_2 promise resolves late, it must not overwrite TQB-301.
@@ -699,7 +695,7 @@ describe('Hust Power Workspace App', () => {
     });
 
     fireEvent.focus(searchInput);
-    expect(screen.getByText('TQB-301')).toBeTruthy();
+    expect(screen.getAllByText('TQB-301').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('D9-306')).toBeNull();
   });
 
@@ -2167,6 +2163,7 @@ describe('Hust Power Workspace App', () => {
       await Promise.resolve();
     });
 
+    fireEvent.change(screen.getByLabelText('Số pin 100W thêm vào'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Cập nhật tồn kho' }));
     expect(await screen.findByText('Đã cập nhật tồn kho cho quầy D9-T1.')).toBeTruthy();
     expect(window.location.pathname).toBe('/staff');
@@ -2197,6 +2194,7 @@ describe('Hust Power Workspace App', () => {
       await Promise.resolve();
     });
 
+    fireEvent.change(screen.getByLabelText('Số pin 100W thêm vào'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Cập nhật tồn kho' }));
     expect(await screen.findByText('Đã cập nhật tồn kho cho quầy D9-T1.')).toBeTruthy();
     expect(window.location.pathname).toBe('/staff');
@@ -2513,7 +2511,7 @@ describe('Hust Power Workspace App', () => {
     });
 
     window.history.replaceState(null, '', '/map');
-    render(<App />);
+    render(<App enableAiAssistant />);
 
     expect(await screen.findByText(/Tran Quang Huy/)).toBeTruthy();
 

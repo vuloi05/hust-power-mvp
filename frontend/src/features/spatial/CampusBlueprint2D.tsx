@@ -827,47 +827,56 @@ export function CampusBlueprint2D({
           </svg>
 
           {/* Accessible Interactive Building Buttons Aligned Over SVG Footprints */}
-          <div className="pl-bp-campus-overlay">
-            {buildings.map((building) => {
-              const isSelected = building.code === selectedBuildingCode;
-              const isConnector = building.code === 'D3-5';
-              const isCompactFootprint =
-                isConnector || building.footprintW < 5.5 || building.footprintD < 5.5;
-              const labelZ = isConnector ? 1.7 : building.mapZ;
-              const buildingLabel = `${building.code} — ${pickLocalizedName(language, building)}, ${
-                building.powerLinkEnabled
-                  ? t.spatial.buildingSummaryPorts(
-                      building.availablePortsCount,
-                      building.totalDesks,
-                    )
-                  : t.campus.contextualBuildingBadge
-              }`;
+          {(() => {
+            const hasSelectedBuilding = Boolean(
+              selectedBuildingCode && buildings.some((b) => b.code === selectedBuildingCode),
+            );
+            return (
+              <div
+                className={`pl-bp-campus-overlay ${hasSelectedBuilding ? 'has-selected-building' : ''}`.trim()}
+              >
+                {buildings.map((building) => {
+                  const isSelected = building.code === selectedBuildingCode;
+                  const isDimmed = hasSelectedBuilding && !isSelected;
+                  const isConnector = building.code === 'D3-5';
+                  const isCompactFootprint =
+                    isConnector || building.footprintW < 5.5 || building.footprintD < 5.5;
+                  const labelZ = isConnector ? 1.7 : building.mapZ;
+                  const buildingLabel = `${building.code} — ${pickLocalizedName(language, building)}, ${
+                    building.powerLinkEnabled
+                      ? t.spatial.buildingSummaryPorts(
+                          building.availablePortsCount,
+                          building.totalDesks,
+                        )
+                      : t.campus.contextualBuildingBadge
+                  }`;
 
-              return (
-                <button
-                  key={building.code}
-                  type="button"
-                  data-building-code={building.code}
-                  className={[
-                    'pl-bp-building-btn',
-                    building.powerLinkEnabled ? 'is-active' : 'is-contextual',
-                    isCompactFootprint ? 'is-compact' : '',
-                    isConnector ? 'is-connector' : '',
-                    isSelected ? 'is-selected' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  style={{
-                    left: toPercentX(building.mapX),
-                    top: toPercentZ(labelZ),
-                    width: toSizePercentX(building.footprintW),
-                    height: toSizePercentZ(building.footprintD),
-                  }}
-                  aria-pressed={isSelected}
-                  aria-label={buildingLabel}
-                  onClick={() => onSelectBuilding(building.code)}
-                >
-                  <span className="pl-bp-building-code">
+                  return (
+                    <button
+                      key={building.code}
+                      type="button"
+                      data-building-code={building.code}
+                      className={[
+                        'pl-bp-building-btn',
+                        building.powerLinkEnabled ? 'is-active' : 'is-contextual',
+                        isCompactFootprint ? 'is-compact' : '',
+                        isConnector ? 'is-connector' : '',
+                        isSelected ? 'is-selected' : '',
+                        isDimmed ? 'is-dimmed' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      style={{
+                        left: toPercentX(building.mapX),
+                        top: toPercentZ(labelZ),
+                        width: toSizePercentX(building.footprintW),
+                        height: toSizePercentZ(building.footprintD),
+                      }}
+                      aria-pressed={isSelected}
+                      aria-label={buildingLabel}
+                      onClick={() => onSelectBuilding(building.code)}
+                    >
+                      <span className="pl-bp-building-code">
                     {building.powerLinkEnabled && (
                       <span className="pl-bp-live-dot" aria-hidden="true" />
                     )}
@@ -881,7 +890,9 @@ export function CampusBlueprint2D({
                 </button>
               );
             })}
-          </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

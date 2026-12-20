@@ -117,6 +117,7 @@ function RouteLoadingFallback() {
 export interface AppProps {
   readonly nowMs?: NowMsProvider;
   readonly initialLanguage?: LanguageCode;
+  readonly enableAiAssistant?: boolean;
 }
 
 function RootRedirect() {
@@ -206,7 +207,8 @@ function WorkspaceShell({
   );
 
   const showPinnedBar =
-    auth.user?.role === 'STUDENT' || auth.user?.role === 'ADMIN';
+    (auth.user?.role === 'STUDENT' || auth.user?.role === 'ADMIN') &&
+    (workspace.activeTab !== 'lending' || workspace.activeDesk !== null);
 
   return (
     <div className="pl-ws-shell">
@@ -397,7 +399,7 @@ function resolveAiUiContext(pathname: string): AiChatContext {
   return { currentRoute: pathname };
 }
 
-function HustPowerRouterApp() {
+function HustPowerRouterApp({ enableAiAssistant = false }: { readonly enableAiAssistant?: boolean }) {
   const workspace = useWorkspaceController();
   const auth = useAuth();
   const { pathname } = useLocation();
@@ -508,8 +510,10 @@ function HustPowerRouterApp() {
     setIsAiOpenState(false);
   }, []);
 
+  // Hide off-scope AI Assistant UI triggers for the pre-defense Lean MVP build
+  // (keep lazy drawer/route modules intact to avoid risky backend/code deletions).
   const aiUiContext = useMemo(() => resolveAiUiContext(pathname), [pathname]);
-  const canUseAiAssistant = inAuthorizedWorkspace && !isPasswordSetupActive;
+  const canUseAiAssistant = enableAiAssistant && inAuthorizedWorkspace && !isPasswordSetupActive;
   const isPublicBrowsePath =
     pathname === '/map' || pathname.startsWith('/map/') || pathname === '/lending';
   const hasMobileNav = inAuthorizedWorkspace || isPublicBrowsePath;
@@ -677,14 +681,14 @@ function HustPowerRouterApp() {
   );
 }
 
-export function App({ nowMs, initialLanguage }: AppProps = {}) {
+export function App({ nowMs, initialLanguage, enableAiAssistant = false }: AppProps = {}) {
   return (
     <ClockProvider nowMs={nowMs}>
       <I18nProvider initialLanguage={initialLanguage}>
         <RouterProvider>
           <AuthProvider>
             <MotionShell>
-              <HustPowerRouterApp />
+              <HustPowerRouterApp enableAiAssistant={enableAiAssistant} />
             </MotionShell>
           </AuthProvider>
         </RouterProvider>
