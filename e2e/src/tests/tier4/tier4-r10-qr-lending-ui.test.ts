@@ -621,26 +621,41 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
           assert.equal(modalClosed.ok, true, "Expected HoldQrModal to close cleanly");
 
           await dispatchClickAtSelector(session, 'button.pl-ws-account-trigger');
-          const themeSwitchReady = await waitForCondition<boolean>(
-            session,
-            `() => document.querySelector('[data-testid="header-menu-theme-switch"]') !== null`,
-            3000,
-          );
-          assert.equal(themeSwitchReady.ok, true, "Expected theme switch inside account menu");
-          await dispatchClickAtSelector(session, '[data-testid="header-menu-theme-switch"]');
-
-          const darkThemeApplied = await waitForCondition<boolean>(
-            session,
-            `() => document.documentElement.getAttribute('data-theme') === 'dark'`,
-            3000,
-          );
-          assert.equal(darkThemeApplied.ok, true, "Expected dark theme after toggling account menu switch");
-
-          await dispatchClickAtSelector(session, '[data-testid="hold-view-qr-btn"]');
-          const darkPolarityOk = await waitForCondition<{ rectFill: string; pathFill: string }>(
+          const accountMenuCheck = await waitForCondition<{
+            hasMenu: boolean;
+            hasThemeSwitch: boolean;
+            themeAttr: string | null;
+          }>(
             session,
             `() => {
-              if (document.documentElement.getAttribute('data-theme') !== 'dark') return false;
+              const menu = document.querySelector('[role="menu"]');
+              if (!menu) return false;
+              return {
+                hasMenu: true,
+                hasThemeSwitch: document.querySelector('[data-testid="header-menu-theme-switch"]') !== null,
+                themeAttr: document.documentElement.getAttribute('data-theme'),
+              };
+            }`,
+            3000,
+          );
+          assert.equal(accountMenuCheck.ok, true, "Expected account menu to open");
+          assert.equal(
+            accountMenuCheck.value?.hasThemeSwitch,
+            false,
+            "Expected dark-mode theme switch to be omitted in streamlined Light-only UI",
+          );
+          assert.equal(
+            accountMenuCheck.value?.themeAttr,
+            "light",
+            "Expected data-theme to remain locked to light mode",
+          );
+          await dispatchClickAtSelector(session, 'button.pl-ws-account-trigger');
+
+          await dispatchClickAtSelector(session, '[data-testid="hold-view-qr-btn"]');
+          const lightPolarityOk = await waitForCondition<{ rectFill: string; pathFill: string }>(
+            session,
+            `() => {
+              if (document.documentElement.getAttribute('data-theme') !== 'light') return false;
               const svg = document.querySelector('[data-testid="hold-qr-modal"] svg.pl-qr-matrix');
               const rect = svg?.querySelector('rect');
               const path = svg?.querySelector('path');
@@ -649,17 +664,17 @@ await describe("Tier 4 Round 10 — Real ISO QR Encode/Decode, Staff Scanner UX 
             }`,
             3000,
           );
-          assert.equal(darkPolarityOk.ok, true);
-          assert.equal(darkPolarityOk.value?.rectFill, "rgb(255, 255, 255)");
-          assert.equal(darkPolarityOk.value?.pathFill, "rgb(17, 24, 39)");
+          assert.equal(lightPolarityOk.ok, true);
+          assert.equal(lightPolarityOk.value?.rectFill, "rgb(255, 255, 255)");
+          assert.equal(lightPolarityOk.value?.pathFill, "rgb(17, 24, 39)");
 
           await dispatchClickAtSelector(session, '[data-testid="hold-qr-close-btn"]');
-          const modalClosedDark = await waitForCondition<boolean>(
+          const modalClosedLight = await waitForCondition<boolean>(
             session,
             `() => document.querySelector('[data-testid="hold-qr-modal"]') === null`,
             3000,
           );
-          assert.equal(modalClosedDark.ok, true, "Expected HoldQrModal to close cleanly after dark mode check");
+          assert.equal(modalClosedLight.ok, true, "Expected HoldQrModal to close cleanly after light mode check");
 
           assert.equal(
             session.getErrors().length,
