@@ -62,7 +62,7 @@ class ProdFlywayCleanupIT {
                 );
         Integer presentationDemoStudents = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM app_users "
-                        + "WHERE username LIKE '202600%' AND role = 'ROLE_STUDENT' "
+                        + "WHERE username LIKE '203000%' AND role = 'ROLE_STUDENT' "
                         + "AND enabled = TRUE AND bootstrap_disabled = FALSE "
                         + "AND email_verified = TRUE AND password_hash LIKE '$2a$10$%'",
                 Integer.class

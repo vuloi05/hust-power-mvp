@@ -397,7 +397,7 @@ class FlywaySchemaAndSeedIT {
                     .endsWith("V34__seed_presentation_demo_students.sql");
             Integer presentationDemoStudents = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM app_users "
-                            + "WHERE username LIKE '202600%' AND role = 'ROLE_STUDENT' "
+                            + "WHERE username LIKE '203000%' AND role = 'ROLE_STUDENT' "
                             + "AND enabled = TRUE AND bootstrap_disabled = FALSE "
                             + "AND email_verified = TRUE AND password_hash LIKE '$2a$10$%'",
                     Integer.class
@@ -1227,12 +1227,12 @@ class FlywaySchemaAndSeedIT {
     void presentationDemoStudentCanSignInWithSeededCredentials() {
         restTestClient.post().uri("/api/v1/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("username", "20260001", "password", "Hust@2026"))
+                .body(Map.of("username", "20300001", "password", "Hust@2026"))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.user.username").isEqualTo("20260001")
-                .jsonPath("$.user.studentCode").isEqualTo("20260001")
+                .jsonPath("$.user.username").isEqualTo("20300001")
+                .jsonPath("$.user.studentCode").isEqualTo("20300001")
                 .jsonPath("$.user.role").isEqualTo("STUDENT");
     }
 
