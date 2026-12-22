@@ -53,13 +53,21 @@ class ProdFlywayCleanupIT {
         List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
                 "SELECT version, script, success FROM flyway_schema_history ORDER BY installed_rank"
         );
-        assertThat(historyRows).hasSize(26);
+        assertThat(historyRows).hasSize(27);
         assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
                 .containsExactly(
                         "1", "2", "3", "5", "6", "7", "8", "9", "10", "11",
                         "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30",
-                        "31", "32"
+                        "31", "32", "34"
                 );
+        Integer presentationDemoStudents = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM app_users "
+                        + "WHERE username LIKE '203000%' AND role = 'ROLE_STUDENT' "
+                        + "AND enabled = TRUE AND bootstrap_disabled = FALSE "
+                        + "AND email_verified = TRUE AND password_hash LIKE '$2a$10$%'",
+                Integer.class
+        );
+        assertThat(presentationDemoStudents).isEqualTo(45);
         Map<String, Object> d4201Cam = jdbcTemplate.queryForMap(
                 "SELECT loop_duration_ms, notice_text_vi, notice_text_en, notice_text_ja "
                         + "FROM room_cameras WHERE camera_code = 'CAM-D4-201'"
