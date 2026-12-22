@@ -23,6 +23,7 @@ import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.client.RestTestClient;
@@ -350,12 +351,12 @@ class FlywaySchemaAndSeedIT {
             List<Map<String, Object>> historyRows = jdbcTemplate.queryForList(
                     "SELECT version, script, checksum, success FROM flyway_schema_history ORDER BY installed_rank"
             );
-            assertThat(historyRows).hasSize(25);
+            assertThat(historyRows).hasSize(26);
             assertThat(historyRows).extracting(row -> String.valueOf(row.get("version")))
                     .containsExactly(
                             "1", "2", "3", "5", "6", "7", "9", "10", "11",
                             "13", "14", "15", "17", "18", "19", "21", "22", "23", "24", "25", "26", "28", "30",
-                            "31", "32"
+                            "31", "32", "34"
                     );
             assertThat(historyRows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
             assertThat(String.valueOf(historyRows.get(8).get("script")))
@@ -392,6 +393,16 @@ class FlywaySchemaAndSeedIT {
                     .endsWith("V31__relax_lending_extension_window.sql");
             assertThat(String.valueOf(historyRows.get(24).get("script")))
                     .endsWith("V32__update_lending_extension_window_defaults.sql");
+            assertThat(String.valueOf(historyRows.get(25).get("script")))
+                    .endsWith("V34__seed_presentation_demo_students.sql");
+            Integer presentationDemoStudents = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM app_users "
+                            + "WHERE username LIKE '202600%' AND role = 'ROLE_STUDENT' "
+                            + "AND enabled = TRUE AND bootstrap_disabled = FALSE "
+                            + "AND email_verified = TRUE AND password_hash LIKE '$2a$10$%'",
+                    Integer.class
+            );
+            assertThat(presentationDemoStudents).isEqualTo(45);
             assertThat(jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM room_cameras rc JOIN rooms r ON r.id = rc.room_id "
                             + "WHERE r.code = 'D4-201' AND rc.source_kind = 'DEMO' AND rc.enabled = TRUE",
@@ -1210,6 +1221,19 @@ class FlywaySchemaAndSeedIT {
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute("DROP SCHEMA IF EXISTS r14_v7_upgrade_it CASCADE");
         }
+    }
+
+    @Test
+    void presentationDemoStudentCanSignInWithSeededCredentials() {
+        restTestClient.post().uri("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("username", "20260001", "password", "Hust@2026"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.user.username").isEqualTo("20260001")
+                .jsonPath("$.user.studentCode").isEqualTo("20260001")
+                .jsonPath("$.user.role").isEqualTo("STUDENT");
     }
 
     @Test
